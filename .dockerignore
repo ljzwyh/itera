@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+storage
+data
+.screenshots
+.trae-html-share-packages
+2026-11-15
+specs
+tests
+.env

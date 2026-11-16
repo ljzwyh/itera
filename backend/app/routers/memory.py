@@ -1,0 +1,82 @@
+"""项目记忆与项目进度概览的页面接口。"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi import APIRouter, Depends
+
+from ..auth import (
+    Principal,
+    can_manage_project,
+    current_principal,
+    require_human,
+    require_not_observer,
+    require_project,
+)
+from ..common import ApiError
+from ..database import get_db
+from ..services import memory
+
+router = APIRouter()
+
+
+def _ok(data):
+    return {"ok": True, "data": data}
+
+
+@router.get("/api/projects/{project_key}/memories")
+def list_memories(project_key: str, kind: str | None = None, status: str | None = None,
+                  principal: Principal = Depends(current_principal),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    require_project(principal, project_key)
+    return _ok(memory.list_memories(conn, principal.project_id, kind, status))
+
+
+@router.post("/api/projects/{project_key}/memories")
+def create_memory(project_key: str, payload: dict,
+                  principal: Principal = Depends(current_principal),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    require_project(principal, project_key)
+    require_human(principal)
+    require_not_observer(principal)
+    return _ok(memory.propose(conn, principal, payload))
+
+
+@router.post("/api/memories/{memory_no}/confirm")
+def confirm_memory(memory_no: str, principal: Principal = Depends(current_principal),
+                   conn: sqlite3.Connection = Depends(get_db)):
+    require_human(principal)
+    if not can_manage_project(principal):
+        raise ApiError("FORBIDDEN", "只有项目负责人可以确认记忆", 403,
+                       {"required_role": "项目管理员"})
+    row = memory.get_memory(conn, principal.project_id, memory_no)
+    return _ok(memory.confirm(conn, principal, row))
+
+
+@router.post("/api/memories/{memory_no}/reject")
+def reject_memory(memory_no: str, payload: dict | None = None,
+                  principal: Principal = Depends(current_principal),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    require_human(principal)
+    if not can_manage_project(principal):
+        raise ApiError("FORBIDDEN", "只有项目负责人可以驳回记忆", 403,
+                       {"required_role": "项目管理员"})
+    row = memory.get_memory(conn, principal.project_id, memory_no)
+    return _ok(memory.reject(conn, principal, row, str((payload or {}).get("reason") or "")))
+
+
+@router.get("/api/projects/{project_key}/progress-overview")
+def get_progress_overview(project_key: str, principal: Principal = Depends(current_principal),
+                          conn: sqlite3.Connection = Depends(get_db)):
+    require_project(principal, project_key)
+    return _ok(memory.overview_payload(conn, principal.project_id))
+
+
+@router.put("/api/projects/{project_key}/progress-overview")
+def update_progress_overview(project_key: str, payload: dict,
+                             principal: Principal = Depends(current_principal),
+                             conn: sqlite3.Connection = Depends(get_db)):
+    require_project(principal, project_key)
+    require_human(principal)
+    return _ok(memory.update_overview(conn, principal, payload))

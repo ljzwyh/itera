@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "itera": {
+      "type": "streamable-http",
+      "url": "http://{{ITERA_HOST}}:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer {{AGENT_CLIENT_ID}}.{{AGENT_SECRET}}"
+      }
+    }
+  }
+}

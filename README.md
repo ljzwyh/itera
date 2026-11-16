@@ -1,0 +1,391 @@
+# itera · 智能迭代系统
+
+一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
+
+产品依据：`2026-11-15/intelligent-iteration-system/outputs/智能迭代系统-产品方案（PRD）-v3.5.html`（含 7.9 节 MCP 薄适配层边界）。
+
+## 技术选型
+
+- 后端：Python 3.11+ / FastAPI + Uvicorn
+- 存储：SQLite 单文件（WAL 模式），无需额外中间件
+- 前端：原生 HTML / CSS / JavaScript 单页应用，无需构建
+- Agent 接入：HTTP 内核 + MCP 薄适配层（MCP Python SDK）
+
+选择理由：部署只需 Python 环境与一个进程；SQLite 单机可跑、可直接备份；团队熟悉 Python，排障成本低。
+
+## 目录结构
+
+```
+.
+├── run.py                      # 启动入口
+├── seed_demo.py                # 初始化演示数据
+├── demo_flow.py                # 完整链路演示脚本
+├── requirements.txt
+├── backend/app/
+│   ├── main.py                 # FastAPI 应用、静态资源、错误处理
+│   ├── config.py               # 路径与环境变量（不含绝对路径）
+│   ├── schema.sql              # SQLite 表结构
+│   ├── auth.py                 # 会话 / Agent 凭据 / 权限
+│   ├── constants.py            # 状态、角色、命令中文名
+│   ├── presenters.py           # 对外数据形状
+│   ├── store.py                # 查询、审计、通知、提醒扫描
+│   ├── services/
+│   │   ├── pools.py            # 两级池、评估、转正、结案
+│   │   ├── iterations.py       # 迭代状态机、评审、执行、完成、发布
+│   │   └── memory.py           # 项目记忆分权生效、取代、概览快照派生
+│   └── routers/
+│       ├── core.py             # 登录、项目、成员、设置、审计、通知
+│       ├── pools.py            # 反馈与需求/BUG 池接口
+│       ├── iterations.py       # 迭代接口
+│       ├── memory.py           # 项目记忆与进度概览接口
+│       ├── commands.py         # C1–C7 Agent 命令
+│       └── public.py           # 公开反馈页与提交接口
+├── frontend/
+│   ├── index.html              # 管理端 SPA
+│   ├── public-feedback.html    # 公开反馈页
+│   └── assets/app.{css,js}
+├── mcp_adapter/
+│   ├── server.py               # MCP 薄适配层（七个工具，本地 stdio 与远程共用）
+│   ├── selftest.py             # stdio 自测
+│   ├── mcp_config.example.json # 远程模式配置模板（默认）
+│   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
+│   └── requirements.txt
+├── docs/
+│   ├── iteration-completion-report-example.md  # 六节骨架示例报告
+│   └── agent-onboarding.md                     # Agent 接入指南（页面同源可下载）
+└── storage/                    # 运行时生成：itera.db、uploads/、凭据文件
+```
+
+## 环境要求
+
+- Python 3.11 及以上（开发验证使用 3.13）
+- Windows / Linux / macOS 均可；命令示例以 PowerShell 为主
+
+## 安装与启动
+
+```powershell
+# 1. 创建虚拟环境
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. 安装依赖
+pip install -r requirements.txt
+
+# 3. 初始化演示数据（只需一次）
+python seed_demo.py
+
+# 4. 启动
+python run.py
+```
+
+打开 <http://127.0.0.1:8000>。
+
+如需让局域网或其它机器访问：
+
+```powershell
+$env:ITERA_HOST = "0.0.0.0"
+$env:ITERA_PORT = "8000"
+python run.py
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ITERA_HOST` | `127.0.0.1` | 监听地址 |
+| `ITERA_PORT` | `8000` | 监听端口 |
+| `ITERA_DATA_DIR` | `<项目根>/storage` | 数据目录 |
+| `ITERA_DB_PATH` | `<数据目录>/itera.db` | SQLite 文件 |
+| `ITERA_UPLOAD_DIR` | `<数据目录>/uploads` | 反馈截图 |
+| `ITERA_SESSION_TTL_HOURS` | `12` | 登录会话有效期 |
+
+所有路径都由代码位置推导，仓库整体改名或迁移目录后无需修改配置。
+
+## 初始账号与演示数据
+
+`seed_demo.py` 会创建项目 `DEMO`（演示项目 · 客户服务平台）：
+
+| 用户名 | 姓名 | 角色 | 密码 |
+| --- | --- | --- | --- |
+| `admin` | 张明 | 项目管理员 | `itera123` |
+| `reviewer` | 李静 | 评审人 | `itera123` |
+| `dev` | 王涛 | 执行成员 | `itera123` |
+| `qa` | 陈可 | 需求管理员 | `itera123` |
+
+同时创建：
+
+- 8 条问题反馈（其中 2 条已转正、1 条待补充）
+- 9 条需求/BUG 池条目（含 2 条信息不足）
+- 5 条项目记忆（1 条背景、2 条教训其中 1 条已被取代、1 条待确认约束、1 条待确认规则）
+- 1 份项目进度概览（人工三项已填写）
+- 1 个绑定王涛的 Agent「研发 Agent」
+- Agent 凭据：`client_id = agt_demo001`，`token = agt_demo001.itera-demo-secret`
+  （同时写入 `storage/demo-agent-token.txt`）
+
+公开反馈入口：<http://127.0.0.1:8000/f/DEMO>（也可在「成员与设置」页复制；旧路径 `/feedback/DEMO` 仍可访问）。
+
+### 重置演示数据
+
+```powershell
+Remove-Item storage\itera.db -Force -ErrorAction SilentlyContinue
+Remove-Item storage\uploads -Recurse -Force -ErrorAction SilentlyContinue
+python seed_demo.py
+```
+
+## 完整链路演示
+
+保持后端运行，另开一个终端：
+
+```powershell
+python demo_flow.py
+```
+
+脚本会依次演示并打印每一步结果：
+
+1. 客户通过公开反馈入口提交问题
+2. Agent `C1` 反馈池评估
+3. 需求管理员转正为 BUG 池条目
+4. Agent `C3` 创建迭代草案（含未入选说明）
+5. 提交评审并指定评审人
+6. 评审通过
+7. Agent `C7` 沉淀教训（提交即生效）
+8. Agent `C7` 提交规则（待确认），项目负责人确认后生效
+9. Agent `C4` 接取迭代，取得任务包、生效记忆与进度概览
+10. Agent `C5` 登记迭代内新增条目
+11. Agent `C6` 更新一句话进展
+12. 执行主理所属人确认研发完成
+13. Agent `C4` 上报研发完成，随完成操作提交完整 Markdown 报告与更新说明
+14. 项目管理员发布，迭代闭环
+15. 项目管理员追加一次报告修订（原文保留，追加修订记录）
+16. 校验项目已无未闭环迭代，概览已随发布刷新
+
+所有 Agent 命令都要求 `idempotency_key`；重复提交同一把钥匙会返回第一次的结果。
+
+## 成员在界面上的主要操作
+
+- **问题反馈池**：筛选、查看详情与截图、写评估、迁移状态、转正、结案（转正与结案均由有权限成员一人拍板并记录操作人）。
+- **需求/BUG 池**：查看象限与优先级、编辑、写评估、标记重复并合并反馈、关闭条目。
+- **迭代**：人工创建草案（至少 1 条）、指定评审人、提交评审、评审通过/驳回、Agent 或成员接取、阶段切换、查看任务包、确认完成、发布、中止。
+- **迭代详情**：查看计划内与迭代内新增条目、一句话进展、Markdown 完成报告（渲染 + 下载原文 + 追加修订）、更新说明（一键复制纯文本）。迭代列表标识是否已附报告。
+- **迭代反馈页**：成员在迭代执行中手动登记条目（独立入口，不经过 C5）。
+- **项目记忆**：进度概览（自动派生 + 三项人工字段）、记忆条目列表与筛选、新建记忆、负责人确认/驳回待确认提案；侧栏徽标显示待确认数量。
+- **成员与设置**：新建项目、项目策略版本、成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、审计日志、公开反馈入口。
+- **Agent 接入**：侧栏「Agent 接入」页面展示拿凭证、MCP 配置、七个工具与拒绝码说明，并提供同内容 Markdown 下载。
+
+### 新建项目
+
+项目管理员可在左侧「当前项目」下方或「成员与设置」页顶部点击「＋ 新建项目」：
+
+- 填写项目名称与项目标识（2-32 位小写字母、数字或连字符，全系统唯一，创建后不可修改；格式不符返回 `INVALID_PROJECT_KEY`，重复返回 `PROJECT_KEY_TAKEN`）。
+- 系统自动生成公开反馈页 `http://<地址>/f/<项目标识>`，并写入默认设置：创建者为项目管理员、条目上限 16、最小填充 5、策略版本 v1。
+- 创建后可直接添加自然人成员、为成员签发 Agent 凭据，并从零走通「提交反馈 → 转正 → 建迭代」。演示项目 `DEMO` 不受影响。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/projects` | 新建项目，`{name, project_key}`；仅任一项目的管理员可调用 |
+| `GET /api/projects/{project_key}/agent-executions` | 负责人查看名下所有 Agent 正在执行的迭代（管理员可见全部） |
+
+### 规模硬线
+
+- 条目数上限 `item_limit = 16`，最小填充 `min_fill = 5`。
+- 超过上限或未达下限都可以保存草案，但不得提交评审；系统不代裁条目。
+
+## Agent 接入
+
+面向成员的接入说明在界面「Agent 接入」页（`#/agent-guide`），与 [docs/agent-onboarding.md](docs/agent-onboarding.md) 同源，可在页面直接下载 Markdown 发给 Agent。页面与文档中的地址、凭证均为占位符。
+
+一对多关系：
+
+- 一个自然人负责人可绑定多个 Agent，每个 Agent 有独立身份、独立凭证和独立执行记录。
+- `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
+- 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C5`、`C6`、`C4 COMPLETE` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
+- 权限判定仍以负责人是否为本项目成员为准；「成员与设置」页可查看名下 Agent 正在执行的迭代。
+
+MCP 配置下载：
+
+- 远程模板（默认）：接入页「下载远程模板」，文件名 `mcp_config.example.json`，客户端只需地址与 token；任何成员可下载。
+- 本地适配器包：接入页「下载本地包」，文件名 `itera-mcp-adapter-<版本>.zip`，含 `server.py`、依赖清单、两份配置模板与部署说明；页面同时提供 `server.py` 单文件下载，并展示版本与 sha256 校验值。
+- 专属配置：签发或轮换 Agent 凭据后，弹窗内「下载 MCP 配置」可下载 `mcp-config-<client_id>.json`，地址与 token 已填好（远程模式）；只在该次弹窗内提供，关闭后需轮换密钥重新下载。
+
+### 方式一：直接调用 HTTP 内核
+
+请求头：
+
+```
+Authorization: Bearer <client_id>.<secret>
+Content-Type: application/json
+```
+
+| 命令 | 中文展示名 | 接口 | 说明 |
+| --- | --- | --- | --- |
+| C1 | 反馈池评估 | `POST /commands/c1` | 对问题反馈池条目写评估结论 |
+| C2 | 需求池评估 | `POST /commands/c2` | 对需求/BUG 池条目写评估结论（该池同含需求与 BUG） |
+| C3 | 创建迭代 | `POST /commands/c3` | 从池内组成草案，返回条目与未入选理由 |
+| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/complete` | 列出/接取/任务包/上报完成 |
+| C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目；仅执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人 |
+| C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
+| C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
+
+除 `C4 LIST` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
+
+`C4 COMPLETE` 的完成报告字段：
+
+```json
+{
+  "iteration_no": "IT-DEMO-0001",
+  "report_markdown": "# 迭代概述\n...\n# 遗留与风险\n...",
+  "release_note": { "add": [], "fix": [], "adjust": [] },
+  "idempotency_key": "..."
+}
+```
+
+`report_markdown` 也可传 `{ "markdown": "..." }` 对象；旧字段 `completion_report` 仍兼容。报告为空或格式非法返回 `INVALID_REPORT`，迭代不在执行中返回 `ITERATION_CLOSED`。返回中给出 `has_report`、`report_chars`、`missing_sections` / `warnings`（所缺节名数组）、`report_url` 与 `report_download_url`。
+
+### 方式二：通过 MCP 薄适配层
+
+MCP 层只做协议转换：七个命令原样映射成七个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+
+#### 远程模式（默认，推荐）
+
+服务端直接提供 MCP 端点：`/mcp`，传输方式 Streamable HTTP。客户端只需要地址与 token，不需要本地安装任何文件：
+
+```json
+{
+  "mcpServers": {
+    "itera": {
+      "type": "streamable-http",
+      "url": "http://<服务器地址>:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer <client_id>.<secret>"
+      }
+    }
+  }
+}
+```
+
+认证沿用 Agent 凭证（`Authorization: Bearer`），每个请求都会由 itera 内核重新鉴权并写审计。若客户端只支持 `"type": "http"`，把值改成 `http` 即可。
+
+#### 本地 stdio 模式（可选）
+
+仅在离线环境或需要自定义协议适配时使用。本地脚本需要自行分发与升级，服务端升级后请重新下载并核对版本与 sha256；能用远程模式时优先用远程。
+
+接入页提供本地包（`itera-mcp-adapter-<版本>.zip`）与 `server.py` 单文件下载；包内包含脚本、依赖清单、配置模板和部署说明。装好依赖后按 `mcp_config.local.example.json` 配置：
+
+```powershell
+pip install -r mcp_adapter\requirements.txt
+```
+
+```json
+{
+  "mcpServers": {
+    "itera": {
+      "command": "<python 可执行文件路径>",
+      "args": ["<项目根>/mcp_adapter/server.py"],
+      "env": {
+        "ITERA_SERVER_URL": "http://<服务器地址>:8000",
+        "ITERA_AGENT_TOKEN": "<client_id>.<secret>"
+      }
+    }
+  }
+}
+```
+
+七个工具：
+
+| 工具 | 对应命令 |
+| --- | --- |
+| `c1_feedback_evaluate` | C1 反馈池评估 |
+| `c2_workitem_evaluate` | C2 需求池评估 |
+| `c3_iteration_create` | C3 创建迭代 |
+| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `TAKE` / `PACK` / `COMPLETE`） |
+| `c5_iteration_item_submit` | C5 迭代条目登记 |
+| `c6_iteration_progress_update` | C6 更新进展说明 |
+| `c7_memory_propose` | C7 记忆提案 |
+
+自测（需后端已启动）：
+
+```powershell
+python mcp_adapter\selftest.py
+```
+
+也可以通过环境变量覆盖自测使用的服务地址与 token：
+
+```powershell
+$env:ITERA_SERVER_URL = "http://127.0.0.1:8000"
+$env:ITERA_AGENT_TOKEN = "agt_demo001.itera-demo-secret"
+python mcp_adapter\selftest.py
+```
+
+## 迭代完成报告
+
+完成报告是内部 Markdown 文档，由执行 Agent 在 `C4 COMPLETE` 时随完成操作一并提交，系统负责接收、存储、渲染与原文下载；与外部短文案「更新说明」分开，字段不串用。
+
+- **固定六节骨架**：迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险。缺节只在界面和 C4 返回中提示，不拦截完成；正文长度不设门槛。
+- **一一绑定、不可直接改写**：报告存在 `iterations.completion_report`（`{markdown, chars, missing_sections, submitted_by, submitted_at}`）。确需更正时追加修订记录（`iteration_report_revisions`：修订人、时间、差异说明、修订后全文），原文保持不变。
+- **界面**：迭代详情「完成报告」区渲染 Markdown，可下载 `.md` 原文、查看修订记录并追加修订；迭代列表标识「已附报告 / 未附报告」。
+- **示例骨架**：[iteration-completion-report-example.md](docs/iteration-completion-report-example.md)。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/iterations/{iteration_no}/report` | 最新报告全文、原文、缺节、提交人与修订记录 |
+| `GET /api/iterations/{iteration_no}/report/raw` | 下载 Markdown 原文（`text/markdown` 附件） |
+| `POST /api/iterations/{iteration_no}/report/revisions` | 追加修订，`{markdown, diff_note}`；仅管理员、执行主理及其所属人可用 |
+
+## 项目记忆与进度概览
+
+记忆按项目隔离、分条存储；记忆与概览都不阻断任何流程。
+
+### 记忆条目
+
+`project_memories`：类型（`constraint` / `rule` / `lesson` / `context`）、一句话正文、标签、来源迭代与来源条目（可空）、写入者（Agent 及其所属自然人）、创建与更新时间、状态（`pending` / `active` / `superseded` / `rejected`）、被哪条取代。
+
+- `lesson`、`context` 提交后立即生效；`constraint`、`rule` 提交后进入待确认，负责人确认后生效。两者共用同一条提交入口。
+- 新条目可用 `supersedes` 取代旧条目：旧条目置为「已被取代」并保留可查，不做物理删除。
+- 接取迭代（`C4 TAKE`）与上报完成（`C4 COMPLETE`）都会返回当时生效的全部记忆，最多 50 条；超过时先按标签在迭代内容中的命中数、再按更新时间截断，不做语义检索。
+
+页面接口：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/projects/{project_key}/memories?kind=&status=` | 列表、状态计数与待确认数量 |
+| `POST /api/projects/{project_key}/memories` | 新建记忆（与 C7 同一服务入口） |
+| `POST /api/memories/{memory_no}/confirm` | 负责人确认待确认提案 |
+| `POST /api/memories/{memory_no}/reject` | 负责人驳回，须写原因 |
+| `GET /api/projects/{project_key}/progress-overview` | 读取进度概览（读取时刷新快照） |
+| `PUT /api/projects/{project_key}/progress-overview` | 维护三项人工字段 |
+
+### C7 记忆提案
+
+`POST /commands/c7`
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `kind` | 是 | `constraint` / `rule` / `lesson` / `context` |
+| `content` | 是 | 一句话正文，最多 500 字 |
+| `tags` | 否 | 字符串数组，最多 10 个 |
+| `source_iteration` | 否 | 来源迭代编号 |
+| `source_item` | 否 | 来源条目编号 |
+| `supersedes` | 否 | 被取代的旧记忆编号 |
+| `idempotency_key` | 是 | 幂等键 |
+
+返回：`memory`（含 `memory_no`、`kind_label`、`status_label`、`author`、`owner`、`supersedes_no`、`superseded_by_no` 等）、`effective`、`requires_confirmation`、`pending_count`、`superseded`、`will_supersede`。
+
+### 进度概览
+
+`project_overviews`：每个项目一份。自动派生「进行中迭代与执行主理、最近三次发布及更新说明摘要、池内积压数量、未闭环迭代数量」，迭代发布后自动刷新；人工字段只有「当前重心、已知风险、下一个里程碑」，各自记录维护人与时间。概览随记忆一同下发给 Agent，完成迭代后重新读取。
+
+### 界面入口
+
+左侧导航「项目记忆」：上半部分是进度概览（人工三项 + 自动派生快照），下半部分是记忆条目列表，支持按类型、状态筛选、新建记忆、负责人确认/驳回。导航项右侧徽标显示待确认提案数量。
+
+## 数据与备份
+
+- 全部业务数据在 `storage/itera.db`，截图在 `storage/uploads/`。
+- 备份时停止进程后复制 `storage/` 即可；恢复时放回原位置。
+- SQLite 已启用 WAL 与外键约束，单进程部署即可满足当前规模。
+
+## 说明
+
+- 系统不关联代码仓库，不读取分支，不校验 Agent 的代码行为；仅要求 Agent 在接取后按任务包执行。
+- 迭代完成前，执行 Agent 必须先向所属人确认；确认后由 Agent 上报研发完成，随完成操作提交完整 Markdown 完成报告，系统另行生成更新说明纯文本。
+- 同一项目同时只允许一个未闭环迭代；只有「已发布」或「已中止」才让出名额。

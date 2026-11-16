@@ -1,0 +1,283 @@
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  feedback_secret TEXT,
+  item_limit INTEGER NOT NULL DEFAULT 16,
+  min_fill INTEGER NOT NULL DEFAULT 5,
+  strategy_version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  kind TEXT NOT NULL CHECK(kind IN ('human', 'agent')),
+  name TEXT NOT NULL,
+  account_id INTEGER REFERENCES accounts(id),
+  owner_member_id INTEGER REFERENCES members(id),
+  client_id TEXT UNIQUE,
+  secret_hash TEXT,
+  roles TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_members_project ON members(project_id);
+CREATE INDEX IF NOT EXISTS idx_members_account ON members(account_id);
+
+CREATE TABLE IF NOT EXISTS feedbacks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  feedback_no TEXT NOT NULL UNIQUE,
+  seq INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  screenshots TEXT NOT NULL DEFAULT '[]',
+  contact TEXT,
+  environment TEXT,
+  source TEXT NOT NULL DEFAULT 'PUBLIC',
+  status TEXT NOT NULL DEFAULT 'RECEIVED',
+  close_reason TEXT,
+  closed_by INTEGER REFERENCES members(id),
+  closed_at TEXT,
+  promoted_to TEXT,
+  promoted_by INTEGER REFERENCES members(id),
+  promoted_at TEXT,
+  fingerprint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_project ON feedbacks(project_id, status);
+
+CREATE TABLE IF NOT EXISTS work_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  item_no TEXT NOT NULL UNIQUE,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('REQ', 'BUG')),
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  domain TEXT NOT NULL DEFAULT '',
+  impact TEXT NOT NULL DEFAULT 'SOME',
+  severity TEXT NOT NULL DEFAULT 'MEDIUM',
+  importance INTEGER NOT NULL DEFAULT 0,
+  urgency INTEGER NOT NULL DEFAULT 0,
+  acceptance TEXT NOT NULL DEFAULT '',
+  prereq_note TEXT,
+  agent_summary TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  source TEXT NOT NULL,
+  source_feedback TEXT,
+  merged_feedback TEXT NOT NULL DEFAULT '[]',
+  iteration_id INTEGER,
+  creator_member_id INTEGER REFERENCES members(id),
+  owner_member_id INTEGER REFERENCES members(id),
+  merged_into TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_items_project ON work_items(project_id, status);
+CREATE INDEX IF NOT EXISTS idx_items_iteration ON work_items(iteration_id);
+
+CREATE TABLE IF NOT EXISTS images (
+  id TEXT PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  owner_type TEXT NOT NULL CHECK(owner_type IN ('feedback', 'work_item', 'iteration', 'report')),
+  owner_no TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  thumb_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  created_by INTEGER REFERENCES members(id),
+  created_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_images_owner ON images(project_id, owner_type, owner_no, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_images_project ON images(project_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS evaluations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  target_type TEXT NOT NULL CHECK(target_type IN ('feedback', 'work_item')),
+  target_no TEXT NOT NULL,
+  evaluator_member_id INTEGER NOT NULL REFERENCES members(id),
+  data TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(project_id, target_type, target_no, evaluator_member_id)
+);
+
+CREATE TABLE IF NOT EXISTS iterations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  iteration_no TEXT NOT NULL UNIQUE,
+  seq INTEGER NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  creation_path TEXT NOT NULL CHECK(creation_path IN ('AGENT_DRAFT', 'MANUAL')),
+  strategy_version INTEGER NOT NULL DEFAULT 1,
+  goal_period TEXT,
+  draft_notes TEXT NOT NULL DEFAULT '[]',
+  reviewer_member_id INTEGER REFERENCES members(id),
+  review_conclusion TEXT,
+  review_comment TEXT,
+  review_reject_type TEXT,
+  review_at TEXT,
+  executor_member_id INTEGER REFERENCES members(id),
+  executor_owner_member_id INTEGER REFERENCES members(id),
+  started_at TEXT,
+  ended_at TEXT,
+  stage TEXT,
+  progress_text TEXT,
+  progress_updated_at TEXT,
+  progress_by_member_id INTEGER REFERENCES members(id),
+  completion_report TEXT,
+  completion_confirmed_by INTEGER REFERENCES members(id),
+  completion_confirmed_at TEXT,
+  release_note TEXT,
+  release_note_generated_by INTEGER REFERENCES members(id),
+  release_note_generated_at TEXT,
+  release_note_adopted INTEGER NOT NULL DEFAULT 0,
+  released_by INTEGER REFERENCES members(id),
+  released_at TEXT,
+  abort_reason TEXT,
+  aborted_by INTEGER REFERENCES members(id),
+  aborted_at TEXT,
+  created_by INTEGER REFERENCES members(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_iterations_project ON iterations(project_id, status);
+
+CREATE TABLE IF NOT EXISTS iteration_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  iteration_id INTEGER NOT NULL REFERENCES iterations(id),
+  item_no TEXT NOT NULL,
+  reason_code TEXT,
+  position INTEGER NOT NULL DEFAULT 0,
+  is_extra INTEGER NOT NULL DEFAULT 0,
+  added_at TEXT NOT NULL,
+  UNIQUE(iteration_id, item_no)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  actor_member_id INTEGER,
+  action TEXT NOT NULL,
+  object_type TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  before_value TEXT,
+  after_value TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_logs(project_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  member_id INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  message TEXT NOT NULL,
+  object_type TEXT,
+  object_id TEXT,
+  created_at TEXT NOT NULL,
+  read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_member ON notifications(member_id, read_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  actor_member_id INTEGER,
+  idem_key TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(project_id, scope, idem_key)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  version INTEGER NOT NULL,
+  item_limit INTEGER NOT NULL,
+  min_fill INTEGER NOT NULL,
+  changed_by INTEGER REFERENCES members(id),
+  created_at TEXT NOT NULL,
+  UNIQUE(project_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS iteration_report_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  iteration_id INTEGER NOT NULL REFERENCES iterations(id),
+  revision_no INTEGER NOT NULL,
+  markdown TEXT NOT NULL,
+  editor_member_id INTEGER NOT NULL REFERENCES members(id),
+  diff_note TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(iteration_id, revision_no)
+);
+CREATE INDEX IF NOT EXISTS idx_report_revisions ON iteration_report_revisions(iteration_id, revision_no);
+
+CREATE TABLE IF NOT EXISTS project_memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  memory_no TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('constraint', 'rule', 'lesson', 'context')),
+  content TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  source_iteration_id INTEGER REFERENCES iterations(id),
+  source_item_id INTEGER REFERENCES work_items(id),
+  author_member_id INTEGER NOT NULL REFERENCES members(id),
+  author_owner_member_id INTEGER REFERENCES members(id),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending', 'active', 'superseded', 'rejected')),
+  supersedes_id INTEGER REFERENCES project_memories(id),
+  superseded_by_id INTEGER REFERENCES project_memories(id),
+  confirmed_by_member_id INTEGER REFERENCES members(id),
+  confirmed_at TEXT,
+  reject_reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(project_id, memory_no)
+);
+CREATE INDEX IF NOT EXISTS idx_memories_project ON project_memories(project_id, status);
+CREATE INDEX IF NOT EXISTS idx_memories_kind ON project_memories(project_id, kind);
+
+CREATE TABLE IF NOT EXISTS project_overviews (
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+  focus TEXT NOT NULL DEFAULT '',
+  focus_member_id INTEGER REFERENCES members(id),
+  focus_updated_at TEXT,
+  risks TEXT NOT NULL DEFAULT '',
+  risks_member_id INTEGER REFERENCES members(id),
+  risks_updated_at TEXT,
+  milestone TEXT NOT NULL DEFAULT '',
+  milestone_member_id INTEGER REFERENCES members(id),
+  milestone_updated_at TEXT,
+  snapshot TEXT NOT NULL DEFAULT '{}',
+  snapshot_at TEXT,
+  updated_at TEXT NOT NULL
+);

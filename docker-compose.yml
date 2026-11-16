@@ -1,0 +1,40 @@
+name: itera
+
+services:
+  itera:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: itera:test
+    container_name: itera-test
+    restart: unless-stopped
+    ports:
+      # 宿主机 8080 → 容器 8000（不占用宿主机既有的 8000）
+      - "${ITERA_HTTP_PORT:-8080}:8000"
+    environment:
+      # 数据目录（容器内），对应宿主机 ./data
+      ITERA_DATA_DIR: /data
+      ITERA_DB_PATH: /data/itera.db
+      ITERA_UPLOAD_DIR: /data/uploads
+      ITERA_IMAGE_SIGNING_KEY_PATH: /data/.image-signing-key
+      # 监听地址：容器内必须 0.0.0.0，否则宿主机无法访问
+      ITERA_HOST: 0.0.0.0
+      ITERA_PORT: "8000"
+      # 容器内 MCP 转发到自身的地址
+      ITERA_INTERNAL_URL: http://127.0.0.1:8000
+      # 对外访问基址，用于签名图片链接，按实际访问地址修改
+      ITERA_PUBLIC_URL: "${ITERA_PUBLIC_URL:-http://localhost:8080}"
+      ITERA_SESSION_TTL_HOURS: "${ITERA_SESSION_TTL_HOURS:-12}"
+      ITERA_MAX_IMAGES: "${ITERA_MAX_IMAGES:-6}"
+      ITERA_IMAGE_THUMB_EDGE: "${ITERA_IMAGE_THUMB_EDGE:-1600}"
+      # 1 = 数据库不存在时自动初始化演示数据；生产环境可设为 0
+      ITERA_SEED_DEMO: "${ITERA_SEED_DEMO:-1}"
+    volumes:
+      # 绑定挂载到主机目录；容器重建后数据仍在。NAS 上改成对应的共享目录绝对路径。
+      - ./data:/data
+      # 如偏好命名卷，注释上一行并改用（主机路径见 docker volume inspect itera_itera-data）：
+      # - itera-data:/data
+
+# 使用命名卷时取消注释
+# volumes:
+#   itera-data:

@@ -1,0 +1,53 @@
+# ---- 运行数据与密钥（绝不入库）----
+storage/
+data/
+uploads/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.image-signing-key
+demo-agent-token.txt
+
+# ---- 环境变量 ----
+.env
+.env.*
+!.env.example
+
+# ---- 虚拟环境与 Python 缓存/构建产物 ----
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- 日志 ----
+logs/
+*.log
+
+# ---- 项目设计类产物（不入库）----
+2026-11-15/
+specs/
+docs/qa-test-cases.md
+
+# ---- 其他过程产物与临时文件 ----
+.screenshots/
+.trae-html-share-packages/
+tests/tmp/
+*.tmp
+*.bak
+
+# ---- 编辑器与系统 ----
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

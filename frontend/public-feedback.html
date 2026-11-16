@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>问题反馈</title>
+<style>
+  :root{
+    --bg:#f4f5f2;--surface:#fff;--surface-soft:#fafaf8;--ink:#17211e;--ink-2:#3f4b47;
+    --muted:#77837f;--line:#e3e6e0;--line-strong:#d3d8d1;--accent:#0d6b5f;--accent-dark:#07544a;
+    --accent-soft:#e5f2ef;--red:#b23b3b;--red-soft:#fbeaea;--radius:14px;
+    --shadow:0 1px 2px rgba(23,33,30,.04),0 8px 24px rgba(23,33,30,.05);
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:var(--bg);color:var(--ink);min-height:100vh;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;
+  }
+  button,input,textarea{font:inherit;color:inherit;}
+  .wrap{max-width:620px;margin:0 auto;padding:32px 20px 64px;}
+  .brand{display:flex;align-items:center;gap:10px;margin-bottom:22px;}
+  .brand-mark{
+    width:34px;height:34px;border-radius:10px;background:var(--accent);color:#fff;
+    display:grid;place-items:center;font-weight:800;font-size:15px;letter-spacing:-.04em;
+  }
+  .brand-name{font-size:17px;font-weight:750;letter-spacing:-.03em;}
+  .brand-sub{font-size:11px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);}
+  .card-body{padding:26px 28px 28px;}
+  h1{font-size:21px;margin:0 0 6px;font-weight:700;letter-spacing:-.01em;}
+  .lead{color:var(--muted);font-size:13px;margin:0 0 22px;}
+  .project-name{color:var(--accent-dark);font-weight:600;}
+  .field{margin-bottom:16px;}
+  .field label{display:block;font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:6px;}
+  .field label .req{color:var(--red);margin-left:2px;}
+  .field input[type=text],.field textarea{
+    width:100%;padding:10px 12px;border:1px solid var(--line-strong);border-radius:9px;
+    background:var(--surface-soft);outline:none;transition:.15s ease;
+  }
+  .field input[type=text]:focus,.field textarea:focus{
+    border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-soft);
+  }
+  .field textarea{min-height:132px;resize:vertical;}
+  .field .hint{font-size:11.5px;color:var(--muted);margin-top:5px;}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .upload{
+    display:flex;align-items:center;justify-content:center;gap:8px;padding:16px;border:1px dashed var(--line-strong);
+    border-radius:9px;background:var(--surface-soft);color:var(--ink-2);cursor:pointer;font-size:13px;transition:.15s ease;
+  }
+  .upload:hover{border-color:var(--accent);color:var(--accent-dark);background:var(--accent-soft);}
+  .upload input{display:none;}
+  .shots{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;}
+  .shot{position:relative;width:86px;height:86px;border-radius:9px;overflow:hidden;border:1px solid var(--line);background:#fff;}
+  .shot img{width:100%;height:100%;object-fit:cover;display:block;}
+  .shot button{
+    position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;border:none;
+    background:rgba(23,33,30,.72);color:#fff;font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center;
+  }
+  .actions{display:flex;align-items:center;gap:12px;margin-top:22px;}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 20px;border-radius:9px;
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);cursor:pointer;
+    font-weight:600;font-size:13.5px;transition:.15s ease;white-space:nowrap;
+  }
+  .btn:hover{border-color:#b9c0b9;color:var(--ink);}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+  .btn.primary:hover{background:var(--accent-dark);}
+  .btn:disabled{opacity:.5;cursor:not-allowed;}
+  .alert{display:none;margin-bottom:16px;padding:10px 14px;border-radius:9px;font-size:13px;}
+  .alert.error{display:block;background:var(--red-soft);color:var(--red);border:1px solid #efcece;}
+  .success{text-align:center;padding:18px 6px 8px;}
+  .success-icon{
+    width:54px;height:54px;border-radius:50%;background:var(--accent-soft);color:var(--accent-dark);
+    display:grid;place-items:center;margin:0 auto 16px;font-size:26px;font-weight:700;
+  }
+  .success h2{font-size:19px;margin:0 0 8px;}
+  .success p{color:var(--muted);font-size:13px;margin:0 0 6px;}
+  .feedback-no{
+    display:inline-block;margin:12px 0 4px;padding:7px 16px;border-radius:8px;background:var(--surface-soft);
+    border:1px solid var(--line-strong);font-family:ui-monospace,Consolas,monospace;font-size:15px;font-weight:600;
+    color:var(--accent-dark);letter-spacing:.02em;
+  }
+  .note{
+    margin-top:14px;padding:10px 14px;border-radius:9px;background:#fdf3e1;border:1px solid #f0dfc2;
+    color:#8a5a17;font-size:12.5px;text-align:left;
+  }
+  .foot{margin-top:20px;text-align:center;font-size:11.5px;color:var(--muted);}
+  .loading{color:var(--muted);font-size:13px;padding:30px 0;text-align:center;}
+  @media (max-width:520px){
+    .wrap{padding:20px 14px 48px;}
+    .card-body{padding:20px 18px 22px;}
+    .row2{grid-template-columns:1fr;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">
+    <div class="brand-mark">it</div>
+    <div>
+      <div class="brand-name">itera</div>
+      <div class="brand-sub">Feedback</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <div id="view">
+        <div class="loading">正在加载反馈入口…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">提交后由项目成员评估与跟进，无需注册账号。</div>
+</div>
+
+<template id="tpl-form">
+  <h1>问题反馈</h1>
+  <p class="lead">你正在向 <span class="project-name" id="project-name"></span> 提交问题，请尽量描述清楚复现过程。</p>
+  <div class="alert" id="form-error"></div>
+  <form id="feedback-form" novalidate>
+    <div class="field">
+      <label for="fb-title">标题<span class="req">*</span></label>
+      <input type="text" id="fb-title" maxlength="120" placeholder="一句话说明问题">
+    </div>
+    <div class="field">
+      <label for="fb-desc">问题描述<span class="req">*</span></label>
+      <textarea id="fb-desc" maxlength="4000" placeholder="操作步骤、实际结果、期望结果"></textarea>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label for="fb-contact">联系人</label>
+        <input type="text" id="fb-contact" maxlength="80" placeholder="姓名 / 联系方式（可选）">
+      </div>
+      <div class="field">
+        <label for="fb-env">运行环境</label>
+        <input type="text" id="fb-env" maxlength="120" placeholder="如：Chrome 120 / Windows 11">
+      </div>
+    </div>
+    <div class="field">
+      <label>截图</label>
+      <label class="upload" for="fb-files">＋ 选择截图（最多 6 张，单张不超过 10MB）</label>
+      <input type="file" id="fb-files" accept=".png,.jpg,.jpeg,.gif,.webp" multiple>
+      <div class="shots" id="shot-list"></div>
+      <div class="hint">支持 png / jpg / jpeg / gif / webp。</div>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn primary" id="submit-btn">提交反馈</button>
+      <span class="hint" id="submit-hint"></span>
+    </div>
+  </form>
+</template>
+
+<template id="tpl-success">
+  <div class="success">
+    <div class="success-icon">✓</div>
+    <h2 id="success-title">反馈已提交</h2>
+    <p>请记录以下编号，项目成员会据此跟进。</p>
+    <div class="feedback-no" id="success-no"></div>
+    <p id="success-sub"></p>
+    <div class="note" id="success-note" style="display:none"></div>
+    <div class="actions" style="justify-content:center">
+      <button type="button" class="btn" id="again-btn">继续提交</button>
+    </div>
+  </div>
+</template>
+
+<script>
+(function () {
+  'use strict';
+
+  const MAX_SHOTS = 6;
+  const MAX_BYTES = 10 * 1024 * 1024;
+  const ALLOWED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  const view = document.getElementById('view');
+  const projectKey = decodeURIComponent((location.pathname.split('/').filter(Boolean)[1] || '').trim());
+  const tplForm = document.getElementById('tpl-form');
+  const tplSuccess = document.getElementById('tpl-success');
+
+  let screenshots = [];
+  let submitting = false;
+
+  function setError(message) {
+    const box = document.getElementById('form-error');
+    if (!box) return;
+    if (!message) { box.className = 'alert'; box.textContent = ''; return; }
+    box.className = 'alert error';
+    box.textContent = message;
+  }
+
+  async function readError(res) {
+    try {
+      const body = await res.json();
+      if (body && body.error && body.error.message) return body.error.message;
+      return res.statusText || ('请求失败（' + res.status + '）');
+    } catch (e) {
+      return '请求失败（' + res.status + '）';
+    }
+  }
+
+  function fileToBase64(file) {
+    return new Promise(function (resolve, reject) {
+      const reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(new Error('读取图片失败')); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderShots() {
+    const list = document.getElementById('shot-list');
+    if (!list) return;
+    list.innerHTML = screenshots.map(function (shot, index) {
+      return '<div class="shot"><img src="' + shot.preview + '" alt="">'
+        + '<button type="button" data-remove="' + index + '" title="移除">×</button></div>';
+    }).join('');
+    list.querySelectorAll('[data-remove]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        screenshots.splice(Number(btn.getAttribute('data-remove')), 1);
+        renderShots();
+      });
+    });
+  }
+
+  async function onPickFiles(event) {
+    const input = event.target;
+    const picked = Array.from(input.files || []);
+    input.value = '';
+    setError('');
+    for (const file of picked) {
+      if (screenshots.length >= MAX_SHOTS) {
+        setError('截图最多 ' + MAX_SHOTS + ' 张，已忽略多余文件。');
+        break;
+      }
+      if (ALLOWED.indexOf(file.type) === -1) {
+        setError('「' + file.name + '」不是支持的图片格式。');
+        continue;
+      }
+      if (file.size > MAX_BYTES) {
+        setError('「' + file.name + '」超过 10MB。');
+        continue;
+      }
+      try {
+        const content = await fileToBase64(file);
+        screenshots.push({ filename: file.name, content_base64: content, preview: content });
+      } catch (err) {
+        setError(err.message);
+      }
+    }
+    renderShots();
+  }
+
+  async function submitForm(event) {
+    event.preventDefault();
+    if (submitting) return;
+    setError('');
+    const title = document.getElementById('fb-title').value.trim();
+    const description = document.getElementById('fb-desc').value.trim();
+    if (!title) { setError('请填写标题。'); return; }
+    if (!description) { setError('请填写问题描述。'); return; }
+    const payload = {
+      title: title,
+      description: description,
+      contact: document.getElementById('fb-contact').value.trim(),
+      environment: document.getElementById('fb-env').value.trim(),
+      screenshots: screenshots.map(function (shot) {
+        return { filename: shot.filename, content_base64: shot.content_base64 };
+      })
+    };
+    const btn = document.getElementById('submit-btn');
+    const hint = document.getElementById('submit-hint');
+    submitting = true;
+    btn.disabled = true;
+    btn.textContent = '提交中…';
+    if (hint) hint.textContent = screenshots.length ? '正在上传截图，请稍候…' : '';
+    try {
+      const res = await fetch('/api/public/feedback/' + encodeURIComponent(projectKey), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error(await readError(res));
+      const body = await res.json();
+      showSuccess(body && body.data ? body.data : {});
+    } catch (err) {
+      setError(err.message || '提交失败，请稍后重试。');
+    } finally {
+      submitting = false;
+      btn.disabled = false;
+      btn.textContent = '提交反馈';
+      if (hint) hint.textContent = '';
+    }
+  }
+
+  function showSuccess(data) {
+    view.innerHTML = '';
+    view.appendChild(tplSuccess.content.cloneNode(true));
+    document.getElementById('success-no').textContent = data.feedback_no || '—';
+    document.title = '反馈已提交 · ' + (projectName || 'itera');
+    if (data.deduplicated) {
+      document.getElementById('success-title').textContent = '该问题刚刚已提交过';
+      document.getElementById('success-sub').textContent = '系统在 10 分钟内做了去重，这里返回的是已有反馈编号。';
+      const note = document.getElementById('success-note');
+      note.style.display = 'block';
+      note.textContent = '如仍需要补充信息，请换一个更具体的标题重新提交，或联系项目成员。';
+    }
+    document.getElementById('again-btn').addEventListener('click', function () {
+      renderForm();
+    });
+  }
+
+  let projectName = '';
+
+  function renderForm() {
+    screenshots = [];
+    view.innerHTML = '';
+    view.appendChild(tplForm.content.cloneNode(true));
+    document.title = '问题反馈 · ' + (projectName || 'itera');
+    document.getElementById('project-name').textContent = projectName || '本项目';
+    document.getElementById('fb-files').addEventListener('change', onPickFiles);
+    document.getElementById('feedback-form').addEventListener('submit', submitForm);
+    document.getElementById('fb-title').focus();
+  }
+
+  async function boot() {
+    if (!projectKey) {
+      view.innerHTML = '<h1>反馈入口无效</h1><p class="lead">链接中缺少项目标识，请联系项目成员获取正确的反馈地址。</p>';
+      return;
+    }
+    try {
+      const res = await fetch('/api/public/projects/' + encodeURIComponent(projectKey));
+      if (!res.ok) throw new Error(await readError(res));
+      const body = await res.json();
+      projectName = (body && body.data && body.data.name) || '';
+      renderForm();
+    } catch (err) {
+      view.innerHTML = '<h1>反馈入口不可用</h1><p class="lead">' + (err.message || '项目不存在或已停用。') + '</p>';
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

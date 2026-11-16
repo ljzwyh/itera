@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "itera": {
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": ["{{ITERA_ROOT}}/mcp_adapter/server.py"],
+      "env": {
+        "ITERA_SERVER_URL": "http://{{ITERA_HOST}}:8000",
+        "ITERA_AGENT_TOKEN": "{{AGENT_CLIENT_ID}}.{{AGENT_SECRET}}"
+      }
+    }
+  }
+}

@@ -1,0 +1,154 @@
+"""业务常量与中文展示名。界面露出命令名的地方统一使用这里的中文名。"""
+
+from __future__ import annotations
+
+ROLE_ADMIN = "project_admin"
+ROLE_REQUIREMENT_ADMIN = "requirement_admin"
+ROLE_REVIEWER = "reviewer"
+ROLE_EXECUTOR = "executor"
+ROLE_AGENT = "agent_member"
+ROLE_OBSERVER = "observer"
+
+ROLE_LABELS = {
+    ROLE_ADMIN: "项目管理员",
+    ROLE_REQUIREMENT_ADMIN: "需求管理员",
+    ROLE_REVIEWER: "评审人",
+    ROLE_EXECUTOR: "执行成员",
+    ROLE_AGENT: "Agent 成员",
+    ROLE_OBSERVER: "观察者",
+}
+
+FEEDBACK_STATUS_LABELS = {
+    "RECEIVED": "已接收",
+    "TRIAGING": "评估中",
+    "NEED_INFO": "待补充",
+    "PROMOTED": "已转正",
+    "CLOSED": "已结案",
+}
+
+FEEDBACK_TRANSITIONS = {
+    "RECEIVED": {"TRIAGING", "CLOSED"},
+    "TRIAGING": {"NEED_INFO", "PROMOTED", "CLOSED"},
+    "NEED_INFO": {"TRIAGING", "CLOSED"},
+    "PROMOTED": set(),
+    "CLOSED": set(),
+}
+FEEDBACK_TERMINAL = {"PROMOTED", "CLOSED"}
+
+CLOSE_REASONS = ["非问题", "无法复现", "重复", "提交方撤回"]
+
+ITEM_STATUS_LABELS = {
+    "PENDING": "待处理",
+    "SCHEDULED": "已排期",
+    "DONE": "已完成",
+    "CLOSED": "已关闭",
+}
+
+ITERATION_STATUS_LABELS = {
+    "DRAFT": "草案",
+    "PENDING_REVIEW": "待评审",
+    "APPROVED": "已通过",
+    "IN_EXECUTION": "执行中",
+    "DEV_DONE": "研发完成",
+    "RELEASED": "已发布",
+    "ABORTED": "已中止",
+}
+OPEN_ITERATION_STATUSES = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE")
+
+STAGE_LABELS = {
+    "IN_DEV": "开发中",
+    "INTEGRATING": "联调自测",
+    "READY_RELEASE": "待发布",
+}
+
+SOURCE_LABELS = {
+    "PUBLIC": "客户反馈",
+    "MEMBER": "成员录入",
+    "FEEDBACK": "反馈转正",
+    "ITERATION_MEMBER": "迭代内提交（成员）",
+    "ITERATION_AGENT": "迭代内提交（Agent 代提交）",
+}
+
+ITEM_TYPE_LABELS = {"REQ": "需求", "BUG": "缺陷"}
+
+QUADRANT_LABELS = {
+    "Q1": "Q1 重要且紧急",
+    "Q2": "Q2 重要不紧急",
+    "Q3": "Q3 紧急不重要",
+    "Q4": "Q4 不重要不紧急",
+}
+PRIORITY_BY_QUADRANT = {"Q1": "P0", "Q2": "P1", "Q3": "P2", "Q4": "P3"}
+
+REASON_LABELS = {
+    "SELECTED": "入选",
+    "NOT_SELECTED": "未入选",
+    "PENDING_INFO": "信息不足",
+    "DEFERRED": "推迟",
+}
+
+REJECT_TYPES = [
+    "范围不合理",
+    "条目数超上限或未达最小填充",
+    "优先级判定错误",
+    "范围与阶段目标不符",
+    "前置说明不清",
+    "条目信息不足",
+    "验收口径不可判定",
+    "其他",
+]
+
+COMMAND_NAMES = {
+    "C1": "反馈池评估",
+    "C2": "需求池评估",
+    "C3": "创建迭代",
+    "C4": "执行迭代",
+    "C5": "迭代条目登记",
+    "C6": "更新进展说明",
+    "C7": "记忆提案",
+}
+
+MEMORY_KINDS = ("constraint", "rule", "lesson", "context")
+MEMORY_KIND_LABELS = {
+    "constraint": "约束",
+    "rule": "规则",
+    "lesson": "教训",
+    "context": "背景",
+}
+# 教训与背景由 Agent 提交后立即生效；约束与规则需负责人确认。
+MEMORY_AUTO_ACTIVE_KINDS = ("lesson", "context")
+
+MEMORY_STATUSES = ("pending", "active", "superseded", "rejected")
+MEMORY_STATUS_LABELS = {
+    "pending": "待确认",
+    "active": "生效中",
+    "superseded": "已被取代",
+    "rejected": "已驳回",
+}
+
+# 迭代完成报告固定六节骨架；缺节只提示、不拦截。
+REPORT_SECTIONS = (
+    ("overview", "迭代概述"),
+    ("scope", "范围与条目清单"),
+    ("design", "产品设计"),
+    ("tech", "技术实现"),
+    ("testing", "测试与验收"),
+    ("risks", "遗留与风险"),
+)
+REPORT_SECTION_ALIASES = {
+    "overview": ("迭代概述", "概述"),
+    "scope": ("范围与条目清单", "范围", "条目清单"),
+    "design": ("产品设计",),
+    "tech": ("技术实现", "技术方案"),
+    "testing": ("测试与验收", "测试", "验收"),
+    "risks": ("遗留与风险", "遗留", "风险"),
+}
+
+
+def quadrant_of(importance: bool, urgency: bool) -> str:
+    if importance and urgency:
+        return "Q1"
+    if importance:
+        return "Q2"
+    if urgency:
+        return "Q3"
+    return "Q4"
