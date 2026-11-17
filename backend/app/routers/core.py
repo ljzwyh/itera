@@ -463,6 +463,8 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
     data["credential"] = credential
     _attach_credential_config(data, request, credential, client_id)
     data["notice"] = "密钥与专属配置只在此刻展示一次，请立即保存"
+    # 响应返回即代表凭据已生效：在依赖收尾提交之前显式提交，避免紧随其后的请求读到旧状态。
+    conn.commit()
     return _ok(data)
 
 
@@ -483,7 +485,10 @@ def rotate_secret(project_key: str, member_id: int, request: Request,
     data = {"name": member["name"], "client_id": member["client_id"],
             "credential": f"{member['client_id']}.{secret}",
             "notice": "新密钥与专属配置只在此刻展示一次"}
-    return _ok(_attach_credential_config(data, request, data["credential"], member["client_id"]))
+    _attach_credential_config(data, request, data["credential"], member["client_id"])
+    # 轮换响应一旦返回，新凭据必须立即可用、旧凭据必须立即失效。
+    conn.commit()
+    return _ok(data)
 
 
 @router.post("/api/projects/{project_key}/members/{member_id}/toggle")
@@ -501,6 +506,8 @@ def toggle_member(project_key: str, member_id: int, principal: Principal = Depen
     conn.execute("UPDATE members SET active = ? WHERE id = ?", (new_value, member_id))
     audit(conn, principal.project_id, principal.member_id, "member_toggle", "member", str(member_id),
           {"active": bool(member["active"])}, {"active": bool(new_value)})
+    # 停用/启用同样属于凭据生命周期：响应返回前提交，避免停用后旧凭据仍短暂可用。
+    conn.commit()
     return _ok(member_row(conn, get_member(conn, member_id)))
 
 
