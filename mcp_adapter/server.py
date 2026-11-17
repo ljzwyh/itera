@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把七条 Agent 命令映射成七个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把八条 Agent 命令映射成八个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -13,13 +13,14 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, Awaitable, Callable, Literal
+from urllib.parse import quote
 
 import anyio
 import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -29,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的七条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的八条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -139,7 +140,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册七个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册八个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -288,6 +289,20 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "supersedes": supersedes,
             "idempotency_key": idempotency_key,
         }))
+
+    @mcp.tool(
+        name="c8_usage_guide",
+        description=(
+            "C8 使用教程：只读、无副作用。返回 itera 的使用教程（命令清单、典型流程、排查说明），"
+            "并回显当前身份与环境：服务器版本、Agent 标识与名称、所属自然人、当前项目、可用工具数、文档版本。"
+            "topic 可选 接入/命令/流程/排查；缺省返回使用教程全文。该命令同时用于验证接入是否连通。"
+        ),
+    )
+    async def c8_usage_guide(topic: str | None = None) -> list[str | Image]:
+        path = "/commands/c8"
+        if topic:
+            path += f"?topic={quote(str(topic))}"
+        return [await request("GET", path, None)]
 
     return mcp
 

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
 from .common import ApiError, utcnow
-from .config import FRONTEND_DIR, PUBLIC_URL, PUBLIC_URL_ISSUE
+from .config import APP_VERSION, FRONTEND_DIR, PUBLIC_URL, PUBLIC_URL_ISSUE
 from .database import init_db
 from .mcp_remote import MCP_PATH, mcp_asgi_app, mcp_lifespan
 from .routers import commands, core, images, iterations, memory, pools, public
@@ -29,7 +29,7 @@ async def lifespan(_app: FastAPI):
         yield
 
 
-app = FastAPI(title="itera 智能迭代系统", version="1.0.0", docs_url="/api/docs",
+app = FastAPI(title="itera 智能迭代系统", version=APP_VERSION, docs_url="/api/docs",
               openapi_url="/api/openapi.json", lifespan=lifespan)
 
 

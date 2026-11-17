@@ -38,21 +38,23 @@
 │       ├── pools.py            # 反馈与需求/BUG 池接口
 │       ├── iterations.py       # 迭代接口
 │       ├── memory.py           # 项目记忆与进度概览接口
-│       ├── commands.py         # C1–C7 Agent 命令
+│       ├── commands.py         # C1–C8 Agent 命令
 │       └── public.py           # 公开反馈页与提交接口
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（七个工具，本地 stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（八个工具，本地 stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
-│   ├── mcp_config.example.json # 远程模式配置模板（默认）
+│   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
 │   └── requirements.txt
 ├── docs/
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
-│   └── agent-onboarding.md                     # Agent 接入指南（页面同源可下载）
+│   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
+│   ├── agent-usage.md                          # 使用教程（命令、流程与图片取用）
+│   └── agent-troubleshooting.md                # 故障排查（拒绝码按场景归类）
 └── storage/                    # 运行时生成：itera.db、uploads/、凭据文件
 ```
 
@@ -170,7 +172,7 @@ python demo_flow.py
 - **迭代反馈页**：成员在迭代执行中手动登记条目（独立入口，不经过 C5）。
 - **项目记忆**：进度概览（自动派生 + 三项人工字段）、记忆条目列表与筛选、新建记忆、负责人确认/驳回待确认提案；侧栏徽标显示待确认数量。
 - **成员与设置**：新建项目、项目策略版本、成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、审计日志、公开反馈入口。
-- **Agent 接入**：侧栏「Agent 接入」页面展示拿凭证、MCP 配置、七个工具与拒绝码说明，并提供同内容 Markdown 下载。
+- **Agent 接入**：侧栏「Agent 接入」是统一入口，用页签切换「接入教程 / 使用教程 / 故障排查」三页；三页各自独立成文、各自可下载 Markdown。
 
 ### 新建项目
 
@@ -192,7 +194,13 @@ python demo_flow.py
 
 ## Agent 接入
 
-面向成员的接入说明在界面「Agent 接入」页（`#/agent-guide`），与 [docs/agent-onboarding.md](docs/agent-onboarding.md) 同源，可在页面直接下载 Markdown 发给 Agent。页面与文档中的地址、凭证均为占位符。
+界面「Agent 接入」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
+
+- [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
+- [使用教程](docs/agent-usage.md)：C1–C8 命令的用途、调用时机、参数与返回要点，典型流程与图片取用。
+- [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
+
+页面与文档中的地址、凭证均为占位符。接上后调用 `c8_usage_guide` 即可验证连通并取回教程与身份环境回显。
 
 一对多关系：
 
@@ -201,11 +209,11 @@ python demo_flow.py
 - 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C5`、`C6`、`C4 COMPLETE` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
 - 权限判定仍以负责人是否为本项目成员为准；「成员与设置」页可查看名下 Agent 正在执行的迭代。
 
-MCP 配置下载：
+MCP 配置获取：
 
-- 远程模板（默认）：接入页「下载远程模板」，文件名 `mcp_config.example.json`，客户端只需地址与 token；任何成员可下载。
+- 云端接入模板（推荐）：接入页「下载远程模板」，文件名 `mcp_config.example.json`，客户端只需地址与 token；任何成员可下载。
 - 本地适配器包：接入页「下载本地包」，文件名 `itera-mcp-adapter-<版本>.zip`，含 `server.py`、依赖清单、两份配置模板与部署说明；页面同时提供 `server.py` 单文件下载，并展示版本与 sha256 校验值。
-- 专属配置：签发或轮换 Agent 凭据后，弹窗内「下载 MCP 配置」可下载 `mcp-config-<client_id>.json`，地址与 token 已填好（远程模式）；只在该次弹窗内提供，关闭后需轮换密钥重新下载。
+- 专属配置：签发或轮换 Agent 凭据后，弹窗内直接展示可粘贴的完整 `mcpServers` 配置（云端接入，地址与 token 已填好），可「复制配置」或下载 `mcp-config-<client_id>.json`；本地 stdio 形态折叠展示。只在该次弹窗内提供，关闭后需轮换密钥重新生成。
 
 ### 方式一：直接调用 HTTP 内核
 
@@ -225,8 +233,9 @@ Content-Type: application/json
 | C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目；仅执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人 |
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
 | C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
+| C8 | 使用教程 | `GET /commands/c8` | 只读返回教程（可选 `topic=接入/命令/流程/排查`），并回显身份与环境；兼作接入连通性验证 |
 
-除 `C4 LIST` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
+除 `C4 LIST` 与 `C8` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
 `C4 COMPLETE` 的完成报告字段：
 
@@ -243,9 +252,9 @@ Content-Type: application/json
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：七个命令原样映射成七个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：八个命令原样映射成八个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
-#### 远程模式（默认，推荐）
+#### 云端接入（推荐）
 
 服务端直接提供 MCP 端点：`/mcp`，传输方式 Streamable HTTP。客户端只需要地址与 token，不需要本地安装任何文件：
 
@@ -267,7 +276,7 @@ MCP 层只做协议转换：七个命令原样映射成七个工具，透传凭�
 
 #### 本地 stdio 模式（可选）
 
-仅在离线环境或需要自定义协议适配时使用。本地脚本需要自行分发与升级，服务端升级后请重新下载并核对版本与 sha256；能用远程模式时优先用远程。
+仅在离线环境或需要自定义协议适配时使用。本地脚本需要自行分发与升级，服务端升级后请重新下载并核对版本与 sha256；能用云端接入时优先用云端。
 
 接入页提供本地包（`itera-mcp-adapter-<版本>.zip`）与 `server.py` 单文件下载；包内包含脚本、依赖清单、配置模板和部署说明。装好依赖后按 `mcp_config.local.example.json` 配置：
 
@@ -290,7 +299,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-七个工具：
+八个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -301,6 +310,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c5_iteration_item_submit` | C5 迭代条目登记 |
 | `c6_iteration_progress_update` | C6 更新进展说明 |
 | `c7_memory_propose` | C7 记忆提案 |
+| `c8_usage_guide` | C8 使用教程（只读，兼作接入连通性验证） |
 
 自测（需后端已启动）：
 

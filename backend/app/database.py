@@ -39,6 +39,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
     if "strategy_version" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1")
+    if "status" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
 
 
 @contextmanager

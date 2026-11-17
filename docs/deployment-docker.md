@@ -186,7 +186,7 @@ location /mcp {
 - `/mcp` 不要开启响应缓冲、不要设置过短的读超时，否则 MCP 初始化握手会断。
 - 使用 HTTPS 时，MCP 客户端地址填 `https://itera.example.com/mcp`。
 
-**MCP 客户端配置**（远程模式）：
+**MCP 客户端配置**（云端接入，推荐）：
 
 ```json
 {
@@ -213,7 +213,7 @@ Invoke-RestMethod http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c7 七个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c8 八个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS projects (
   item_limit INTEGER NOT NULL DEFAULT 16,
   min_fill INTEGER NOT NULL DEFAULT 5,
   strategy_version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
   created_at TEXT NOT NULL
 );
 

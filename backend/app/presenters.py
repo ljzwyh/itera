@@ -235,6 +235,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "item_limit": row["item_limit"],
         "min_fill": row["min_fill"],
         "strategy_version": row["strategy_version"],
+        "status": row["status"],
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }

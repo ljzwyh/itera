@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import sqlite3
@@ -17,10 +18,11 @@ from ..auth import (
     hash_secret,
     new_session,
     require_project,
+    require_human,
     verify_password,
 )
 from ..common import ApiError, dump_json, load_json, utcnow
-from ..config import SESSION_TTL_HOURS
+from ..config import PUBLIC_URL, PUBLIC_URL_ENV, SESSION_TTL_HOURS, public_url_issue
 from ..constants import (
     ROLE_ADMIN,
     ROLE_AGENT,
@@ -42,17 +44,50 @@ DEFAULT_ITEM_LIMIT = 16
 DEFAULT_MIN_FILL = 5
 
 
-def _mcp_config(request: Request, token: str) -> dict:
-    """远程模式 MCP 客户端配置：只需地址与 token；专属配置只在签发/轮换时返回一次。"""
-    return {
+def _mcp_configs(request: Request, token: str) -> dict:
+    """签发/轮换时生成可直接粘贴的配置：优先对外基址，未配置时用当前请求的 scheme + host。"""
+    base = PUBLIC_URL if PUBLIC_URL_ENV else str(request.base_url).rstrip("/")
+    remote = {
         "mcpServers": {
             "itera": {
                 "type": "streamable-http",
-                "url": f"{str(request.base_url).rstrip('/')}/mcp",
+                "url": f"{base}/mcp",
                 "headers": {"Authorization": f"Bearer {token}"},
             }
         }
     }
+    local = {
+        "mcpServers": {
+            "itera": {
+                "command": "python",
+                "args": ["<ITERA_ROOT>/mcp_adapter/server.py"],
+                "env": {"ITERA_SERVER_URL": base, "ITERA_AGENT_TOKEN": token},
+            }
+        }
+    }
+    return {
+        "remote": remote,
+        "remote_text": json.dumps(remote, ensure_ascii=False, indent=2) + "\n",
+        "local": local,
+        "local_text": json.dumps(local, ensure_ascii=False, indent=2) + "\n",
+        "base_url": base,
+        "base_url_source": "env" if PUBLIC_URL_ENV else "request",
+        "base_url_warning": public_url_issue(PUBLIC_URL_ENV, base),
+    }
+
+
+def _attach_credential_config(data: dict, request: Request, token: str, client_id: str) -> dict:
+    """把可直接粘贴的配置文本与地址来源一起挂到签发/轮换响应上。"""
+    configs = _mcp_configs(request, token)
+    data["mcp_config"] = configs["remote"]
+    data["mcp_config_text"] = configs["remote_text"]
+    data["mcp_local_config"] = configs["local"]
+    data["mcp_local_config_text"] = configs["local_text"]
+    data["mcp_config_filename"] = f"mcp-config-{client_id}.json"
+    data["public_base_url"] = configs["base_url"]
+    data["public_base_url_source"] = configs["base_url_source"]
+    data["public_url_warning"] = configs["base_url_warning"]
+    return data
 
 
 def _ok(data):
@@ -81,7 +116,8 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
         raise ApiError("INVALID_CREDENTIALS", "账号或密码错误", 401)
     session = new_session(conn, account["id"])
     memberships = conn.execute(
-        "SELECT m.*, p.project_key, p.name AS project_name FROM members m JOIN projects p ON p.id = m.project_id "
+        "SELECT m.*, p.project_key, p.name AS project_name, p.status AS project_status "
+        "FROM members m JOIN projects p ON p.id = m.project_id "
         "WHERE m.account_id = ? AND m.kind = 'human' AND m.active = 1 ORDER BY m.id",
         (account["id"],),
     ).fetchall()
@@ -93,6 +129,7 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
             {
                 "project_key": m["project_key"],
                 "project_name": m["project_name"],
+                "status": m["project_status"],
                 "member_id": m["id"],
                 "roles": load_json(m["roles"], []),
                 "role_labels": [ROLE_LABELS.get(r, r) for r in load_json(m["roles"], [])],
@@ -106,7 +143,8 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
 def me(authorization: str | None = Header(default=None), conn: sqlite3.Connection = Depends(get_db)):
     account = _account_from_token(conn, authorization)
     memberships = conn.execute(
-        "SELECT m.*, p.project_key, p.name AS project_name FROM members m JOIN projects p ON p.id = m.project_id "
+        "SELECT m.*, p.project_key, p.name AS project_name, p.status AS project_status "
+        "FROM members m JOIN projects p ON p.id = m.project_id "
         "WHERE m.account_id = ? AND m.kind = 'human' AND m.active = 1 ORDER BY m.id",
         (account["id"],),
     ).fetchall()
@@ -116,6 +154,7 @@ def me(authorization: str | None = Header(default=None), conn: sqlite3.Connectio
             {
                 "project_key": m["project_key"],
                 "project_name": m["project_name"],
+                "status": m["project_status"],
                 "member_id": m["id"],
                 "roles": load_json(m["roles"], []),
                 "role_labels": [ROLE_LABELS.get(r, r) for r in load_json(m["roles"], [])],
@@ -133,12 +172,14 @@ def logout(authorization: str | None = Header(default=None), conn: sqlite3.Conne
 
 
 @router.get("/api/projects")
-def list_projects(authorization: str | None = Header(default=None), conn: sqlite3.Connection = Depends(get_db)):
+def list_projects(archived: bool = False, authorization: str | None = Header(default=None),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    """默认只返回进行中的项目；archived=true 时显式查看已归档项目（只读）。"""
     account = _account_from_token(conn, authorization)
     rows = conn.execute(
         "SELECT p.*, m.id AS member_id, m.roles FROM projects p JOIN members m ON m.project_id = p.id "
-        "WHERE m.account_id = ? AND m.kind = 'human' AND m.active = 1 ORDER BY p.id",
-        (account["id"],),
+        "WHERE m.account_id = ? AND m.kind = 'human' AND m.active = 1 AND p.status = ? ORDER BY p.id",
+        (account["id"], "ARCHIVED" if archived else "ACTIVE"),
     ).fetchall()
     return _ok([
         {**project_row(r), "member_id": r["member_id"], "roles": load_json(r["roles"], [])}
@@ -299,6 +340,51 @@ def overview(project_key: str, principal: Principal = Depends(current_principal)
     })
 
 
+def _status_snapshot(project: sqlite3.Row, member_count: int) -> dict:
+    return {"status": project["status"], "name": project["name"], "member_count": member_count}
+
+
+def _set_project_status(project_key: str, payload: dict, principal: Principal,
+                        conn: sqlite3.Connection, *, archive: bool) -> dict:
+    """归档/恢复：仅项目管理员、仅自然人；请求体 project_key 作为二次确认。"""
+    require_project(principal, project_key)
+    require_human(principal)
+    if not can_manage_project(principal):
+        raise ApiError("FORBIDDEN", "只有项目管理员可以归档或恢复项目", 403)
+    if str(payload.get("project_key") or "") != project_key:
+        raise ApiError("PROJECT_KEY_MISMATCH", "项目标识不匹配，操作已取消", 400,
+                       {"expected": project_key})
+    project = principal.project
+    archived = project["status"] == "ARCHIVED"
+    if archive and archived:
+        raise ApiError("PROJECT_ALREADY_ARCHIVED", "项目已归档", 409)
+    if not archive and not archived:
+        raise ApiError("PROJECT_NOT_ARCHIVED", "项目未归档，无需恢复", 409)
+    member_count = int(conn.execute(
+        "SELECT COUNT(*) FROM members WHERE project_id = ?", (principal.project_id,)
+    ).fetchone()[0])
+    before = _status_snapshot(project, member_count)
+    new_status = "ARCHIVED" if archive else "ACTIVE"
+    conn.execute("UPDATE projects SET status = ? WHERE id = ?", (new_status, principal.project_id))
+    after = {**before, "status": new_status}
+    audit(conn, principal.project_id, principal.member_id,
+          "project_archive" if archive else "project_restore",
+          "project", project_key, before, after)
+    return {"project_key": project_key, **after}
+
+
+@router.post("/api/projects/{project_key}/archive")
+def archive_project(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
+                    conn: sqlite3.Connection = Depends(get_db)):
+    return _ok(_set_project_status(project_key, payload, principal, conn, archive=True))
+
+
+@router.post("/api/projects/{project_key}/restore")
+def restore_project(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
+                    conn: sqlite3.Connection = Depends(get_db)):
+    return _ok(_set_project_status(project_key, payload, principal, conn, archive=False))
+
+
 @router.get("/api/projects/{project_key}/members")
 def list_members(project_key: str, principal: Principal = Depends(current_principal),
                  conn: sqlite3.Connection = Depends(get_db)):
@@ -375,8 +461,7 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
     data = member_row(conn, get_member(conn, cur.lastrowid))
     credential = f"{client_id}.{secret}"
     data["credential"] = credential
-    data["mcp_config"] = _mcp_config(request, credential)
-    data["mcp_config_filename"] = f"mcp-config-{client_id}.json"
+    _attach_credential_config(data, request, credential, client_id)
     data["notice"] = "密钥与专属配置只在此刻展示一次，请立即保存"
     return _ok(data)
 
@@ -395,10 +480,10 @@ def rotate_secret(project_key: str, member_id: int, request: Request,
     conn.execute("UPDATE members SET secret_hash = ? WHERE id = ?", (hash_secret(secret), member_id))
     audit(conn, principal.project_id, principal.member_id, "agent_credential_rotate", "member",
           str(member_id), None, {"client_id": member["client_id"]})
-    return _ok({"client_id": member["client_id"], "credential": f"{member['client_id']}.{secret}",
-                "mcp_config": _mcp_config(request, f"{member['client_id']}.{secret}"),
-                "mcp_config_filename": f"mcp-config-{member['client_id']}.json",
-                "notice": "新密钥与专属配置只在此刻展示一次"})
+    data = {"name": member["name"], "client_id": member["client_id"],
+            "credential": f"{member['client_id']}.{secret}",
+            "notice": "新密钥与专属配置只在此刻展示一次"}
+    return _ok(_attach_credential_config(data, request, data["credential"], member["client_id"]))
 
 
 @router.post("/api/projects/{project_key}/members/{member_id}/toggle")

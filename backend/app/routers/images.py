@@ -62,6 +62,9 @@ def _read(image_id: str, thumb: bool, exp: str | None, sig: str | None,
         row = image_service.get_image(conn, image_id)
         if int(row["project_id"]) != principal.project_id:
             raise ApiError("PROJECT_MISMATCH", "不能读取其他项目的图片", 403)
+    project = conn.execute("SELECT status FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
+    if project and project["status"] == "ARCHIVED":
+        raise ApiError("PROJECT_ARCHIVED", "项目已归档，图片链接已失效", 410)
     path = image_service.image_path(conn, row, thumb=thumb)
     return FileResponse(
         path,

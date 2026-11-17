@@ -1,5 +1,5 @@
-"""Agent 六条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
-C4 执行迭代、C5 迭代条目登记、C6 更新进展说明。
+"""Agent 八条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
+C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 记忆提案、C8 使用教程。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -14,7 +14,13 @@ from fastapi import APIRouter, Depends
 
 from ..auth import Principal, current_principal, is_observer
 from ..common import ApiError, dump_json, load_json, utcnow
-from ..config import AGENT_CONCURRENCY, PROJECT_CONCURRENCY
+from ..config import (
+    AGENT_CONCURRENCY,
+    AGENT_DOC_VERSION,
+    AGENT_TOOL_COUNT,
+    APP_VERSION,
+    PROJECT_CONCURRENCY,
+)
 from ..constants import (
     ITERATION_STATUS_LABELS,
     OPEN_ITERATION_STATUSES,
@@ -24,6 +30,7 @@ from ..constants import (
 )
 from ..database import get_db
 from ..presenters import iteration_row, work_item_row
+from ..services import agent_docs
 from ..services import images as image_service
 from ..services import pools
 from ..services import iterations as iteration_service
@@ -46,7 +53,7 @@ def _require_agent(principal: Principal) -> None:
 
 
 def _require_agent_role(principal: Principal, *roles: str) -> None:
-    if principal.is_admin or any(r in principal.roles for r in roles):
+    if principal.is_admin or any(principal.has_authority(r) for r in roles):
         return
     raise ApiError("FORBIDDEN", "Agent 缺少执行该命令的角色", 403, {"required_role": list(roles)})
 
@@ -325,6 +332,73 @@ async def c7(payload: dict, principal: Principal = Depends(current_principal),
     return _ok(data, replayed)
 
 
+_C8_TOPICS = {
+    "接入": ("onboarding", ()),
+    "onboarding": ("onboarding", ()),
+    "命令": ("usage", ("命令清单",)),
+    "commands": ("usage", ("命令清单",)),
+    "流程": ("usage", ("典型流程", "最小闭环")),
+    "flows": ("usage", ("典型流程", "最小闭环")),
+    "排查": ("troubleshooting", ()),
+    "troubleshooting": ("troubleshooting", ()),
+}
+_C8_TOPIC_NAMES = ("接入", "命令", "流程", "排查")
+
+
+@router.get("/commands/c8")
+def c8(topic: str | None = None, principal: Principal = Depends(current_principal),
+       conn: sqlite3.Connection = Depends(get_db)):
+    """C8 使用教程：只读返回教程内容，并回显身份与环境，兼作接入连通性验证。"""
+    _require_agent(principal)
+    raw = str(topic or "").strip()
+    key = raw.lower() if raw.isascii() else raw
+    if raw and key not in _C8_TOPICS:
+        raise ApiError("INVALID_TOPIC", "主题只能是 接入 / 命令 / 流程 / 排查", 400,
+                       {"allowed_topics": list(_C8_TOPIC_NAMES)})
+    doc_id, keywords = _C8_TOPICS.get(key, ("usage", ()))
+    page = agent_docs.doc_page(doc_id, with_markdown=False)
+    owner = None
+    if principal.owner_member_id:
+        row = conn.execute("SELECT id, name FROM members WHERE id = ?",
+                           (principal.owner_member_id,)).fetchone()
+        if row:
+            owner = {"member_id": int(row["id"]), "name": row["name"]}
+    return _ok({
+        "command": "C8",
+        "command_name": "使用教程",
+        "topic": raw or "all",
+        "topics": list(_C8_TOPIC_NAMES),
+        "tutorial": {
+            "version": AGENT_DOC_VERSION,
+            "title": page["title"],
+            "markdown": agent_docs.select_sections(agent_docs.render_doc(doc_id), keywords),
+            "filename": page["filename"],
+            "download_path": page["download_path"],
+        },
+        "identity": {
+            "kind": "agent",
+            "agent": {
+                "member_id": principal.member_id,
+                "client_id": principal.member["client_id"],
+                "name": principal.display_name,
+            },
+            "owner": owner,
+            "roles": principal.roles,
+            "effective_roles": principal.effective_roles,
+        },
+        "environment": {
+            "server_version": APP_VERSION,
+            "project": {
+                "project_key": principal.project["project_key"],
+                "name": principal.project["name"],
+                "status": principal.project["status"],
+            },
+            "available_tools": AGENT_TOOL_COUNT,
+            "doc_version": AGENT_DOC_VERSION,
+        },
+    })
+
+
 @router.get("/commands")
 def command_help(principal: Principal = Depends(current_principal)):
     _require_agent(principal)
@@ -360,4 +434,7 @@ def command_help(principal: Principal = Depends(current_principal)):
                         "tags": ["标签"], "source_iteration": "IT-XXX-0001",
                         "source_item": "REQ-XXX-0001", "supersedes": "MEM-XXX-0001",
                         "idempotency_key": "..."}},
+        "C8": {"name": "使用教程", "method": "GET", "path": "/commands/c8",
+               "query": {"topic": "接入|命令|流程|排查（可选，缺省返回使用教程全文）"},
+               "说明": "只读，无副作用；返回教程内容与身份、环境回显，兼作接入连通性验证。"},
     })

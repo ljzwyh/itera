@@ -18,6 +18,11 @@ UPLOAD_DIR = Path(os.environ.get("ITERA_UPLOAD_DIR", DATA_DIR / "uploads")).reso
 HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
+# 服务版本、Agent 文档版本与对外工具数：C8 身份回显与工具描述共用。
+APP_VERSION = "1.0.0"
+AGENT_DOC_VERSION = "1.1.0"
+AGENT_TOOL_COUNT = 8
+
 SESSION_TTL_HOURS = int(os.environ.get("ITERA_SESSION_TTL_HOURS", "12"))
 
 # 图片附件：单条最多 6 张、单张不超过 10MB；仅接受常见位图格式。
@@ -33,7 +38,7 @@ PUBLIC_URL_ENV = os.environ.get("ITERA_PUBLIC_URL", "").strip()
 PUBLIC_URL = (PUBLIC_URL_ENV or f"http://{HOST}:{PORT}").rstrip("/")
 
 
-def _public_url_issue(raw: str, url: str) -> str | None:
+def public_url_issue(raw: str, url: str) -> str | None:
     """检查对外基址是否可用于生成签名链接；返回可诊断提示，None 表示配置正常。"""
     if not raw:
         return (f"未配置 ITERA_PUBLIC_URL，签名链接将使用默认地址 {url}；"
@@ -50,7 +55,7 @@ def _public_url_issue(raw: str, url: str) -> str | None:
     return None
 
 
-PUBLIC_URL_ISSUE = _public_url_issue(PUBLIC_URL_ENV, PUBLIC_URL)
+PUBLIC_URL_ISSUE = public_url_issue(PUBLIC_URL_ENV, PUBLIC_URL)
 
 # 兼容旧字段名（公开反馈页仍按这两个常量做提示）。
 MAX_SCREENSHOTS = MAX_IMAGES_PER_OWNER

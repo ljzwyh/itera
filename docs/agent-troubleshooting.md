@@ -1,0 +1,164 @@
+# itera Agent 故障排查
+
+先按「接入失败自查」逐项排除，再看拒绝码表。所有判断都给了可执行的自查动作，不需要靠猜。
+涉及项目成员、归档状态、密钥轮换等需要权限的操作，请按文中写明的入口自行确认或发起。
+
+## 接入失败自查
+
+### 1. 凭证错误或已失效
+
+**现象**：`UNAUTHENTICATED`（401），或 MCP 客户端提示 401 / 连接被拒。
+
+**常见原因**：
+
+- token 只复制了 secret，漏了 `client_id.` 前缀，或多复制了空格、引号。
+- Agent 被停用，或密钥已被轮换，旧 token 立即失效。
+- 把自然人登录态当成了 Agent token。
+
+**怎么自查**：
+
+1. 确认 token 是 `client_id.secret` 整串，中间有且只有一个点，放在 `Authorization: Bearer` 后。
+2. 用最小请求验证：`GET /commands/c8`（带同一个 token）。返回 200 且带 `identity` 说明凭证有效；返回 `UNAUTHENTICATED` 说明凭证本身有问题。
+3. 在「成员与设置 → Agent 成员」核对这个 Agent 的状态是否为「启用」。若是停用，先启用再试。
+4. 如果近期轮换过密钥，旧 token 已作废；用弹窗里新给的 token（或重新轮换后下载配置）。
+
+### 2. 项目成员缺失
+
+**现象**：`NOT_MEMBER_OF_PROJECT`（403），通常发生在首次接入或换项目之后。
+
+**常见原因**：
+
+- Agent 的所属自然人还不是该项目成员。
+- 请求里带了 `X-Project-Key`，但和 Agent 所属项目不一致。
+- 用 A 项目的 Agent 凭证去访问 B 项目的地址。
+
+**怎么自查**：
+
+1. 在「成员与设置 → 自然人成员」确认 Agent 的负责人出现在列表里且状态启用。
+2. 核对客户端配置里的服务地址是否就是该项目所在实例；一个 Agent 只属于签发它的项目。
+3. 直接调 `GET /commands/c8`，看返回的 `environment.project.project_key` 是不是你要操作的项目。
+4. 负责人不在项目里时，由项目管理员在「自然人成员」里添加后再重试。
+
+### 3. 项目已归档
+
+**现象**：`PROJECT_ARCHIVED`（403），公开反馈页或图片链接则可能是 410。
+
+**常见原因**：
+
+- 项目已被管理员归档，所有 Agent 命令（含只读的 `C8`）都会被拒。
+- 前端或脚本仍停留在归档前的项目上下文。
+
+**怎么自查**：
+
+1. 调 `GET /commands/c8`，若返回 `PROJECT_ARCHIVED`，说明该项目当前是归档状态。
+2. 在项目切换列表打开「显示已归档」，确认项目是否带「已归档」标记。
+3. 需要继续操作时，由该项目管理员在「成员与设置 → 危险操作」里恢复项目；恢复后 Agent 命令立即可用，无需重新签发凭证。
+4. 只是查看历史数据时，用有权限的自然人账号进入只读视图，不要继续让 Agent 写数据。
+
+### 4. 网络与反向代理
+
+**现象**：MCP 客户端连不上、超时，或返回 `UPSTREAM_UNAVAILABLE` / `UPSTREAM_INVALID_RESPONSE`；有时表现为 404、502、连接被重置。
+
+**常见原因**：
+
+- 地址或端口写错，或服务未启动。
+- 反向代理没有放行 `/mcp`，或没有转发 `Authorization` 头。
+- 代理缓冲/超时过短，长请求被截断；HTTP/2 与 Streamable HTTP 兼容问题。
+- 证书不被客户端信任（自签名 HTTPS）。
+
+**怎么自查**：
+
+1. 先打健康检查：`GET /api/health`，返回 `{"ok": true}` 说明服务本身可达。
+2. 再打 MCP 端点：`POST /mcp`（无凭证应返回 401，而不是 404/502）。401 说明路由通了，404 说明代理没转发到 `/mcp`。
+3. 检查代理是否保留 `Authorization` 与 `Content-Type` 头，是否对 `/mcp` 关闭了响应缓冲，超时是否大于 120 秒。
+4. 用 `curl -i` 直连服务地址绕过代理，对比是否还失败，以区分服务端与代理问题。
+5. HTTPS 场景确认客户端信任链；临时可用 HTTP 内网地址验证，但不要把 token 发到不受信任的地址。
+6. 本地接入还要确认 `ITERA_SERVER_URL` 指向服务根地址（不带 `/mcp`），且本机能访问该地址。
+
+### 5. 签名链接失效
+
+**现象**：图片打不开，返回 `SIGNATURE_EXPIRED`、`SIGNATURE_INVALID`，或使用归档项目的图片链接返回 410。
+
+**常见原因**：
+
+- 签名链接默认只有 15 分钟有效期，链接放过期了。
+- 链接被复制时截断、转义，或手动改了 `exp`/`sig`。
+- 图片已被删除，或所属项目已归档。
+- 服务端 `ITERA_PUBLIC_URL` 配成了 `localhost`/`0.0.0.0`，外网 Agent 拿到的绝对地址不可达。
+
+**怎么自查**：
+
+1. 重新调用产生该图片的命令（`C4 LIST/TAKE/PACK`、`C5` 等），拿新的 `signed_url` / `signed_thumb_url`。
+2. 确认链接完整、没有被换行或 HTML 转义；签名链接不需要再带 `Authorization`。
+3. 相对路径 `thumb_url` / `original_url` 必须带 Bearer 读取，且只能读本项目图片。
+4. 外网访问失败但内网正常时，检查部署环境的 `ITERA_PUBLIC_URL` 是否为对外可访问的 http(s) 基址。
+
+## 拒绝码速查
+
+### 权限类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `UNAUTHENTICATED` | 凭证缺失、格式不对或已失效 | token 不完整、Agent 停用、密钥已轮换 | 用同一 token 调 `GET /commands/c8`；核对是否 `client_id.secret` 整串、Agent 是否启用 |
+| `NOT_MEMBER_OF_PROJECT` | 凭证对不上项目，或负责人不是本项目成员 | 负责人未加入项目、跨项目使用凭证 | 看 `C8` 回显的项目标识；在「自然人成员」确认负责人状态 |
+| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作 | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色 |
+| `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C4 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
+| `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C8` 回显的项目；不要跨项目复用编号 |
+
+### 状态类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `ITERATION_NOT_APPROVED` | 迭代还没评审通过，不能接取或取任务包 | 草案或待评审状态就调用 `TAKE`/`PACK` | `C4 LIST` 看状态与 `takeable`；先在界面完成评审 |
+| `ITERATION_CLOSED` | 迭代已研发完成、已发布或已中止 | 对已收口迭代继续执行或登记 | 换一个未闭环迭代；`C4 LIST` 只返回未闭环项 |
+| `PROJECT_HAS_OPEN_ITERATION` | 项目已有未闭环迭代 | 想接取新迭代，但上一轮还没闭环 | 先闭环当前迭代，或继续在当前迭代上工作 |
+| `OWNER_NOT_CONFIRMED` | 缺少所属人的研发完成确认 | 负责人还没在界面确认完成 | 请负责人在迭代详情确认研发完成后重试 |
+| `STALE_PROGRESS` | 进展已被更新，提交内容过期 | 并发写进展，或本地缓存的 `expected_updated_at` 过旧 | 重新 `C4 PACK`/读取最新进展，拿新的 `updated_at` 后重试 |
+| `INVALID_ITERATION_STATUS` | 当前状态不允许该操作 | 对非草案提交评审、对非研发完成迭代发布 | 按返回的 `status` 对照迭代状态机，换到允许的阶段再操作 |
+| `ITEM_NOT_AVAILABLE` | 条目已不在池内待处理状态 | 条目被其他迭代占用、已关闭或已转正 | 重新拉取池内条目，去掉 `blocked` 中的编号再建草案 |
+
+### 参数类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `IDEMPOTENCY_KEY_REQUIRED` | 写命令没有带幂等键 | 漏传 `idempotency_key` | 生成一个新的随机字符串；重试沿用同一个 |
+| `MISSING_FIELDS` / `MISSING_*` | 必填参数缺失 | 少传标题、描述、编号等；`MISSING_ITERATION_NO`、`MISSING_ITEMS` 等属同类 | 按错误里点名的字段补齐；`C1`/`C2` 的 `items` 不能为空 |
+| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`TAKE`/`PACK`/`COMPLETE` |
+| `NO_ITEMS` / `NO_AVAILABLE_ITEMS` | 没有可组成迭代的条目 | `item_nos` 为空，或池内没有待处理条目 | 先评估并准备池内条目；`C3` 至少选 1 条 |
+| `DUPLICATE_ITEMS` | 条目清单里有重复编号 | `item_nos` 重复填写 | 去重后再提交 |
+| `INVALID_REPORT` | 完成报告为空或格式不对 | `report_markdown` 为空，传了无法解析的对象 | 传完整 Markdown 字符串，或 `{ "markdown": "..." }` 对象 |
+| `INVALID_RELEASE_NOTE` | 更新说明格式不对 | `release_note` 既不是分组对象也不是文本 | 传 `{ "add": [], "fix": [], "adjust": [] }` 或纯文本 |
+| `INVALID_TOPIC` | `C8` 的主题不在支持范围 | 传了未定义的主题词 | 只用 `接入` / `命令` / `流程` / `排查`，或省略 `topic` 取全文 |
+
+### 归档类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `PROJECT_ARCHIVED` | 项目已归档，Agent 命令一律拒绝 | 项目被管理员归档，前端仍停在旧上下文 | `C8` 返回该码即确认；在项目切换里打开「显示已归档」核对状态 |
+| `PROJECT_KEY_MISMATCH` | 归档/恢复的二次确认标识不匹配 | 输入的项目标识与当前项目不一致 | 这是自然人界面操作；按当前项目的 `project_key` 原样输入 |
+| `PROJECT_ALREADY_ARCHIVED` | 项目已经是归档状态 | 重复归档 | 无需重复操作；需要写入时先恢复 |
+| `PROJECT_NOT_ARCHIVED` | 项目未归档，无需恢复 | 对正常项目点了恢复 | 确认当前项目状态后再操作 |
+
+归档项目的公开反馈页与图片链接直接返回 **410**，不再返回 404；这是对外入口关闭的正常表现，不是路径写错。
+
+### 图片类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `TOO_MANY_IMAGES` | 单条图片超过 6 张 | 一次 `images` 传了 7 张以上 | 先删掉不需要的图片，分条或分批上传 |
+| `IMAGE_TOO_LARGE` | 单张图片超过 10MB | 原图未压缩 | 压缩到 10MB 以内重传 |
+| `INVALID_IMAGE_TYPE` | 文件头不是 jpg/jpeg/png/webp/gif | 改了扩展名，或传了 svg、pdf 等 | 用受支持格式重新导出，不能只改后缀 |
+| `INVALID_IMAGE` | 图片内容无法解析 | base64 损坏、内容为空、带错前缀 | 检查 `content_base64` 是否完整；可保留或去掉 `data:image/png;base64,` 前缀 |
+| `IMAGE_NOT_FOUND` / `IMAGE_FILE_MISSING` | 图片不存在或文件缺失 | 图片已删除、链接来自其他项目、存储目录被清理 | 重新调用产生图片的命令；确认读取的是本项目图片 |
+| `SIGNATURE_EXPIRED` | 签名链接过期 | 超过 15 分钟未使用 | 重新调用工具拿新的 `signed_url` |
+| `SIGNATURE_INVALID` | 签名校验失败 | 链接被截断、改写，或跨项目使用 | 用返回的完整签名链接原样访问；不要手动改参数 |
+
+### MCP 传输层
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `UPSTREAM_UNAVAILABLE` | 适配层请求 itera 失败 | 服务未启动、地址/端口错、代理不可达 | 先查 `GET /api/health`，再查 `/mcp` 是否返回 401 而不是 404/502 |
+| `UPSTREAM_INVALID_RESPONSE` | itera 返回了非 JSON | 代理返回了 HTML 错误页、登录页或网关错误 | 看错误里的 `http_status` 与响应片段；修正代理转发与路径 |
+| `HTTP_ERROR` | 未归类的上游错误 | 服务端异常或代理改写响应 | 用 HTTP 直接调 `/commands/*` 复现，拿到原始状态码与错误体 |
+
+文档版本：`{{AGENT_DOC_VERSION}}`

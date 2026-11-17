@@ -9,7 +9,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 
 from .common import ApiError, load_json, utcnow
 from .config import SESSION_TTL_HOURS
@@ -24,6 +24,10 @@ from .constants import (
 from .database import get_db
 
 PBKDF2_ROUNDS = 120_000
+
+# 管理类角色：Agent 行使该类角色时不得超出所属自然人的角色范围。
+MANAGEMENT_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN}
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -79,7 +83,15 @@ class Principal:
 
     @property
     def is_admin(self) -> bool:
-        return ROLE_ADMIN in self.roles
+        return self.has_authority(ROLE_ADMIN)
+
+    def has_authority(self, role: str) -> bool:
+        """管理类角色需与所属自然人角色取交集；执行类角色仍以 Agent 自身角色为准。"""
+        if role not in self.roles:
+            return False
+        if self.is_agent and role in MANAGEMENT_ROLES:
+            return role in self.owner_roles
+        return True
 
     @property
     def effective_roles(self) -> list[str]:
@@ -144,13 +156,28 @@ def resolve_principal(conn: sqlite3.Connection, token: str, project_key: str | N
     return Principal(member=member, project=project, account_id=int(row["account_id"]))
 
 
+def enforce_project_status(p: Principal, request: Request) -> None:
+    """归档项目只读：写请求与 Agent 命令一律拒绝，归档/恢复接口交由处理器给出明确拒绝码。"""
+    if p.project["status"] != "ARCHIVED":
+        return
+    path = request.url.path
+    if path.endswith(("/archive", "/restore")):
+        return
+    if request.method in WRITE_METHODS or path.startswith(("/commands/", "/api/commands/")):
+        raise ApiError("PROJECT_ARCHIVED", "项目已归档，仅可查看历史数据", 403,
+                       {"project_key": p.project["project_key"], "status": "ARCHIVED"})
+
+
 def current_principal(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_project_key: str | None = Header(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> Principal:
     token = _parse_bearer(authorization)
-    return resolve_principal(conn, token, x_project_key)
+    principal = resolve_principal(conn, token, x_project_key)
+    enforce_project_status(principal, request)
+    return principal
 
 
 def is_observer(p: Principal) -> bool:
@@ -181,9 +208,10 @@ def require_human(p: Principal) -> None:
 
 
 def require_role(p: Principal, *roles: str, allow_admin: bool = True) -> None:
+    require_not_observer(p)
     if allow_admin and p.is_admin:
         return
-    if any(r in p.roles for r in roles):
+    if any(p.has_authority(r) for r in roles):
         return
     raise ApiError("FORBIDDEN", "权限不足", 403, {"required_role": list(roles)})
 
@@ -198,19 +226,21 @@ def can_promote(p: Principal) -> bool:
 
 
 def can_create_iteration(p: Principal) -> bool:
-    return bool({ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_EXECUTOR} & set(p.roles))
+    if is_observer(p):
+        return False
+    return p.has(ROLE_EXECUTOR) or p.has_authority(ROLE_ADMIN) or p.has_authority(ROLE_REQUIREMENT_ADMIN)
 
 
 def can_review(p: Principal) -> bool:
-    return p.is_admin or p.has(ROLE_REVIEWER)
+    return (not is_observer(p)) and (p.is_admin or p.has(ROLE_REVIEWER))
 
 
 def can_take(p: Principal) -> bool:
-    return p.is_admin or p.has(ROLE_EXECUTOR)
+    return (not is_observer(p)) and (p.is_admin or p.has(ROLE_EXECUTOR))
 
 
 def can_manage_project(p: Principal) -> bool:
-    return p.is_admin
+    return (not is_observer(p)) and p.is_admin
 
 
 def can_submit_iteration_item(p: Principal) -> bool:

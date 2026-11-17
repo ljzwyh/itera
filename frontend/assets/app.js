@@ -31,6 +31,7 @@ const state = {
   account: null,
   memberships: [],
   projectKey: localStorage.getItem('itera.project') || '',
+  showArchived: false,
   me: null,
   members: [],
   meta: null,
@@ -140,6 +141,14 @@ function isAdmin() {
   return roles().includes('project_admin');
 }
 
+function isArchived() {
+  return Boolean(state.me && state.me.status === 'ARCHIVED');
+}
+
+function activeMemberships() {
+  return state.memberships.filter((m) => m.status !== 'ARCHIVED');
+}
+
 function canCreateProject() {
   return state.memberships.some((m) => (m.roles || []).includes('project_admin'));
 }
@@ -186,6 +195,13 @@ async function api(path, options = {}) {
     const error = new Error(info.message || `请求失败（HTTP ${response.status}）`);
     error.code = info.code;
     error.details = info.details;
+    if (info.code === 'PROJECT_ARCHIVED' && state.me) {
+      state.me.status = 'ARCHIVED';
+      const membership = state.memberships.find((m) => m.project_key === state.projectKey);
+      if (membership) membership.status = 'ARCHIVED';
+      renderShell();
+      toast('该项目已被归档，当前为只读', 'error');
+    }
     throw error;
   }
   return payload.data;
@@ -329,8 +345,15 @@ async function boot() {
 }
 
 function renderShell() {
-  const options = state.memberships.map((m) =>
-    `<option value="${esc(m.project_key)}" ${m.project_key === state.projectKey ? 'selected' : ''}>${esc(m.project_name)}</option>`
+  const currentMembership = state.memberships.find((m) => m.project_key === state.projectKey);
+  const visibleMemberships = state.showArchived
+    ? state.memberships
+    : activeMemberships();
+  const archivedOption = currentMembership && currentMembership.status === 'ARCHIVED' && !state.showArchived
+    ? `<option value="${esc(currentMembership.project_key)}" selected>（已归档）${esc(currentMembership.project_name)}</option>`
+    : '';
+  const options = archivedOption + visibleMemberships.map((m) =>
+    `<option value="${esc(m.project_key)}" ${m.project_key === state.projectKey ? 'selected' : ''}>${m.status === 'ARCHIVED' ? '（已归档）' : ''}${esc(m.project_name)}</option>`
   ).join('');
   $('#root').innerHTML = `
     <div class="app">
@@ -342,6 +365,7 @@ function renderShell() {
         <div class="project-switch">
           <label>当前项目</label>
           <select id="project-select">${options}</select>
+          ${state.memberships.some((m) => m.status === 'ARCHIVED') ? `<label class="check" style="margin-top:6px"><input type="checkbox" id="show-archived" ${state.showArchived ? 'checked' : ''}>显示已归档</label>` : ''}
           ${canCreateProject() ? '<button class="btn sm ghost" id="new-project-btn" style="width:100%;margin-top:6px">＋ 新建项目</button>' : ''}
         </div>
         <nav class="nav" id="nav">
@@ -371,6 +395,7 @@ function renderShell() {
             <button class="btn sm" id="notify-btn">通知 <span id="notify-count" class="badge gray" style="display:none">0</span></button>
           </div>
         </header>
+        ${isArchived() ? `<div class="notice" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;justify-content:space-between"><span>该项目已归档，页面为只读。可在「成员与设置」中恢复，或切换到其他项目。</span>${isAdmin() ? '<a class="btn sm" href="#/settings">恢复项目</a>' : ''}</div>` : ''}
         <div class="content" id="view"></div>
       </main>
     </div>`;
@@ -379,10 +404,16 @@ function renderShell() {
     state.projectKey = event.target.value;
     localStorage.setItem('itera.project', state.projectKey);
     state.me = state.memberships.find((m) => m.project_key === state.projectKey);
+    renderShell();
     await loadContext();
     await loadMemoryBadge();
     await route();
     loadNotifications();
+  });
+  $('#show-archived')?.addEventListener('change', (event) => {
+    state.showArchived = event.target.checked;
+    renderShell();
+    route();
   });
   $('#new-project-btn')?.addEventListener('click', openCreateProject);
   $('#logout-btn').addEventListener('click', async () => {
@@ -734,7 +765,7 @@ async function openFeedback(feedbackNo) {
   try {
     const fb = await api(`/api/feedback/${encodeURIComponent(feedbackNo)}`);
     const terminal = ['PROMOTED', 'CLOSED'].includes(fb.status);
-    const canWrite = !roles().includes('observer') || roles().length > 1;
+    const canWrite = !isArchived() && !roles().includes('observer');
     const actions = [];
     if (!terminal && canWrite) {
       actions.push('<button class="btn" data-eval>写入评估</button>');
@@ -1007,7 +1038,7 @@ async function openItem(itemNo) {
   try {
     const item = await api(`/api/work-items/${encodeURIComponent(itemNo)}`);
     const editable = hasRole('requirement_admin');
-    const canWrite = !roles().includes('observer') || roles().length > 1;
+    const canWrite = !isArchived() && !roles().includes('observer');
     const canMerge = editable || (item.iteration_no && item.owner && item.owner.member_id === state.me.member_id);
     openModal({
       title: item.title,
@@ -1326,7 +1357,7 @@ async function viewIterationDetail(iterationNo) {
 
   const releaseNote = it.release_note && it.release_note.content;
   const canReviseReport = actions.includes('REVISE_REPORT');
-  const canWrite = !roles().includes('observer') || roles().length > 1;
+  const canWrite = !isArchived() && !roles().includes('observer');
 
   $('#view').innerHTML = `
     <div class="card">
@@ -1884,7 +1915,7 @@ async function viewMemory() {
   const counts = data.counts || {};
   const manual = overview.manual || {};
   const snapshot = overview.snapshot || {};
-  const canWrite = !roles().includes('observer') || roles().length > 1;
+  const canWrite = !isArchived() && !roles().includes('observer');
   const canManage = isAdmin();
   const kinds = [['', '全部类型'], ['constraint', '约束'], ['rule', '规则'], ['lesson', '教训'], ['context', '背景']];
   const statuses = [['', '全部状态'], ['pending', '待确认'], ['active', '生效中'], ['superseded', '已被取代'], ['rejected', '已驳回']];
@@ -2076,38 +2107,80 @@ function openOverviewModal(manual) {
 
 /* ============================== Agent 接入 ============================== */
 
+let agentGuideTab = 'onboarding';
+
 async function viewAgentGuide() {
-  setPage('Agent 接入', '拿凭证、配置 MCP、七个工具的用途与调用时机');
+  setPage('Agent 接入', '接入教程、使用教程与故障排查');
   const data = await api('/api/agent-guide');
+  const pages = data.pages || [];
   const local = data.local || {};
   const remote = data.remote || {};
+  if (!pages.length) {
+    $('#view').innerHTML = `<div class="card"><div class="card-body">${empty('文档缺失', '请检查 docs 目录下的三份 Agent 文档。')}</div></div>`;
+    return;
+  }
+  if (!pages.some((p) => p.id === agentGuideTab)) agentGuideTab = pages[0].id;
   const shortSha = (local.server_sha256 || '').slice(0, 12);
+  const modeCards = `
+    <div class="guide-options">
+      <div class="guide-option recommended">
+        <div class="guide-option-head"><span class="guide-name">云端接入</span>${badge('推荐', 'green')}</div>
+        <p class="hint">服务端直接提供 MCP 端点，客户端只填地址与 token；服务端升级无需改客户端。</p>
+        <div class="guide-kv mono">${esc(remote.endpoint_path || '/mcp')} · ${esc(remote.transport || 'streamable-http')}</div>
+        <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
+      </div>
+      <div class="guide-option">
+        <div class="guide-option-head"><span class="guide-name">本地接入</span>${badge('可选', 'gray')}</div>
+        <p class="hint">适配层跑在 Agent 所在机器，适合离线环境；脚本需自行分发与升级。</p>
+        <div class="guide-kv mono">server.py v${esc(local.version || '—')} · sha256 ${esc(shortSha)}…</div>
+        <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包</a>
+      </div>
+    </div>`;
   $('#view').innerHTML = `
     <div class="card">
       <div class="card-head">
-        <div><div class="card-title">Agent 接入指南</div><div class="card-sub">页面与 Markdown 文档同源 · 远程模式默认，地址与凭证均为占位符</div></div>
-        <div class="btn-row">
-          <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
-          <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包 (.zip)</a>
-          <a class="btn sm" href="${esc(local.server_download_path || '')}">下载 server.py</a>
-          <button class="btn sm" id="guide-copy">复制 Markdown</button>
-          <a class="btn sm" href="${esc(data.download_path)}">下载 .md</a>
-        </div>
+        <div><div class="card-title">Agent 接入</div><div class="card-sub">统一入口 · 三页各自独立，可单独下载 Markdown · 文档版本 v${esc(data.doc_version || '—')}</div></div>
+        <div class="tabs" id="guide-tabs">${pages.map((p) => `<button data-tab="${esc(p.id)}" class="${p.id === agentGuideTab ? 'active' : ''}">${esc(p.title)}</button>`).join('')}</div>
       </div>
       <div class="card-body">
-        <div class="notice" style="margin-bottom:16px">
-          远程模式（推荐）：<span class="mono">${esc(remote.endpoint_path || '/mcp')}</span> · ${esc(remote.transport || 'streamable-http')}，客户端只需填地址与 token。
-          本地包 v${esc(local.version || '—')}，<span class="mono">server.py</span> sha256
-          <span class="mono" title="${esc(local.server_sha256 || '')}">${esc(shortSha)}…</span>；本地脚本需自行分发与升级。
+        <div id="guide-mode">${agentGuideTab === 'onboarding' ? modeCards : ''}</div>
+        <div class="guide-head">
+          <div><div class="guide-title" id="guide-title"></div><div class="hint" id="guide-sub"></div></div>
+          <div class="btn-row" id="guide-actions"></div>
         </div>
-        <div class="md">${renderMarkdown(data.markdown)}</div>
+        <div class="md" id="guide-md"></div>
       </div>
     </div>`;
-  $('#guide-copy').addEventListener('click', () => {
-    navigator.clipboard.writeText(data.markdown)
-      .then(() => toast('指南 Markdown 已复制，可直接发给 Agent', 'success'))
-      .catch(() => toast('复制失败', 'error'));
+
+  const paint = () => {
+    const page = pages.find((p) => p.id === agentGuideTab) || pages[0];
+    agentGuideTab = page.id;
+    $$('#guide-tabs button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === page.id));
+    $('#guide-mode').innerHTML = page.id === 'onboarding' ? modeCards : '';
+    $('#guide-title').textContent = page.title;
+    $('#guide-sub').textContent = page.subtitle || '';
+    $('#guide-actions').innerHTML = `
+      ${page.id === 'onboarding' ? `
+        <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
+        <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包</a>
+        <a class="btn sm" href="${esc(local.server_download_path || '')}">下载 server.py</a>` : ''}
+      <button class="btn sm" id="guide-copy">复制 Markdown</button>
+      <a class="btn sm" href="${esc(page.download_path)}">下载 .md</a>`;
+    $('#guide-md').innerHTML = renderMarkdown(page.markdown || '');
+    $('#guide-copy').addEventListener('click', () => {
+      navigator.clipboard.writeText(page.markdown || '')
+        .then(() => toast(`${page.title} Markdown 已复制，可直接发给 Agent`, 'success'))
+        .catch(() => toast('复制失败', 'error'));
+    });
+  };
+
+  $$('#guide-tabs button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      agentGuideTab = btn.dataset.tab;
+      paint();
+    });
   });
+  paint();
 }
 
 function openCreateProject() {
@@ -2173,19 +2246,28 @@ function showProjectCreated(result) {
 
 /* ============================== 成员与设置 ============================== */
 
+function openArchivedProject(projectKey) {
+  state.projectKey = projectKey;
+  localStorage.setItem('itera.project', projectKey);
+  state.me = state.memberships.find((m) => m.project_key === projectKey);
+  boot();
+}
+
 async function viewSettings() {
   setPage('成员与设置', '项目规模约束、反馈入口、成员与 Agent 凭据');
-  const [projects, members, audit, agentExec] = await Promise.all([
+  const [projects, archivedProjects, members, audit, agentExec] = await Promise.all([
     api('/api/projects'),
+    api('/api/projects?archived=1'),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/members`),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/audit`),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/agent-executions`).catch(() => ({ agents: [] })),
   ]);
-  const project = projects.find((p) => p.project_key === state.projectKey) || projects[0];
+  const project = [...projects, ...archivedProjects].find((p) => p.project_key === state.projectKey) || projects[0];
   const feedbackUrl = `${location.origin}/f/${encodeURIComponent(state.projectKey)}`;
   const humanMembers = members.filter((m) => m.kind === 'human');
   const agentMembers = members.filter((m) => m.kind === 'agent');
-  const admin = isAdmin();
+  const admin = isAdmin() && !isArchived();
+  const canRestore = isAdmin() && isArchived();
 
   $('#view').innerHTML = `
     <div class="split">
@@ -2272,6 +2354,35 @@ async function viewSettings() {
         <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th></tr></thead>
         <tbody>${audit.length ? audit.slice(0, 30).map((row) => `<tr><td class="nowrap">${fmtTime(row.created_at)}</td><td>${esc(row.actor_name || '系统')}</td><td class="mono">${esc(row.action)}</td><td class="mono">${esc(row.object_type)} / ${esc(row.object_id)}</td></tr>`).join('') : `<tr><td colspan="4">${empty('暂无审计记录', '')}</td></tr>`}</tbody>
       </table></div>
+    </div>
+
+    <div class="card section-gap">
+      <div class="card-head"><div><div class="card-title">已归档项目</div><div class="card-sub">只读历史入口；不会出现在项目切换列表</div></div></div>
+      <div class="card-body">
+        ${archivedProjects.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>项目</th><th>标识</th><th></th></tr></thead>
+          <tbody>${archivedProjects.map((p) => `<tr><td class="cell-title">${esc(p.name)}</td><td class="mono">${esc(p.project_key)}</td><td class="nowrap"><button class="btn sm ghost" data-open-archived="${esc(p.project_key)}">查看（只读）</button></td></tr>`).join('')}</tbody>
+        </table></div>` : '<div class="hint">当前账号没有已归档项目。</div>'}
+      </div>
+    </div>
+
+    <div class="card section-gap">
+      <div class="card-head"><div><div class="card-title">危险操作</div><div class="card-sub">归档保留全部数据与成员关系，仅切换为只读</div></div></div>
+      <div class="card-body">
+        ${isArchived()
+          ? `<div class="notice">项目已归档：公开反馈入口返回 410，图片链接失效，Agent 命令与所有写操作被拒绝。恢复不会重建或重置任何数据。</div>
+             ${canRestore ? `<form class="form section-gap" id="restore-form">
+               <div class="form-row"><label>恢复项目「${esc(project.name)}」</label><input type="text" id="restore-key" placeholder="输入项目标识 ${esc(project.project_key)} 以确认" autocomplete="off"></div>
+               <div class="form-error" id="restore-error" style="display:none"></div>
+               <div><button class="btn" type="submit">恢复项目</button></div>
+             </form>` : '<div class="hint section-gap">仅项目管理员可以恢复项目。</div>'}`
+          : `<div class="notice warn">归档后项目变为只读：公开反馈入口关闭（410）、图片链接失效、Agent 命令与写操作被拒绝；数据库、成员关系与上传文件全部保留。</div>
+             ${admin ? `<form class="form section-gap" id="archive-form">
+               <div class="form-row"><label>归档项目「${esc(project.name)}」</label><input type="text" id="archive-key" placeholder="输入项目标识 ${esc(project.project_key)} 以确认" autocomplete="off"></div>
+               <div class="form-error" id="archive-error" style="display:none"></div>
+               <div><button class="btn danger" type="submit">归档项目</button></div>
+             </form>` : '<div class="hint section-gap">仅项目管理员可以归档项目。</div>'}`}
+      </div>
     </div>`;
 
   $('#copy-feedback-url').addEventListener('click', () => {
@@ -2303,6 +2414,44 @@ async function viewSettings() {
   if (addAgent) addAgent.addEventListener('click', openAddAgent);
   $$('[data-rotate]').forEach((el) => el.addEventListener('click', () => rotateAgent(Number(el.dataset.rotate))));
   $$('[data-toggle]').forEach((el) => el.addEventListener('click', () => toggleAgent(Number(el.dataset.toggle))));
+  $$('[data-open-archived]').forEach((el) => el.addEventListener('click', () => openArchivedProject(el.dataset.openArchived)));
+  const archiveForm = $('#archive-form');
+  if (archiveForm) archiveForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errorBox = $('#archive-error');
+    errorBox.style.display = 'none';
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.projectKey)}/archive`, {
+        method: 'POST', body: { project_key: $('#archive-key').value.trim() },
+      });
+      const next = activeMemberships().find((m) => m.project_key !== state.projectKey) || activeMemberships()[0];
+      if (next) {
+        state.projectKey = next.project_key;
+        localStorage.setItem('itera.project', state.projectKey);
+      }
+      toast('项目已归档', 'success');
+      await boot();
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.style.display = 'block';
+    }
+  });
+  const restoreForm = $('#restore-form');
+  if (restoreForm) restoreForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errorBox = $('#restore-error');
+    errorBox.style.display = 'none';
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.projectKey)}/restore`, {
+        method: 'POST', body: { project_key: $('#restore-key').value.trim() },
+      });
+      toast('项目已恢复', 'success');
+      await boot();
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.style.display = 'block';
+    }
+  });
 }
 
 function roleCheckboxes(prefix, selected) {
@@ -2396,22 +2545,47 @@ function downloadJson(filename, data) {
 }
 
 function showCredential(member) {
-  const hasConfig = Boolean(member.mcp_config);
+  const remoteText = member.mcp_config_text
+    || (member.mcp_config ? JSON.stringify(member.mcp_config, null, 2) + '\n' : '');
+  const localText = member.mcp_local_config_text
+    || (member.mcp_local_config ? JSON.stringify(member.mcp_local_config, null, 2) + '\n' : '');
+  const baseHint = member.public_base_url
+    ? `地址来源：${member.public_base_url_source === 'env' ? 'ITERA_PUBLIC_URL' : '当前请求的 scheme + host'} · ${member.public_base_url}`
+    : '';
+  const copy = (text, message) => navigator.clipboard.writeText(text)
+    .then(() => toast(message, 'success')).catch(() => toast('复制失败', 'error'));
   openModal({
-    title: 'Agent 凭据已签发',
-    sub: `${member.name} · ${member.notice || '请立即保存'}`,
+    title: member.rotated ? 'Agent 凭据已轮换' : 'Agent 凭据已签发',
+    sub: `${member.name || 'Agent'} · ${member.notice || '请立即保存'}`,
     wide: true,
     body: `<div class="form">
       <div class="form-row"><label>client_id</label><input class="mono" readonly value="${esc(member.client_id || '')}"></div>
       <div class="form-row"><label>Agent token（填入 MCP 客户端 ITERA_AGENT_TOKEN）</label><div class="copy-box"><pre class="report" id="cred-text">${esc(member.credential || '')}</pre><button class="btn sm" id="cred-copy">复制</button></div></div>
-      ${hasConfig ? `<div class="form-row"><label>专属 MCP 配置（远程模式）</label><div class="btn-row"><button class="btn sm primary" id="cred-mcp">下载 ${esc(member.mcp_config_filename || 'mcp-config.json')}</button><span class="hint">地址与 token 已填好，仅此一次</span></div></div>` : ''}
-      <div class="notice warn">关闭弹窗后无法再次查看完整 token 或下载专属配置；如遗失请轮换密钥后重新下载。</div>
+      ${remoteText ? `<div class="form-row">
+        <label>云端接入配置（Streamable HTTP，可直接粘贴到 MCP 客户端）</label>
+        <div class="btn-row" style="margin-bottom:6px">
+          <button class="btn sm primary" id="mcp-copy">复制配置</button>
+          <button class="btn sm" id="cred-mcp">下载 ${esc(member.mcp_config_filename || 'mcp-config.json')}</button>
+          <span class="hint">${esc(baseHint)}</span>
+        </div>
+        <pre class="report" id="mcp-remote-text">${esc(remoteText)}</pre>
+      </div>` : ''}
+      ${localText ? `<details class="config-details">
+        <summary>本地 stdio 形态（次要选项，需自行维护脚本）</summary>
+        <div class="btn-row" style="margin:10px 0 6px"><button class="btn sm" id="mcp-local-copy">复制本地配置</button></div>
+        <pre class="report" id="mcp-local-text">${esc(localText)}</pre>
+        <div class="hint" style="margin-top:6px">使用时把 &lt;ITERA_ROOT&gt; 换成本机适配器目录，command 换成本机 Python 路径。</div>
+      </details>` : ''}
+      ${member.public_url_warning ? `<div class="notice warn">${esc(member.public_url_warning)}</div>` : ''}
+      <div class="notice warn">关闭弹窗后不再展示明文 token 与这份配置；如遗失只能轮换密钥重新生成。</div>
     </div>`,
     footer: '<button class="btn primary" data-close>我已保存</button>',
     onMount: (root) => {
-      $('#cred-copy', root).addEventListener('click', () => {
-        navigator.clipboard.writeText(member.credential || '').then(() => toast('token 已复制', 'success')).catch(() => toast('复制失败', 'error'));
-      });
+      $('#cred-copy', root).addEventListener('click', () => copy(member.credential || '', 'token 已复制'));
+      const mcpCopy = $('#mcp-copy', root);
+      if (mcpCopy) mcpCopy.addEventListener('click', () => copy(remoteText, '云端接入配置已复制'));
+      const localCopy = $('#mcp-local-copy', root);
+      if (localCopy) localCopy.addEventListener('click', () => copy(localText, '本地配置已复制'));
       const mcpBtn = $('#cred-mcp', root);
       if (mcpBtn) mcpBtn.addEventListener('click', () => {
         downloadJson(member.mcp_config_filename || 'mcp-config.json', member.mcp_config);
@@ -2425,8 +2599,7 @@ async function rotateAgent(memberId) {
   if (!confirm('轮换后旧 token 立即失效，确认继续？')) return;
   try {
     const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${memberId}/rotate-secret`, { method: 'POST', body: {} });
-    showCredential({ name: 'Agent', client_id: data.client_id, credential: data.credential, notice: data.notice,
-                     mcp_config: data.mcp_config, mcp_config_filename: data.mcp_config_filename });
+    showCredential(Object.assign({ rotated: true }, data));
   } catch (err) { errorToast(err); }
 }
 
