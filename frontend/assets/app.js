@@ -2109,6 +2109,60 @@ function openOverviewModal(manual) {
 
 let agentGuideTab = 'onboarding';
 
+/* 接入教程按「获取凭证 → 选择方式 → 验证」三步渲染；
+   第二步的两种方式来自 Markdown 的并列小节，页面只展开当前选中的一项。 */
+function splitOnboardingDoc(markdown) {
+  const text = String(markdown || '').replace(/\r\n?/g, '\n');
+  const sections = text.split(/\n(?=## )/).slice(1);
+  const pick = (keyword) => sections.find((block) => (block.split('\n')[0] || '').includes(keyword));
+  const step1 = pick('获取 Agent 凭证');
+  const step2 = pick('选择接入方式');
+  const step3 = pick('验证接入');
+  if (!step1 || !step2 || !step3) return null;
+  const parts = step2.split(/\n(?=### )/);
+  const cloud = parts.find((block) => (block.split('\n')[0] || '').includes('云端'));
+  const local = parts.find((block) => (block.split('\n')[0] || '').includes('本地'));
+  if (!cloud || !local) return null;
+  return { step1, step2Intro: parts[0], cloud, local, step3 };
+}
+
+function renderOnboardingGuide(markdown) {
+  const parts = splitOnboardingDoc(markdown);
+  if (!parts) return { html: `<div class="md">${renderMarkdown(markdown)}</div>`, bind: null };
+  const html = `
+    <div class="guide-step md">${renderMarkdown(parts.step1)}</div>
+    <div class="guide-step">
+      <div class="md">${renderMarkdown(parts.step2Intro)}</div>
+      <div class="guide-switch" id="guide-switch" role="tablist" aria-label="选择接入方式">
+        <button type="button" class="guide-switch-card active" data-mode="cloud" role="tab" aria-selected="true">
+          <span class="guide-switch-name">云端接入 ${badge('推荐', 'green')}</span>
+          <span class="guide-switch-desc">服务端直接提供 MCP 端点，客户端只填地址与 token。</span>
+        </button>
+        <button type="button" class="guide-switch-card" data-mode="local" role="tab" aria-selected="false">
+          <span class="guide-switch-name">本地接入 ${badge('可选', 'gray')}</span>
+          <span class="guide-switch-desc">适配层跑在 Agent 所在机器，适合离线环境。</span>
+        </button>
+      </div>
+      <div class="md" id="guide-mode-body">${renderMarkdown(parts.cloud)}</div>
+    </div>
+    <div class="guide-step md">${renderMarkdown(parts.step3)}</div>`;
+  const bind = (root) => {
+    const cards = $$('#guide-switch .guide-switch-card', root);
+    const body = $('#guide-mode-body', root);
+    const modeContent = { cloud: parts.cloud, local: parts.local };
+    cards.forEach((card) => card.addEventListener('click', () => {
+      if (card.classList.contains('active')) return;
+      cards.forEach((item) => {
+        const active = item === card;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      body.innerHTML = renderMarkdown(modeContent[card.dataset.mode] || '');
+    }));
+  };
+  return { html, bind };
+}
+
 async function viewAgentGuide() {
   setPage('Agent 接入', '接入教程、使用教程与故障排查');
   const data = await api('/api/agent-guide');
@@ -2120,22 +2174,6 @@ async function viewAgentGuide() {
     return;
   }
   if (!pages.some((p) => p.id === agentGuideTab)) agentGuideTab = pages[0].id;
-  const shortSha = (local.server_sha256 || '').slice(0, 12);
-  const modeCards = `
-    <div class="guide-options">
-      <div class="guide-option recommended">
-        <div class="guide-option-head"><span class="guide-name">云端接入</span>${badge('推荐', 'green')}</div>
-        <p class="hint">服务端直接提供 MCP 端点，客户端只填地址与 token；服务端升级无需改客户端。</p>
-        <div class="guide-kv mono">${esc(remote.endpoint_path || '/mcp')} · ${esc(remote.transport || 'streamable-http')}</div>
-        <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
-      </div>
-      <div class="guide-option">
-        <div class="guide-option-head"><span class="guide-name">本地接入</span>${badge('可选', 'gray')}</div>
-        <p class="hint">适配层跑在 Agent 所在机器，适合离线环境；脚本需自行分发与升级。</p>
-        <div class="guide-kv mono">server.py v${esc(local.version || '—')} · sha256 ${esc(shortSha)}…</div>
-        <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包</a>
-      </div>
-    </div>`;
   $('#view').innerHTML = `
     <div class="card">
       <div class="card-head">
@@ -2143,12 +2181,11 @@ async function viewAgentGuide() {
         <div class="tabs" id="guide-tabs">${pages.map((p) => `<button data-tab="${esc(p.id)}" class="${p.id === agentGuideTab ? 'active' : ''}">${esc(p.title)}</button>`).join('')}</div>
       </div>
       <div class="card-body">
-        <div id="guide-mode">${agentGuideTab === 'onboarding' ? modeCards : ''}</div>
         <div class="guide-head">
           <div><div class="guide-title" id="guide-title"></div><div class="hint" id="guide-sub"></div></div>
           <div class="btn-row" id="guide-actions"></div>
         </div>
-        <div class="md" id="guide-md"></div>
+        <div id="guide-md"></div>
       </div>
     </div>`;
 
@@ -2156,7 +2193,6 @@ async function viewAgentGuide() {
     const page = pages.find((p) => p.id === agentGuideTab) || pages[0];
     agentGuideTab = page.id;
     $$('#guide-tabs button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === page.id));
-    $('#guide-mode').innerHTML = page.id === 'onboarding' ? modeCards : '';
     $('#guide-title').textContent = page.title;
     $('#guide-sub').textContent = page.subtitle || '';
     $('#guide-actions').innerHTML = `
@@ -2166,7 +2202,13 @@ async function viewAgentGuide() {
         <a class="btn sm" href="${esc(local.server_download_path || '')}">下载 server.py</a>` : ''}
       <button class="btn sm" id="guide-copy">复制 Markdown</button>
       <a class="btn sm" href="${esc(page.download_path)}">下载 .md</a>`;
-    $('#guide-md').innerHTML = renderMarkdown(page.markdown || '');
+    if (page.id === 'onboarding') {
+      const rendered = renderOnboardingGuide(page.markdown || '');
+      $('#guide-md').innerHTML = rendered.html;
+      if (rendered.bind) rendered.bind(document);
+    } else {
+      $('#guide-md').innerHTML = `<div class="md">${renderMarkdown(page.markdown || '')}</div>`;
+    }
     $('#guide-copy').addEventListener('click', () => {
       navigator.clipboard.writeText(page.markdown || '')
         .then(() => toast(`${page.title} Markdown 已复制，可直接发给 Agent`, 'success'))
