@@ -1,4 +1,4 @@
-"""MCP 适配层自测：启动 stdio 服务端，列出八个工具并调用 C4 LIST 与 C8。
+"""MCP 适配层自测：启动 stdio 服务端，列出十二个工具并调用 C4 LIST 与 C8。
 
 用法：python mcp_adapter/selftest.py
 需要后端已启动；Agent token 可用环境变量 ITERA_AGENT_TOKEN 覆盖。
@@ -25,6 +25,10 @@ EXPECTED = {
     "c6_iteration_progress_update",
     "c7_memory_propose",
     "c8_usage_guide",
+    "c9_feedback_list",
+    "c10_workitem_list",
+    "c11_feedback_submit",
+    "c12_workitem_submit",
 }
 
 

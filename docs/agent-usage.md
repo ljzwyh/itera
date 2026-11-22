@@ -1,205 +1,212 @@
-# itera Agent 使用教程
+# itera 使用教程
 
-这份教程面向**已经接入成功**的使用者：Agent 连上 itera 之后，有哪些命令、什么时候调用、参数与返回怎么看，以及如何把命令串成完整流程。
-还没连上？先看《接入教程》。遇到报错与拒绝码？看《故障排查》。
+这份教程写给不写代码的人：项目负责人、老板、市场同学、执行成员。
+你不需要记命令，也不需要看懂接口。**你只要跟自己的 Agent 说话，它会替你把事情落到 itera 里。**
+
+> 技术细节（命令、参数、返回结构、图片规则）统一放在文末「命令清单」，正文只需要看懂场景和对话示范。
+> 接入配置、报错排查请看《接入教程》和《故障排查》，不在这里重复。
+
+---
+
+## 你只需要会说话
+
+先确认你的 Agent 已经接上 itera（接入方法见《接入教程》）。接好之后，你可以直接说：
+
+- 「帮我看看现在反馈池里有什么」
+- 「我想提一个需求」
+- 「这一轮迭代在做什么？」
+- 「刚才那条反馈，帮我整理成需求」
+
+你的 Agent 会替你调用相应功能，再把结果用正常的话告诉你。它提交的每一条记录都会留下操作痕迹，谁提的、什么时候提的、来自哪个 Agent，都能查到。
+
+下面按「我想做什么」组织。每个场景都给了真实对话示范：你可以照着说，也可以说得更含糊，Agent 会反问你、帮你补齐。
+
+---
+
+## 我想提一个需求
+
+你可以开口得很随意，比如：
+
+> **你**：帮我提个需求，登录最好能记住上次的账号。
+
+Agent 不该直接提交，而是先把你说的整理成别人能看懂的样子。它通常会问你三件事：**用户是谁、什么场景、要解决什么**。
+
+> **Agent**：可以。为了让人一看就懂，我需要确认三点：
+> 1. 这个需求主要给谁用？（比如门店店长、财务、外部客户）
+> 2. 他在什么场景下会用到？
+> 3. 你希望达到什么效果？
+>
+> **你**：给门店店长用的。他们每天早上在手机上登录看预约，每次都要重新输账号，很烦。希望能记住账号，下次直接进。
+>
+> **Agent**：我整理一下，确认无误我就提交：
+> - 标题：登录页记住上次使用的账号
+> - 用户：门店店长，主要在手机端使用
+> - 场景：每天早上登录查看当天预约
+> - 期望：记住上次账号，减少重复输入
+> - 类型：需求
+>
+> **你**：可以。
+>
+> **Agent**：已经替你登记需求 `REQ-…`「登录页记住上次使用的账号」，当前状态是「待处理」。接下来项目负责人会评估，并决定排进哪一轮迭代。
+
+如果你不是需求管理员或项目管理员，Agent 会告诉你权限不够，并建议你先提交一条反馈，由负责人评估后转正——这是正常的权限规则，不是系统出错。
+
+---
+
+## 我想报一个问题
+
+「问题」可以是一条反馈，也可以是一个明确的缺陷（BUG）。区别很简单：
+
+- 你只是觉得不好用、有疑问、希望改进 → **提反馈**，所有人都可以。
+- 你能确定这是坏掉了，而且你有需求管理员或项目管理员权限 → **直接提 BUG**。
+
+对话示范（提反馈，带截图）：
+
+> **你**：刚才在手机上点登录，App 直接闪退了。截图我发你了。
+>
+> **Agent**：收到。我确认一下：是哪个角色、在什么场景下遇到的？期望它怎么表现？
+>
+> **你**：门店店长，早上用手机登录看预约，点登录就退。希望正常进首页。
+>
+> **Agent**：我整理成：标题「手机端登录后闪退」，用户「门店店长（安卓手机）」，场景「早高峰登录查看预约」，期望「登录后正常进入首页」，并附上你发的截图。确认提交吗？
+>
+> **你**：提交吧。
+>
+> **Agent**：已经替你提交反馈 `FB-…`「手机端登录后闪退」，状态「已接收」。负责人会评估；如果确认是缺陷，会转成 BUG 处理。
+
+---
+
+## 我想知道大家提了什么
+
+> **你**：最近有人反馈登录相关的问题吗？
+>
+> **Agent**：我查了一下，当前共有 12 条反馈，其中和「登录」相关的有 3 条：
+> 1. `FB-…0031`「登录后闪退」——已接收
+> 2. `FB-…0024`「登录验证码收不到」——评估中
+> 3. `FB-…0018`「登录后跳错页面」——已转正为需求
+> 需要我把其中某一条展开说吗？
+
+你可以继续追问某一条的细节，Agent 会调出完整描述、截图、当前状态和评估记录，再用几句话讲给你听，而不是丢一张大表。
+
+---
+
+## 我想看需求/BUG 池里有什么
+
+> **你**：池子里现在有多少需求？有没有急的？
+>
+> **Agent**：当前有 18 条需求、6 个 BUG。其中待处理 9 条；比较急的是：
+> - `BUG-…0003`「支付回调重复入账」——严重
+> - `REQ-…0007`「批量导入客户」——多数用户，重要且紧急
+>
+> 想按「只要 BUG」「只要待处理」或者某个关键词再看，我都可以帮你筛。
+
+清单支持按类型、状态、关键字、所属迭代过滤，也支持翻页。你不需要说「第几页」，直接说「再看后面的」就行。
+
+---
+
+## 我想知道这一轮在做什么
+
+> **你**：这一轮迭代做到哪了？
+>
+> **Agent**：当前有一轮迭代 `IT-…0002`，目标是「支付稳定性」，状态是「执行中」。负责的 Agent 刚更新进展：「回调幂等已上线测试环境，等待回归」。这一轮包含 5 个条目，其中 2 个已完成。
+
+如果还没有迭代，Agent 会告诉你「当前没有进行中的迭代」，并可以帮你看池子里有哪些待安排的条目。
+
+---
+
+## 我想把这条反馈转成需求
+
+「反馈转正」是项目负责人的动作，在界面上一人拍板完成，Agent 不能替你点这个确认。但 Agent 可以帮你把活干到一半：
+
+> **你**：`FB-…0031` 这条反馈值得做，帮我看看转成需求该怎么写。
+>
+> **Agent**：我看了内容：手机端登录闪退，影响门店店长早高峰使用。建议转成 BUG，标题「手机端登录闪退」，用户「门店店长（安卓）」，场景「早高峰登录查看预约」，期望「登录后正常进入首页」，影响「多数用户」，严重度「严重」。你可以在反馈详情里点「转正」并选用这份表述。
+
+---
+
+## 按角色的入门建议
+
+| 你是 | 你可以让 Agent 做什么 | 建议先试这一句 |
+| --- | --- | --- |
+| 老板 / 市场 | 提需求、报问题、看池子里有什么、看这一轮进展 | 「帮我看看现在池子里最值得做的三件事」 |
+| 项目负责人 | 收池子、评估、定迭代、看执行进展、把反馈转正 | 「把待处理的反馈和需求汇总一下，按紧急程度排」 |
+| 执行成员 | 看本轮任务、领任务、报进展、交完成报告 | 「这一轮分给我什么？现在的进展是什么？」 |
+| 评审人 / 观察者 | 查看池子、迭代与历史记录（只读） | 「这一轮迭代的条目和报告给我看一下」 |
+
+---
 
 ## 命令清单
 
-八条命令与八个 MCP 工具一一对应。除 `C4 LIST` 与 `C8` 外，其余写操作都要带 `idempotency_key`。
+> 这一节是给 Agent 和技术同学看的速查表。正文里你不需要记这些。
 
-| 命令 / 工具 | 用途 | 何时调用 | 关键参数 | 返回要点 |
+十二条命令与 MCP 工具一一对应。除 `C4 LIST`、`C8`、`C9`、`C10` 外，写操作都要带 `idempotency_key`。
+
+| 编号 | 工具名 | 用途 | 主要入参 | 谁可以用 |
 | --- | --- | --- | --- | --- |
-| **C1** `c1_feedback_evaluate` | 反馈池评估：给客户反馈写评估结论 | 问题反馈池有新反馈、需要判断值不值得做时 | `items[]`：`feedback_no` + `evaluation`；`idempotency_key` | 每条反馈的评估结果；条目不存在返回 `TARGET_NOT_FOUND` |
-| **C2** `c2_workitem_evaluate` | 需求池评估：给需求/BUG 池条目写评估结论 | 池内条目需要补技术判断或风险说明时 | `items[]`：`item_no` + `evaluation`；`idempotency_key` | 每条条目的评估结果；池同时含需求与 BUG |
-| **C3** `c3_iteration_create` | 创建迭代：从池内挑选条目组成草案 | 准备开启新一轮迭代时 | `goal_period`、`item_nos[]`、`deferred[]`、`idempotency_key` | 迭代编号、条目清单、未入选理由 `warnings` |
-| **C4** `c4_iteration_execute` | 执行迭代：`LIST` / `TAKE` / `PACK` / `COMPLETE` | 先 `LIST` 看有什么，再 `TAKE` 接取；执行中 `PACK` 刷新；做完 `COMPLETE` | `action`；`TAKE/PACK/COMPLETE` 需 `iteration_no`；`PACK` 可带 `since` 增量；`COMPLETE` 传 `report_markdown`、`release_note`、`images` | `LIST` 给未闭环迭代与可否接取；`TAKE` 给任务包与记忆；`COMPLETE` 给报告缺节提示与报告链接 |
-| **C5** `c5_iteration_item_submit` | 迭代条目登记：把对话中新提到的 BUG/需求变更登记进当前迭代 | 执行过程中负责人临时提出新问题时 | `iteration_no`、`type`、`title`、`description`、`conversation_summary`、`images`、`idempotency_key` | 新条目编号与详情；仅执行中且调用者是本迭代执行主理时可用 |
-| **C6** `c6_iteration_progress_update` | 更新进展说明：覆盖本迭代的一句话进展 | 有阶段性进展、需要让看板刷新时 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 新进展与被覆盖的上一句；不改阶段与状态 |
-| **C7** `c7_memory_propose` | 记忆提案：沉淀项目约束、规则、教训与背景 | 迭代中总结出可复用结论时 | `kind`（`constraint`/`rule`/`lesson`/`context`）、`content`、`tags`、`supersedes`、`idempotency_key` | `lesson`/`context` 立即生效；`constraint`/`rule` 待负责人确认 |
-| **C8** `c8_usage_guide` | 使用教程与环境自检：返回教程内容，并回显身份与环境 | 刚接入时验证连通；不确定某类操作怎么用；需要确认「我是谁、连到哪、能做什么」 | 可选 `topic`：`接入` / `命令` / `流程` / `排查`；缺省返回使用教程全文 | 教程 Markdown + `identity` + `environment`（服务器版本、Agent、负责人、项目、工具数、文档版本）；只读无副作用 |
+| C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 成员身份的 Agent |
+| C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 成员身份的 Agent |
+| C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 有建迭代权限的 Agent |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `TAKE` / `PACK` / `COMPLETE` | `iteration_no`、`report_markdown`、`images`、`idempotency_key` | 执行成员角色 |
+| C5 | `c5_iteration_item_submit` | 迭代内登记需求/BUG | `iteration_no`、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
+| C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
+| C7 | `c7_memory_propose` | 沉淀项目记忆 | `kind`、`content`、`tags`、`supersedes`、`idempotency_key` | 成员身份的 Agent |
+| C8 | `c8_usage_guide` | 返回本教程与身份环境 | `topic`：接入 / 命令 / 流程 / 排查 | 任意 Agent |
+| C9 | `c9_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`page`、`page_size` | 任意 Agent（含观察者） |
+| C10 | `c10_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent（含观察者） |
+| C11 | `c11_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`idempotency_key` | 非观察者 |
+| C12 | `c12_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`idempotency_key` | 需求管理员 / 项目管理员 |
 
-### C8 返回结构
+### 查询类要点
 
-```json
-{
-  "command": "C8",
-  "command_name": "使用教程",
-  "topic": "all",
-  "tutorial": {
-    "version": "1.1.0",
-    "title": "使用教程",
-    "markdown": "# itera Agent 使用教程 ...",
-    "filename": "agent-usage.md",
-    "download_path": "/docs/agent-usage.md"
-  },
-  "identity": {
-    "kind": "agent",
-    "agent": {"member_id": 12, "client_id": "agt_xxx", "name": "迭代助手"},
-    "owner": {"member_id": 3, "name": "张三"},
-    "roles": ["executor", "agent_member"],
-    "effective_roles": ["executor", "agent_member"]
-  },
-  "environment": {
-    "server_version": "1.0.0",
-    "project": {"project_key": "demo", "name": "演示项目", "status": "ACTIVE"},
-    "available_tools": 8,
-    "doc_version": "1.1.0"
-  }
-}
-```
+- 不传编号是列表，传 `feedback_no` / `item_no` 是单条详情。
+- 筛选值英文代码与中文都接受：反馈状态 `RECEIVED/TRIAGING/NEED_INFO/PROMOTED/CLOSED`（已接收 / 评估中 / 待补充 / 已转正 / 已结案）；条目状态 `PENDING/SCHEDULED/DONE/CLOSED`（待处理 / 已排期 / 已完成 / 已关闭）；条目类型 `REQ/BUG`（需求 / 缺陷）；传「全部」表示不过滤。
+- `page` 默认 1，`page_size` 默认 20、上限 50。
+- 返回包含 `counts`、分页信息、每条 `one_line` 和整页 `brief`，Agent 应优先转述 `brief` 与 `one_line`。
 
-`topic` 取值：
+### 提交类要点
 
-- `接入`：返回《接入教程》；
-- `命令`：返回《使用教程》的命令清单；
-- `流程`：返回《使用教程》的典型流程与最小闭环；
-- `排查`：返回《故障排查》；
-- 不传：返回《使用教程》全文。
+- 三要素 `user_role`（用户是谁）、`scenario`（什么场景）、`expectation`（要解决什么）为必填；服务端会把它们整理成「【补齐信息】」块附在描述后。缺项返回 `MISSING_FIELDS`，`details.missing` 是中文清单。
+- 来源统一记为 `AGENT`（展示为「Agent 代提交」），审计同时记录 Agent 名称与所属自然人。
+- `C12` 的 `images` 与 `C5` 规则一致：`[{filename, content_base64}]`，单条最多 6 张、单张 ≤10MB，仅支持 jpg / jpeg / png / webp / gif。
+- 图片返回带 `signed_url` / `signed_thumb_url`，签名 15 分钟内有效；换链接请重新查询或重新登记。
+
+---
 
 ## 典型流程
 
-### 场景一：从反馈评估到创建迭代
-
-适用于「池子里有反馈和条目，准备开一轮迭代」。
-
-1. `C1` 评估问题反馈：确认哪些反馈值得转正。
-2. 负责人在界面把反馈转正为需求/BUG 条目（转正由自然人操作，Agent 不做）。
-3. `C2` 评估池内条目：补齐技术判断、风险与优先级。
-4. `C3` 创建迭代草案：用 `item_nos` 选入，`deferred` 说明未入选理由，`goal_period` 写本轮目标。
-5. 负责人在界面指定评审人并提交评审；评审通过后才能接取。
-
-### 场景二：接取执行到完成上报
-
-适用于「迭代已评审通过，Agent 要开始干活」。
-
-1. `C4 LIST`：找到状态为「已通过」且 `takeable` 为真的迭代。
-2. `C4 TAKE`：接取，拿到任务包、生效记忆与进度概览；执行主理记录到当前 Agent。
-3. 执行过程中用 `C4 PACK`（可带 `since`）刷新任务包，避免漏掉新条目。
-4. `C6` 刷新一句话进展，让看板保持最新。
-5. 负责人临时提出问题时，用 `C5` 登记进当前迭代；需要截图就带 `images`。
-6. `C4 COMPLETE`：提交完整 Markdown 完成报告、更新说明与报告图片。报告缺节只提示、不拦截，建议补齐后再交一次。
-7. 负责人在界面确认研发完成，项目管理员发布，迭代闭环。
-
-### 场景三：只做进展同步
-
-任务包没变、只想让看板知道进度：直接 `C6`，带上 `expected_updated_at` 可避免覆盖他人的新进展（过期返回 `STALE_PROGRESS`，取最新后重试）。
-
-### 场景四：沉淀项目记忆
-
-迭代中总结出可复用结论时调用 `C7`：教训与背景（`lesson`/`context`）立即生效；约束与规则（`constraint`/`rule`）进入待确认，由负责人确认后生效。需要取代旧记忆时用 `supersedes`。
-
-### 场景五：接入自检与用法查询
-
-不确定怎么用，或刚换了一个客户端，先调 `C8`：一次调用同时确认身份、项目、可用工具数与教程内容。归档项目调用 `C8` 会返回 `PROJECT_ARCHIVED`，这属于预期行为。
-
-## 幂等与重试
-
-- 写命令都要带 `idempotency_key`：每次操作生成一个新的随机字符串；**重试时沿用同一个**，系统返回第一次的结果，不会重复执行。
-- `C4 LIST`、`C8` 是只读命令，不需要幂等键。
-- 系统不会自动重试，也不会替 Agent 改业务状态；失败时按返回的拒绝码处理。
-
-## 图片附件与取图
-
-### 图片挂在哪、限制是什么
-
-图片可以挂在四类对象上，工具返回里的 `images` 就是这些对象上的图片：
-
-| 挂载对象 | `owner_type` | 从哪里产生 |
-| --- | --- | --- |
-| 问题反馈 | `feedback` | 客户在公开反馈页提交截图（无需登录），或内部补充 |
-| 需求/BUG 条目 | `work_item` | 条目详情上传；C5 登记条目时随条目上传 |
-| 迭代条目登记 | `work_item` | C5（`images` 参数） |
-| 完成报告 | `report` | C4 `COMPLETE`（`images` 参数） |
-
-限制（服务端强制，超出直接拒绝，不会静默截断）：
-
-- 单条最多 **6 张**，单张不超过 **10MB**。
-- 只接受 **jpg / jpeg / png / webp / gif**；服务端按文件头识别真实类型，改扩展名无效，可执行内容会被拒绝。
-- 文件名由服务端生成随机值，按项目与条目分目录存放，不可猜测。
-
-### 返回结构里的 `images`
-
-凡返回带图对象的结果（C3、C4 `LIST`/`TAKE`/`PACK`、C5，以及反馈与条目详情类返回）都会带 `images` 数组，元素形如：
-
-```json
-{
-  "id": "0f3c...e1",
-  "owner_type": "work_item",
-  "owner_no": "BUG-DEMO-0018",
-  "mime": "image/png",
-  "width": 1400,
-  "height": 900,
-  "size": 284511,
-  "thumb_url": "/api/images/0f3c...e1/thumb",
-  "original_url": "/api/images/0f3c...e1",
-  "signed_url": "http://<host>/api/images/0f3c...e1?exp=...&sig=...",
-  "signed_thumb_url": "http://<host>/api/images/0f3c...e1/thumb?exp=...&sig=...",
-  "signed_expires_at": "2026-11-16T08:15:00Z",
-  "created_at": "2026-11-16T08:00:00Z"
-}
-```
-
-- `thumb_url` / `original_url` 是相对路径，读取时仍需带 `Authorization: Bearer`，且只允许本项目成员。
-- `signed_url` / `signed_thumb_url` 是绝对地址，**15 分钟内有效**，直接 GET 即可，无需额外请求头。
-- 签名只对「这张图 + 有效期 + 所属项目」生效，篡改任一参数都会被拒（`SIGNATURE_INVALID`）；过期后重新调用工具即可拿到新链接。
-
-### 图片内容块：Agent 怎么真正「看到」图
-
-仅给链接，Agent 未必会去下载；所以适配层会把结果里的图片自动转成 MCP 图片内容块：
-
-- 一次返回中**最多前 3 张**图片以图片内容块下发，内容取自 `signed_thumb_url` 的缩略图；
-- 缩略图规则：最长边 ≤1600px，JPEG，体积尽量压到 ≤300KB；
-- 其余图片只保留链接，需要时由 Agent 自己下载；
-- 结果末尾会追加一句文本说明：本批共几张、已附几张内容块、链接有效期。
-
-需要看第 4 张及以后，或需要原始分辨率时，再取 `signed_url`。建议先用内容块做粗判；需要读小字或核对表格数字时再单独下原图，一次只取需要的几张。
-
-### 上传图片
-
-用 C5 或 C4 `COMPLETE` 时，`images` 传数组，每项 `{filename, content_base64}`（`content_base64` 可为纯 base64，也可带 `data:image/png;base64,` 前缀）：
-
-```json
-{
-  "iteration_no": "IT-DEMO-0002",
-  "type": "BUG",
-  "title": "列表页在 1440 宽下按钮错位",
-  "description": "截图见附件",
-  "images": [
-    {"filename": "bug-1440.png", "content_base64": "iVBORw0KGgoAAA..."}
-  ],
-  "idempotency_key": "<随机串>"
-}
-```
-
-上传成功的图片会立刻出现在返回的 `images` 里，并在同一响应中按上面的规则下发内容块。
-
-## 推荐话术
-
-接取：
-
-> 去 itera 看看有没有已评审通过、可以接取的迭代。如果有，接取它，然后把任务包里的条目、项目记忆和进度概览整理给我。
-
-完成：
-
-> 这轮迭代做完了。请按六节骨架写一份完整的 Markdown 完成报告（迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险），再写一段外部更新说明。然后调用 C4 COMPLETE，把报告和更新说明一起提交。
-
-补充：
-
-> 如果完成报告缺节，系统只会提示，不会拦截。请把缺少的节补全后再提交一次。
-
-查用法：
-
-> 调用 c8_usage_guide，把命令清单和典型流程归纳给我；顺便确认当前连的是哪个项目、用的是哪个 Agent。
+1. **反馈到需求**：公开反馈页或 C11 → C1 评估 → 项目负责人在界面转正 → 进入需求/BUG 池。
+2. **需求到迭代**：C2 评估 → C3 组草案 → 界面评审通过 → Agent C4 TAKE 接取。
+3. **执行到发布**：C5 登记迭代内新增条目 → C6 更新进展 → C4 COMPLETE 提交完成报告与更新说明 → 负责人发布。
+4. **随时查询**：C9 看反馈池，C10 看需求/BUG 池，按状态、类型、关键字或迭代过滤。
 
 ## 最小闭环
 
-1. `c4_iteration_execute(action="LIST")`：看到状态为「已通过」的迭代。
-2. `c4_iteration_execute(action="TAKE", iteration_no="<迭代编号>", idempotency_key="<随机串>")`：接取成功，返回任务包、生效记忆与进度概览。
-3. `c6_iteration_progress_update(...)`：推进过程中刷新一句话进展。
-4. `c5_iteration_item_submit(...)`：执行中登记负责人临时提出的新条目。
-5. `c4_iteration_execute(action="COMPLETE", iteration_no="<迭代编号>", report_markdown="<完整 Markdown>", release_note={...}, idempotency_key="<随机串>")`：上报完成。
-6. 负责人在界面确认研发完成，项目管理员发布，迭代闭环。
+```text
+C11 提反馈 → C1 评估 → 界面转正
+→ C2 评估 → C3 建迭代 → 界面评审
+→ C4 TAKE → C5 登记 → C6 报进展 → C4 COMPLETE → 发布
+```
 
-任何一步失败，按返回里的拒绝码处理；系统不会自动重试，也不会替 Agent 改业务状态。
+查询命令随时可插在任意环节，用于确认「现在池子里有什么、这一轮在做什么」。
 
-文档版本：`{{AGENT_DOC_VERSION}}`
+---
+
+## 常见问题
+
+**Agent 说没有权限，是怎么回事？**
+提交需求/BUG 需要需求管理员或项目管理员，其余角色可以先提反馈；观察者只能查看。权限按 Agent 所属自然人的角色判定，不是系统故障。
+
+**为什么提交时被要求补充信息？**
+系统要求「用户是谁、什么场景、要解决什么」三项齐全，避免负责人二次猜测。补齐后再提交即可。
+
+**同一个需求提交了两次怎么办？**
+写操作都要带幂等键；重复提交同一请求只会生效一次。Agent 侧会自动处理，你不需要关心。
+
+**图片链接过一会儿打不开了？**
+签名链接只有 15 分钟有效期。让 Agent 重新查询一次，会拿到新的链接。
+
+**项目归档后还能用吗？**
+不能写，也不能查。归档项目对所有 Agent 命令都返回 `PROJECT_ARCHIVED`；需要时由项目管理员在界面恢复。
+
+**页面上的「显示已归档」是什么？**
+用于只读查看历史项目。归档不影响已有数据，恢复后立即可写。

@@ -121,7 +121,7 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
         "WHERE m.account_id = ? AND m.kind = 'human' AND m.active = 1 ORDER BY m.id",
         (account["id"],),
     ).fetchall()
-    return _ok({
+    data = _ok({
         "token": session["token"],
         "expires_at": session["expires_at"],
         "account": {"id": account["id"], "username": account["username"], "display_name": account["display_name"]},
@@ -137,6 +137,9 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
             for m in memberships
         ],
     })
+    # 登录响应返回即代表会话可用：在依赖收尾提交之前显式提交，避免紧随其后的请求读不到新会话。
+    conn.commit()
+    return data
 
 
 @router.get("/api/auth/me")
@@ -168,6 +171,8 @@ def me(authorization: str | None = Header(default=None), conn: sqlite3.Connectio
 def logout(authorization: str | None = Header(default=None), conn: sqlite3.Connection = Depends(get_db)):
     if authorization and authorization.lower().startswith("bearer "):
         conn.execute("DELETE FROM sessions WHERE token = ?", (authorization[7:].strip(),))
+    # 退出响应返回即代表会话已失效：显式提交后再返回，避免旧 token 短暂仍可用。
+    conn.commit()
     return _ok({"logged_out": True})
 
 
@@ -344,16 +349,13 @@ def _status_snapshot(project: sqlite3.Row, member_count: int) -> dict:
     return {"status": project["status"], "name": project["name"], "member_count": member_count}
 
 
-def _set_project_status(project_key: str, payload: dict, principal: Principal,
+def _set_project_status(project_key: str, principal: Principal,
                         conn: sqlite3.Connection, *, archive: bool) -> dict:
-    """归档/恢复：仅项目管理员、仅自然人；请求体 project_key 作为二次确认。"""
+    """归档/恢复：仅项目管理员、仅自然人；二次确认由前端弹窗完成，接口不再校验项目标识。"""
     require_project(principal, project_key)
     require_human(principal)
     if not can_manage_project(principal):
         raise ApiError("FORBIDDEN", "只有项目管理员可以归档或恢复项目", 403)
-    if str(payload.get("project_key") or "") != project_key:
-        raise ApiError("PROJECT_KEY_MISMATCH", "项目标识不匹配，操作已取消", 400,
-                       {"expected": project_key})
     project = principal.project
     archived = project["status"] == "ARCHIVED"
     if archive and archived:
@@ -370,19 +372,21 @@ def _set_project_status(project_key: str, payload: dict, principal: Principal,
     audit(conn, principal.project_id, principal.member_id,
           "project_archive" if archive else "project_restore",
           "project", project_key, before, after)
+    # 响应返回即代表归档/恢复已生效：在依赖收尾提交前显式提交，避免紧随其后的请求读到旧状态。
+    conn.commit()
     return {"project_key": project_key, **after}
 
 
 @router.post("/api/projects/{project_key}/archive")
-def archive_project(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
+def archive_project(project_key: str, principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
-    return _ok(_set_project_status(project_key, payload, principal, conn, archive=True))
+    return _ok(_set_project_status(project_key, principal, conn, archive=True))
 
 
 @router.post("/api/projects/{project_key}/restore")
-def restore_project(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
+def restore_project(project_key: str, principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
-    return _ok(_set_project_status(project_key, payload, principal, conn, archive=False))
+    return _ok(_set_project_status(project_key, principal, conn, archive=False))
 
 
 @router.get("/api/projects/{project_key}/members")
@@ -427,7 +431,10 @@ def add_human_member(project_key: str, payload: dict, principal: Principal = Dep
     )
     audit(conn, principal.project_id, principal.member_id, "member_create", "member", str(cur.lastrowid),
           None, {"kind": "human", "username": username, "roles": roles})
-    return _ok(member_row(conn, get_member(conn, cur.lastrowid)))
+    data = member_row(conn, get_member(conn, cur.lastrowid))
+    # 新账号与初始密码属于凭据：响应返回前提交，确保对方拿到账号后可立即登录。
+    conn.commit()
+    return _ok(data)
 
 
 @router.post("/api/projects/{project_key}/members/agent")

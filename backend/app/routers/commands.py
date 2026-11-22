@@ -1,5 +1,6 @@
-"""Agent 八条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
-C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 记忆提案、C8 使用教程。
+"""Agent 十二条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
+C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 记忆提案、C8 使用教程、
+C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -22,14 +23,18 @@ from ..config import (
     PROJECT_CONCURRENCY,
 )
 from ..constants import (
+    FEEDBACK_STATUS_LABELS,
+    ITEM_STATUS_LABELS,
+    ITEM_TYPE_LABELS,
     ITERATION_STATUS_LABELS,
     OPEN_ITERATION_STATUSES,
     ROLE_ADMIN,
     ROLE_EXECUTOR,
     ROLE_REQUIREMENT_ADMIN,
+    SOURCE_LABELS,
 )
 from ..database import get_db
-from ..presenters import iteration_row, work_item_row
+from ..presenters import feedback_row, iteration_row, work_item_row
 from ..services import agent_docs
 from ..services import images as image_service
 from ..services import pools
@@ -94,6 +99,40 @@ def _iteration_for_agent(conn: sqlite3.Connection, principal: Principal, iterati
 def _assert_executor(principal: Principal, iteration: sqlite3.Row) -> None:
     if principal.member_id != iteration["executor_member_id"]:
         raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以执行该操作", 403)
+
+
+def _paging(page, page_size) -> tuple[int, int]:
+    try:
+        page_no = int(page or 1)
+    except (TypeError, ValueError):
+        page_no = 1
+    try:
+        size = int(page_size or 20)
+    except (TypeError, ValueError):
+        size = 20
+    return max(1, page_no), max(1, min(50, size))
+
+
+def _resolve_choice(raw, labels: dict[str, str], error_code: str, name: str) -> str | None:
+    """筛选值同时接受英文代码与中文展示名；空值与「全部」表示不过滤。"""
+    text = str(raw or "").strip()
+    if not text or text.upper() in ("ALL", "全部"):
+        return None
+    if text.upper() in labels:
+        return text.upper()
+    for code, label in labels.items():
+        if text == label:
+            return code
+    allowed = " / ".join(f"{code}（{label}）" for code, label in labels.items())
+    raise ApiError(error_code, f"{name}只能是：{allowed}", 400, {"allowed": list(labels)})
+
+
+def _stamp(created_at) -> str:
+    return str(created_at or "")[:16].replace("T", " ")
+
+
+def _like(term: str) -> str:
+    return f"%{term}%"
 
 
 @router.post("/commands/c1")
@@ -332,6 +371,227 @@ async def c7(payload: dict, principal: Principal = Depends(current_principal),
     return _ok(data, replayed)
 
 
+@router.get("/commands/c9/feedback")
+def c9(feedback_no: str | None = None, status: str | None = None, q: str | None = None,
+       page: int = 1, page_size: int = 20, principal: Principal = Depends(current_principal),
+       conn: sqlite3.Connection = Depends(get_db)):
+    """C9 反馈清单查询：无编号时返回筛选后的列表，带编号时返回单条详情。"""
+    _require_agent(principal)
+    if feedback_no:
+        row = get_feedback(conn, principal.project_id, str(feedback_no))
+        data = feedback_row(conn, row)
+        label = FEEDBACK_STATUS_LABELS.get(row["status"], row["status"])
+        data["command"] = "C9"
+        data["command_name"] = "反馈清单查询"
+        data["brief"] = (
+            f"{row['feedback_no']}「{row['title']}」当前状态「{label}」，"
+            f"来源「{SOURCE_LABELS.get(row['source'], row['source'])}」，提交于 {_stamp(row['created_at'])}"
+            f"{'，已转正为 ' + row['promoted_to'] if row['promoted_to'] else ''}。"
+        )
+        return _ok(data)
+
+    code = _resolve_choice(status, FEEDBACK_STATUS_LABELS, "INVALID_STATUS", "反馈状态")
+    page_no, size = _paging(page, page_size)
+    clauses = ["project_id = ?"]
+    args: list = [principal.project_id]
+    if code:
+        clauses.append("status = ?")
+        args.append(code)
+    term = str(q or "").strip()
+    if term:
+        clauses.append("(title LIKE ? OR description LIKE ? OR feedback_no LIKE ?)")
+        args.extend([_like(term)] * 3)
+    where = " AND ".join(clauses)
+    total = conn.execute(f"SELECT COUNT(*) AS n FROM feedbacks WHERE {where}", args).fetchone()["n"]
+    rows = conn.execute(
+        f"SELECT feedback_no, title, status, source, created_at FROM feedbacks WHERE {where} "
+        "ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*args, size, (page_no - 1) * size),
+    ).fetchall()
+    counts = {row["status"]: row["n"] for row in conn.execute(
+        "SELECT status, COUNT(*) AS n FROM feedbacks WHERE project_id = ? GROUP BY status",
+        (principal.project_id,),
+    ).fetchall()}
+    items = [{
+        "feedback_no": row["feedback_no"],
+        "title": row["title"],
+        "status": row["status"],
+        "status_label": FEEDBACK_STATUS_LABELS.get(row["status"], row["status"]),
+        "source": row["source"],
+        "source_label": SOURCE_LABELS.get(row["source"], row["source"]),
+        "created_at": row["created_at"],
+        "one_line": (
+            f"{row['feedback_no']}｜{FEEDBACK_STATUS_LABELS.get(row['status'], row['status'])}｜"
+            f"{row['title']}｜{_stamp(row['created_at'])}"
+        ),
+    } for row in rows]
+    pending = counts.get("RECEIVED", 0) + counts.get("TRIAGING", 0)
+    return _ok({
+        "command": "C9", "command_name": "反馈清单查询",
+        "filters": {"status": code, "q": term or None},
+        "page": page_no, "page_size": size, "total": total, "has_more": page_no * size < total,
+        "counts": counts, "items": items,
+        "brief": (f"当前项目共 {sum(counts.values())} 条反馈，待评估 {pending} 条；"
+                  f"本次筛选 {total} 条，返回第 {page_no} 页 {len(items)} 条。"),
+    })
+
+
+@router.get("/commands/c10/workitems")
+def c10(item_no: str | None = None, type: str | None = None, status: str | None = None,
+        q: str | None = None, iteration_no: str | None = None,
+        page: int = 1, page_size: int = 20, principal: Principal = Depends(current_principal),
+        conn: sqlite3.Connection = Depends(get_db)):
+    """C10 需求/BUG 清单查询：无编号时返回筛选后的列表，带编号时返回单条详情。"""
+    _require_agent(principal)
+    if item_no:
+        row = get_work_item(conn, principal.project_id, str(item_no))
+        data = work_item_row(conn, row)
+        data["command"] = "C10"
+        data["command_name"] = "需求/BUG 清单查询"
+        placed = f"已排入 {data['iteration_no']}" if data["iteration_no"] else "尚未排入迭代"
+        data["brief"] = (
+            f"{data['item_no']}（{data['type_label']}）「{data['title']}」当前状态「{data['status_label']}」，"
+            f"优先级 {data['priority']}，{placed}，提交于 {_stamp(data['created_at'])}。"
+        )
+        return _ok(data)
+
+    item_type = _resolve_choice(type, ITEM_TYPE_LABELS, "INVALID_ITEM_TYPE", "条目类型")
+    code = _resolve_choice(status, ITEM_STATUS_LABELS, "INVALID_STATUS", "条目状态")
+    page_no, size = _paging(page, page_size)
+    clauses = ["w.project_id = ?"]
+    args: list = [principal.project_id]
+    if item_type:
+        clauses.append("w.type = ?")
+        args.append(item_type)
+    if code:
+        clauses.append("w.status = ?")
+        args.append(code)
+    term = str(q or "").strip()
+    if term:
+        clauses.append("(w.title LIKE ? OR w.description LIKE ? OR w.item_no LIKE ?)")
+        args.extend([_like(term)] * 3)
+    iteration = None
+    if str(iteration_no or "").strip():
+        iteration = conn.execute(
+            "SELECT id, iteration_no FROM iterations WHERE project_id = ? AND iteration_no = ?",
+            (principal.project_id, str(iteration_no).strip()),
+        ).fetchone()
+        if not iteration:
+            raise ApiError("ITERATION_NOT_FOUND", f"迭代 {iteration_no} 不存在", 404,
+                           {"iteration_no": iteration_no})
+        clauses.append("w.iteration_id = ?")
+        args.append(iteration["id"])
+    where = " AND ".join(clauses)
+    total = conn.execute(f"SELECT COUNT(*) AS n FROM work_items w WHERE {where}", args).fetchone()["n"]
+    rows = conn.execute(
+        "SELECT w.item_no, w.type, w.title, w.status, w.importance, w.urgency, w.created_at, "
+        f"i.iteration_no FROM work_items w LEFT JOIN iterations i ON i.id = w.iteration_id WHERE {where} "
+        "ORDER BY CASE w.status WHEN 'PENDING' THEN 0 WHEN 'SCHEDULED' THEN 1 "
+        "WHEN 'DONE' THEN 2 ELSE 3 END, w.id DESC LIMIT ? OFFSET ?",
+        (*args, size, (page_no - 1) * size),
+    ).fetchall()
+    counts = {row["status"]: row["n"] for row in conn.execute(
+        "SELECT status, COUNT(*) AS n FROM work_items WHERE project_id = ? GROUP BY status",
+        (principal.project_id,),
+    ).fetchall()}
+    type_counts = {row["type"]: row["n"] for row in conn.execute(
+        "SELECT type, COUNT(*) AS n FROM work_items WHERE project_id = ? GROUP BY type",
+        (principal.project_id,),
+    ).fetchall()}
+    items = [{
+        "item_no": row["item_no"],
+        "type": row["type"],
+        "type_label": ITEM_TYPE_LABELS.get(row["type"], row["type"]),
+        "title": row["title"],
+        "status": row["status"],
+        "status_label": ITEM_STATUS_LABELS.get(row["status"], row["status"]),
+        "iteration_no": row["iteration_no"],
+        "created_at": row["created_at"],
+        "one_line": (
+            f"{row['item_no']}｜{ITEM_TYPE_LABELS.get(row['type'], row['type'])}｜"
+            f"{ITEM_STATUS_LABELS.get(row['status'], row['status'])}｜{row['title']}｜"
+            f"{_stamp(row['created_at'])}"
+        ),
+    } for row in rows]
+    return _ok({
+        "command": "C10", "command_name": "需求/BUG 清单查询",
+        "filters": {"type": item_type, "status": code, "q": term or None,
+                    "iteration_no": iteration["iteration_no"] if iteration else None},
+        "page": page_no, "page_size": size, "total": total, "has_more": page_no * size < total,
+        "counts": counts, "type_counts": type_counts, "items": items,
+        "brief": (f"当前项目共 {sum(counts.values())} 条需求/BUG（需求 {type_counts.get('REQ', 0)}、"
+                  f"缺陷 {type_counts.get('BUG', 0)}），待处理 {counts.get('PENDING', 0)} 条；"
+                  f"本次筛选 {total} 条，返回第 {page_no} 页 {len(items)} 条。"),
+    })
+
+
+@router.post("/commands/c11/feedback")
+async def c11(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    _require_agent(principal)
+    _reject_observer_agent(principal)
+
+    def run():
+        row, owner = pools.agent_submit_feedback(conn, principal.project, principal, payload)
+        label = FEEDBACK_STATUS_LABELS.get(row["status"], row["status"])
+        return {
+            "command": "C11", "command_name": "反馈代提交",
+            "feedback_no": row["feedback_no"], "title": row["title"],
+            "status": row["status"], "status_label": label,
+            "source": row["source"], "source_label": SOURCE_LABELS.get(row["source"], row["source"]),
+            "agent": {"member_id": principal.member_id, "name": principal.display_name},
+            "owner": owner,
+            "next_step": "已进入问题反馈池，等待需求管理员评估；判断值得做后会转成需求或 BUG。",
+            "brief": f"已替你提交反馈 {row['feedback_no']}「{row['title']}」，当前状态「{label}」。",
+        }
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c11", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c12/workitems")
+async def c12(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    _require_agent(principal)
+    _reject_observer_agent(principal)
+    # 提交需求/BUG 的权限按 Agent 所属自然人的角色判定，而不是 Agent 自身被授予的角色。
+    if not ({ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN} & set(principal.owner_roles)):
+        raise ApiError(
+            "FORBIDDEN",
+            "只有需求管理员或项目管理员可以经 Agent 新增需求/BUG；普通成员可先提交反馈，由负责人评估后转正",
+            403, {"required_role": [ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN]},
+        )
+
+    def run():
+        item, owner = pools.agent_submit_work_item(conn, principal.project, principal, payload)
+        for entry in payload.get("images") or []:
+            if isinstance(entry, dict):
+                image_service.add_image(
+                    conn, principal.project_id, "work_item", item["item_no"],
+                    str(entry.get("filename") or ""), str(entry.get("content_base64") or ""),
+                    principal.member_id,
+                )
+        data = work_item_row(conn, item)
+        return {
+            "command": "C12", "command_name": "需求/BUG 代提交",
+            "item_no": item["item_no"], "type": item["type"], "type_label": data["type_label"],
+            "title": item["title"], "status": item["status"], "status_label": data["status_label"],
+            "priority": data["priority"], "quadrant_label": data["quadrant_label"],
+            "source": item["source"], "source_label": data["source_label"],
+            "images": data["images"],
+            "agent": {"member_id": principal.member_id, "name": principal.display_name},
+            "owner": owner,
+            "next_step": "已进入需求/BUG 池，等待评估与排入迭代。",
+            "brief": (f"已替你登记{data['type_label']} {item['item_no']}「{item['title']}」，"
+                      f"当前状态「{data['status_label']}」。"),
+        }
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c12", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
 _C8_TOPICS = {
     "接入": ("onboarding", ()),
     "onboarding": ("onboarding", ()),
@@ -437,4 +697,27 @@ def command_help(principal: Principal = Depends(current_principal)):
         "C8": {"name": "使用教程", "method": "GET", "path": "/commands/c8",
                "query": {"topic": "接入|命令|流程|排查（可选，缺省返回使用教程全文）"},
                "说明": "只读，无副作用；返回教程内容与身份、环境回显，兼作接入连通性验证。"},
+        "C9": {"name": "反馈清单查询", "method": "GET", "path": "/commands/c9/feedback",
+               "query": {"feedback_no": "按编号取单条详情（可选）", "status": "状态代码或中文（可选）",
+                         "q": "关键字（可选）", "page": "页码，默认 1", "page_size": "每页条数，默认 20，上限 50"},
+               "说明": "只读；返回清单、状态计数、分页信息与一段可直接转述的中文摘要。"},
+        "C10": {"name": "需求/BUG 清单查询", "method": "GET", "path": "/commands/c10/workitems",
+                "query": {"item_no": "按编号取单条详情（可选）", "type": "REQ|BUG 或 需求|缺陷（可选）",
+                          "status": "状态代码或中文（可选）", "q": "关键字（可选）",
+                          "iteration_no": "只看某轮迭代（可选）", "page": "页码，默认 1",
+                          "page_size": "每页条数，默认 20，上限 50"},
+                "说明": "只读；返回清单、状态/类型计数、分页信息与中文摘要。"},
+        "C11": {"name": "反馈代提交", "method": "POST", "path": "/commands/c11/feedback",
+                "body": {"title": "...", "description": "...", "user_role": "用户是谁",
+                         "scenario": "什么场景", "expectation": "要解决什么",
+                         "contact": "可选", "idempotency_key": "..."},
+                "说明": "来源记为 Agent 与其所属自然人；三要素缺失返回 MISSING_FIELDS 中文清单。"},
+        "C12": {"name": "需求/BUG 代提交", "method": "POST", "path": "/commands/c12/workitems",
+                "body": {"type": "REQ|BUG", "title": "...", "description": "...", "user_role": "...",
+                         "scenario": "...", "expectation": "...", "domain": "可选", "acceptance": "可选",
+                         "impact": "SINGLE|SOME|MOST|ALL", "severity": "LOW|MEDIUM|HIGH|BLOCKER",
+                         "importance": False, "urgency": False,
+                         "images": [{"filename": "x.png", "content_base64": "..."}],
+                         "idempotency_key": "..."},
+                "说明": "仅需求管理员或项目管理员；图片规则与 C5 一致。"},
     })

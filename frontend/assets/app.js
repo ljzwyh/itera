@@ -260,7 +260,7 @@ function renderLogin(message = '') {
           <div class="login-points">
             <span>两级池与一人拍板转正</span>
             <span>同一项目同时只有一个未闭环迭代</span>
-            <span>Agent 通过六条命令与 MCP 工具接入</span>
+            <span>Agent 通过十二条命令与 MCP 工具接入</span>
           </div>
         </div>
         <div class="login-foot" style="color:rgba(255,255,255,.5)">itera · 单机可跑的迭代管理内核</div>
@@ -2295,6 +2295,48 @@ function openArchivedProject(projectKey) {
   boot();
 }
 
+function confirmProjectStatus(kind, projectName) {
+  const archive = kind === 'archive';
+  const title = `${archive ? '归档' : '恢复'}项目「${projectName}」`;
+  const notice = archive
+    ? '归档后项目立即转为只读：公开反馈入口关闭（410）、图片签名链接失效、Agent 命令与所有写操作被拒绝。数据库、成员关系与上传文件全部保留，之后可随时恢复。'
+    : '恢复后项目重新可写：公开反馈入口与图片链接恢复可用，Agent 命令恢复执行。恢复不会重建或重置任何数据。';
+  openModal({
+    title,
+    sub: '请确认本次操作的影响范围',
+    body: `<div class="notice ${archive ? 'warn' : ''}">${esc(notice)}</div>
+           <div class="hint" style="margin-top:10px">确认后立即生效。</div>`,
+    footer: `<button class="btn" data-cancel="1">取消</button>
+             <button class="btn ${archive ? 'danger' : 'primary'}" data-confirm="1">确认${archive ? '归档' : '恢复'}</button>`,
+    onMount: (root) => {
+      root.querySelector('[data-cancel]').addEventListener('click', closeModal);
+      const confirmBtn = root.querySelector('[data-confirm]');
+      confirmBtn.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        try {
+          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/${archive ? 'archive' : 'restore'}`,
+            { method: 'POST' });
+          closeModal();
+          if (archive) {
+            const next = activeMemberships().find((m) => m.project_key !== state.projectKey) || activeMemberships()[0];
+            if (next) {
+              state.projectKey = next.project_key;
+              localStorage.setItem('itera.project', state.projectKey);
+            }
+            toast('项目已归档', 'success');
+          } else {
+            toast('项目已恢复', 'success');
+          }
+          await boot();
+        } catch (err) {
+          confirmBtn.disabled = false;
+          errorToast(err);
+        }
+      });
+    },
+  });
+}
+
 async function viewSettings() {
   setPage('成员与设置', '项目规模约束、反馈入口、成员与 Agent 凭据');
   const [projects, archivedProjects, members, audit, agentExec] = await Promise.all([
@@ -2413,17 +2455,9 @@ async function viewSettings() {
       <div class="card-body">
         ${isArchived()
           ? `<div class="notice">项目已归档：公开反馈入口返回 410，图片链接失效，Agent 命令与所有写操作被拒绝。恢复不会重建或重置任何数据。</div>
-             ${canRestore ? `<form class="form section-gap" id="restore-form">
-               <div class="form-row"><label>恢复项目「${esc(project.name)}」</label><input type="text" id="restore-key" placeholder="输入项目标识 ${esc(project.project_key)} 以确认" autocomplete="off"></div>
-               <div class="form-error" id="restore-error" style="display:none"></div>
-               <div><button class="btn" type="submit">恢复项目</button></div>
-             </form>` : '<div class="hint section-gap">仅项目管理员可以恢复项目。</div>'}`
+             ${canRestore ? `<div class="section-gap"><button class="btn primary" id="restore-project">恢复项目</button><span class="hint" style="margin-left:8px">点击后再次确认</span></div>` : '<div class="hint section-gap">仅项目管理员可以恢复项目。</div>'}`
           : `<div class="notice warn">归档后项目变为只读：公开反馈入口关闭（410）、图片链接失效、Agent 命令与写操作被拒绝；数据库、成员关系与上传文件全部保留。</div>
-             ${admin ? `<form class="form section-gap" id="archive-form">
-               <div class="form-row"><label>归档项目「${esc(project.name)}」</label><input type="text" id="archive-key" placeholder="输入项目标识 ${esc(project.project_key)} 以确认" autocomplete="off"></div>
-               <div class="form-error" id="archive-error" style="display:none"></div>
-               <div><button class="btn danger" type="submit">归档项目</button></div>
-             </form>` : '<div class="hint section-gap">仅项目管理员可以归档项目。</div>'}`}
+             ${admin ? `<div class="section-gap"><button class="btn danger" id="archive-project">归档项目</button><span class="hint" style="margin-left:8px">点击后再次确认影响</span></div>` : '<div class="hint section-gap">仅项目管理员可以归档项目。</div>'}`}
       </div>
     </div>`;
 
@@ -2457,43 +2491,10 @@ async function viewSettings() {
   $$('[data-rotate]').forEach((el) => el.addEventListener('click', () => rotateAgent(Number(el.dataset.rotate))));
   $$('[data-toggle]').forEach((el) => el.addEventListener('click', () => toggleAgent(Number(el.dataset.toggle))));
   $$('[data-open-archived]').forEach((el) => el.addEventListener('click', () => openArchivedProject(el.dataset.openArchived)));
-  const archiveForm = $('#archive-form');
-  if (archiveForm) archiveForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const errorBox = $('#archive-error');
-    errorBox.style.display = 'none';
-    try {
-      await api(`/api/projects/${encodeURIComponent(state.projectKey)}/archive`, {
-        method: 'POST', body: { project_key: $('#archive-key').value.trim() },
-      });
-      const next = activeMemberships().find((m) => m.project_key !== state.projectKey) || activeMemberships()[0];
-      if (next) {
-        state.projectKey = next.project_key;
-        localStorage.setItem('itera.project', state.projectKey);
-      }
-      toast('项目已归档', 'success');
-      await boot();
-    } catch (err) {
-      errorBox.textContent = err.message;
-      errorBox.style.display = 'block';
-    }
-  });
-  const restoreForm = $('#restore-form');
-  if (restoreForm) restoreForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const errorBox = $('#restore-error');
-    errorBox.style.display = 'none';
-    try {
-      await api(`/api/projects/${encodeURIComponent(state.projectKey)}/restore`, {
-        method: 'POST', body: { project_key: $('#restore-key').value.trim() },
-      });
-      toast('项目已恢复', 'success');
-      await boot();
-    } catch (err) {
-      errorBox.textContent = err.message;
-      errorBox.style.display = 'block';
-    }
-  });
+  const archiveBtn = $('#archive-project');
+  if (archiveBtn) archiveBtn.addEventListener('click', () => confirmProjectStatus('archive', project.name));
+  const restoreBtn = $('#restore-project');
+  if (restoreBtn) restoreBtn.addEventListener('click', () => confirmProjectStatus('restore', project.name));
 }
 
 function roleCheckboxes(prefix, selected) {
@@ -2551,7 +2552,7 @@ function openAddAgent() {
         <div class="form-row"><label>所属负责人<span class="req">*</span></label><select id="ag-owner">${humans.map((m) => `<option value="${m.member_id}">${esc(m.name)}</option>`).join('')}</select></div>
       </div>
       <div class="form-row"><label>项目角色</label><div style="display:flex;flex-wrap:wrap;gap:10px">${roleCheckboxes('ag', ['executor'])}</div></div>
-      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色。Agent 会自动附加 Agent 成员角色。</div>
+      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11 需非观察者；C12 需需求管理员或项目管理员；C9/C10 只读查询对成员开放。Agent 会自动附加 Agent 成员角色。</div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ag-save">签发</button>',
     onMount: (root) => {

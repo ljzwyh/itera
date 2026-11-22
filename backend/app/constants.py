@@ -65,6 +65,7 @@ SOURCE_LABELS = {
     "PUBLIC": "客户反馈",
     "MEMBER": "成员录入",
     "FEEDBACK": "反馈转正",
+    "AGENT": "Agent 代提交",
     "ITERATION_MEMBER": "迭代内提交（成员）",
     "ITERATION_AGENT": "迭代内提交（Agent 代提交）",
 }
@@ -105,6 +106,11 @@ COMMAND_NAMES = {
     "C5": "迭代条目登记",
     "C6": "更新进展说明",
     "C7": "记忆提案",
+    "C8": "使用教程",
+    "C9": "反馈清单查询",
+    "C10": "需求/BUG 清单查询",
+    "C11": "反馈代提交",
+    "C12": "需求/BUG 代提交",
 }
 
 MEMORY_KINDS = ("constraint", "rule", "lesson", "context")

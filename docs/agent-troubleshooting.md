@@ -88,7 +88,7 @@
 
 **怎么自查**：
 
-1. 重新调用产生该图片的命令（`C4 LIST/TAKE/PACK`、`C5` 等），拿新的 `signed_url` / `signed_thumb_url`。
+1. 重新调用产生该图片的命令（`C4 LIST/TAKE/PACK`、`C5`、`C12`、`C9`/`C10` 详情等），拿新的 `signed_url` / `signed_thumb_url`。
 2. 确认链接完整、没有被换行或 HTML 转义；签名链接不需要再带 `Authorization`。
 3. 相对路径 `thumb_url` / `original_url` 必须带 Bearer 读取，且只能读本项目图片。
 4. 外网访问失败但内网正常时，检查部署环境的 `ITERA_PUBLIC_URL` 是否为对外可访问的 http(s) 基址。
@@ -101,7 +101,7 @@
 | --- | --- | --- | --- |
 | `UNAUTHENTICATED` | 凭证缺失、格式不对或已失效 | token 不完整、Agent 停用、密钥已轮换 | 用同一 token 调 `GET /commands/c8`；核对是否 `client_id.secret` 整串、Agent 是否启用 |
 | `NOT_MEMBER_OF_PROJECT` | 凭证对不上项目，或负责人不是本项目成员 | 负责人未加入项目、跨项目使用凭证 | 看 `C8` 回显的项目标识；在「自然人成员」确认负责人状态 |
-| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作 | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色 |
+| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；观察者调 `C11`；非需求管理员/项目管理员调 `C12` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；提交需求/BUG 换有权限的 Agent，普通成员先走 `C11` 反馈 |
 | `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C4 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
 | `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C8` 回显的项目；不要跨项目复用编号 |
 
@@ -122,7 +122,11 @@
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
 | --- | --- | --- | --- |
 | `IDEMPOTENCY_KEY_REQUIRED` | 写命令没有带幂等键 | 漏传 `idempotency_key` | 生成一个新的随机字符串；重试沿用同一个 |
-| `MISSING_FIELDS` / `MISSING_*` | 必填参数缺失 | 少传标题、描述、编号等；`MISSING_ITERATION_NO`、`MISSING_ITEMS` 等属同类 | 按错误里点名的字段补齐；`C1`/`C2` 的 `items` 不能为空 |
+| `MISSING_FIELDS` / `MISSING_*` | 必填参数缺失 | 少传标题、描述、编号等；`MISSING_ITERATION_NO`、`MISSING_ITEMS` 等属同类；`C11`/`C12` 缺三要素 | 按错误里点名的字段补齐；三要素是「用户是谁、什么场景、要解决什么」（`details.missing` 为中文清单）；`C1`/`C2` 的 `items` 不能为空 |
+| `INVALID_STATUS` | 查询的反馈/条目状态不在允许范围 | 传了自定义状态或拼错 | 反馈用 `RECEIVED`/`TRIAGING`/`NEED_INFO`/`PROMOTED`/`CLOSED` 或对应中文；条目用 `PENDING`/`SCHEDULED`/`DONE`/`CLOSED` 或对应中文；看 `details.allowed` |
+| `INVALID_ITEM_TYPE` | 查询或提交的条目类型不支持 | `type` 不是 `REQ`/`BUG`（或「需求/缺陷」） | 改成受支持的类型；`C10` 查询可省略 `type` 表示全部 |
+| `ITERATION_NOT_FOUND` | 按迭代筛选时迭代不存在 | 迭代编号拼错，或不属于当前项目 | 用 `C4 LIST` 或 `C10` 不带 `iteration_no` 确认迭代编号 |
+| `TARGET_NOT_FOUND` | 查询单条反馈/条目时编号不存在 | 编号拼错、已被清理，或属于其他项目 | 先用 `C9`/`C10` 列表带关键字查找，再按返回的编号取详情 |
 | `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`TAKE`/`PACK`/`COMPLETE` |
 | `NO_ITEMS` / `NO_AVAILABLE_ITEMS` | 没有可组成迭代的条目 | `item_nos` 为空，或池内没有待处理条目 | 先评估并准备池内条目；`C3` 至少选 1 条 |
 | `DUPLICATE_ITEMS` | 条目清单里有重复编号 | `item_nos` 重复填写 | 去重后再提交 |
@@ -135,7 +139,6 @@
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
 | --- | --- | --- | --- |
 | `PROJECT_ARCHIVED` | 项目已归档，Agent 命令一律拒绝 | 项目被管理员归档，前端仍停在旧上下文 | `C8` 返回该码即确认；在项目切换里打开「显示已归档」核对状态 |
-| `PROJECT_KEY_MISMATCH` | 归档/恢复的二次确认标识不匹配 | 输入的项目标识与当前项目不一致 | 这是自然人界面操作；按当前项目的 `project_key` 原样输入 |
 | `PROJECT_ALREADY_ARCHIVED` | 项目已经是归档状态 | 重复归档 | 无需重复操作；需要写入时先恢复 |
 | `PROJECT_NOT_ARCHIVED` | 项目未归档，无需恢复 | 对正常项目点了恢复 | 确认当前项目状态后再操作 |
 
@@ -145,7 +148,7 @@
 
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
 | --- | --- | --- | --- |
-| `TOO_MANY_IMAGES` | 单条图片超过 6 张 | 一次 `images` 传了 7 张以上 | 先删掉不需要的图片，分条或分批上传 |
+| `TOO_MANY_IMAGES` | 单条图片超过 6 张 | 一次 `images` 传了 7 张以上 | 先删掉不需要的图片，分条或分批上传（`C5`/`C12` 同规则） |
 | `IMAGE_TOO_LARGE` | 单张图片超过 10MB | 原图未压缩 | 压缩到 10MB 以内重传 |
 | `INVALID_IMAGE_TYPE` | 文件头不是 jpg/jpeg/png/webp/gif | 改了扩展名，或传了 svg、pdf 等 | 用受支持格式重新导出，不能只改后缀 |
 | `INVALID_IMAGE` | 图片内容无法解析 | base64 损坏、内容为空、带错前缀 | 检查 `content_base64` 是否完整；可保留或去掉 `data:image/png;base64,` 前缀 |

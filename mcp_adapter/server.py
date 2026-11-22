@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把八条 Agent 命令映射成八个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把十二条 Agent 命令映射成十二个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -13,14 +13,14 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, Awaitable, Callable, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import anyio
 import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,9 +30,15 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的八条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的十二条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
+
+
+def _query(params: dict[str, Any]) -> str:
+    """把可选参数拼成查询串，空值跳过。"""
+    pairs = [(key, value) for key, value in params.items() if value is not None and value != ""]
+    return f"?{urlencode(pairs)}" if pairs else ""
 
 
 async def http_request(method: str, path: str, payload: dict | None, *,
@@ -140,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册八个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册十二个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -303,6 +309,103 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         if topic:
             path += f"?topic={quote(str(topic))}"
         return [await request("GET", path, None)]
+
+    @mcp.tool(
+        name="c9_feedback_list",
+        description=(
+            "C9 反馈清单查询：只读。不带 feedback_no 时按状态/关键字筛选并分页返回反馈清单；"
+            "带 feedback_no 时返回单条详情。结果含中文摘要 brief 与每条 one_line，可直接向用户转述，"
+            "不要把整段 JSON 原样丢给用户。"
+        ),
+    )
+    async def c9_feedback_list(feedback_no: str | None = None, status: str | None = None,
+                               q: str | None = None, page: int = 1,
+                               page_size: int = 20) -> list[str | Image]:
+        path = "/commands/c9/feedback" + _query({
+            "feedback_no": feedback_no, "status": status, "q": q,
+            "page": page, "page_size": page_size,
+        })
+        return await with_images(await request("GET", path, None))
+
+    @mcp.tool(
+        name="c10_workitem_list",
+        description=(
+            "C10 需求/BUG 清单查询：只读。不带 item_no 时按类型/状态/关键字/迭代筛选并分页返回清单；"
+            "带 item_no 时返回单条详情。结果含中文摘要 brief 与每条 one_line，可直接向用户转述。"
+        ),
+    )
+    async def c10_workitem_list(item_no: str | None = None, type: str | None = None,
+                                status: str | None = None, q: str | None = None,
+                                iteration_no: str | None = None, page: int = 1,
+                                page_size: int = 20) -> list[str | Image]:
+        path = "/commands/c10/workitems" + _query({
+            "item_no": item_no, "type": type, "status": status, "q": q,
+            "iteration_no": iteration_no, "page": page, "page_size": page_size,
+        })
+        return await with_images(await request("GET", path, None))
+
+    @mcp.tool(
+        name="c11_feedback_submit",
+        description=(
+            "C11 反馈代提交：成员经 Agent 提交问题反馈，落到问题反馈池，来源记为 Agent 与其所属自然人。"
+            "提交前必须补齐三要素：user_role（用户是谁）、scenario（什么场景）、expectation（要解决什么）。"
+            "观察者只读，不能提交。"
+        ),
+    )
+    async def c11_feedback_submit(title: str, description: str, user_role: str, scenario: str,
+                                  expectation: str, idempotency_key: str,
+                                  contact: str | None = None) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c11/feedback", {
+            "title": title,
+            "description": description,
+            "user_role": user_role,
+            "scenario": scenario,
+            "expectation": expectation,
+            "contact": contact,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c12_workitem_submit",
+        description=(
+            "C12 需求/BUG 代提交：成员经 Agent 直接新增需求或 BUG 到池子，状态待处理，"
+            "来源记为 Agent 与其所属自然人。仅需求管理员或项目管理员可用。"
+            "提交前必须补齐三要素：user_role、scenario、expectation。"
+            "images 可传 [{filename, content_base64}] 随条目上传截图，规则与 C5 一致。"
+        ),
+    )
+    async def c12_workitem_submit(
+        type: Literal["REQ", "BUG"],
+        title: str,
+        description: str,
+        user_role: str,
+        scenario: str,
+        expectation: str,
+        idempotency_key: str,
+        domain: str | None = None,
+        acceptance: str | None = None,
+        impact: str | None = None,
+        severity: str | None = None,
+        importance: bool = False,
+        urgency: bool = False,
+        images: list[dict[str, Any]] | None = None,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c12/workitems", {
+            "type": type,
+            "title": title,
+            "description": description,
+            "user_role": user_role,
+            "scenario": scenario,
+            "expectation": expectation,
+            "domain": domain,
+            "acceptance": acceptance,
+            "impact": impact,
+            "severity": severity,
+            "importance": importance,
+            "urgency": urgency,
+            "images": images,
+            "idempotency_key": idempotency_key,
+        }))
 
     return mcp
 

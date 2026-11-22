@@ -1,7 +1,8 @@
-# itera Docker 部署说明（测试 / NAS 通用）
+# itera Docker 部署说明（正式版 1.1.0 / NAS 通用）
 
 单容器镜像，内含三部分：FastAPI 后端、原生前端静态资源、远程 MCP 端点 `/mcp`。
 宿主机端口 **8080**，容器内监听 8000，数据挂载到宿主机目录 `./data`。
+正式版镜像标签为 `itera:1.1.0`，同源别名 `itera:latest`；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
 
 ## 1. 文件清单
 
@@ -27,7 +28,13 @@ docker compose logs -f --tail 50 # Ctrl+C 退出日志
 ```powershell
 docker compose ps
 # NAME         IMAGE        STATUS
-# itera-test   itera:test   Up (healthy)   0.0.0.0:8080->8000/tcp
+# itera-test   itera:1.1.0  Up (healthy)   0.0.0.0:8080->8000/tcp
+```
+
+镜像按 `docker-compose.yml` 中的 `image: itera:1.1.0` 构建。若还需要 `latest` 别名：
+
+```powershell
+docker tag itera:1.1.0 itera:latest
 ```
 
 访问地址（本机）：
@@ -136,31 +143,33 @@ Copy-Item .\data\itera-backup.db "D:\backup\itera-$(Get-Date -Format yyyyMMdd-HH
 
 ## 7. 升级镜像
 
-```powershell
-# 升级前留一个可回滚的标签
-docker tag itera:test itera:backup-$(Get-Date -Format yyyyMMdd)
+### 从 1.0.0 升到 1.1.0
 
-docker compose build --pull
-docker compose up -d
+```powershell
+# 1. 保留旧镜像，便于回滚
+docker tag itera:1.0.0 itera:backup-20261123
+
+# 2. 导入新归档（或在本机执行 docker compose build）
+docker load -i dist\itera-1.1.0_2026-11-23.tar
+docker tag itera:1.1.0 itera:latest
+
+# 3. 重建容器（数据卷 ./data 原样保留，不迁移）
+docker compose up -d --force-recreate
 docker compose logs --tail 30
+docker compose ps
 ```
 
-- 数据卷不变，重建只替换容器。
-- 回滚：`docker tag itera:backup-20261116 itera:test` 后 `docker compose up -d`，数据保持当前状态；若新版本改过表结构，需配合数据库备份回退。
+- 1.1.0 未改表结构，直接覆盖容器即可；`data/` 里的数据库、上传文件与凭据文件都不动。
+- 升级后建议打开管理端确认版本为 `1.1.0`，再调用一次 `c8_usage_guide` 验证 Agent 通路。
+- 离线升级（NAS 导入新归档）见 [fnos-deploy.md](fnos-deploy.md) 的「升级与回滚」。
+- 回滚：把 `docker-compose.yml` 的 `image` 改回 `itera:1.0.0`，执行 `docker compose up -d --force-recreate`；数据保持当前状态。
 - 升级前建议先做一次第 6 节的备份。
 
 ## 8. NAS 部署差异
 
-**卷路径**：NAS 上用绝对路径替换相对路径，例如群晖：
+**卷路径**：NAS 上用绝对路径替换相对路径，例如群晖 `/volume1/docker/itera/data`、威联通 `/share/Container/itera/data`、飞牛 fnOS `/vol1/docker/itera/data`（以存储管理里显示的挂载路径为准，也可能是 `/vol2`）。目录不要放在会休眠、会被同步客户端改写的共享目录。容器内以 root 运行，普通共享目录通常可直接写入；若遇到 `unable to open database file`，检查目录是否只读或被 ACL 限制。
 
-```yaml
-    volumes:
-      - /volume1/docker/itera/data:/data
-```
-
-威联通对应 `/share/Container/itera/data`。目录不要放在会休眠、会被同步客户端改写的共享目录。容器内以 root 运行，普通共享目录通常可直接写入；若遇到 `unable to open database file`，检查目录是否只读或被 ACL 限制。
-
-**端口映射**：NAS 上 8080 常被占，改 `.env` 中 `ITERA_HTTP_PORT`（如 `18080`），容器内仍是 8000。群晖 Container Manager / 威联通 Container Station 用「项目 / 应用程序」导入本目录的 `docker-compose.yml` 即可。
+**端口映射**：NAS 上 8080 常被占，改 `.env` 中 `ITERA_HTTP_PORT`（如 `18080`），容器内仍是 8000。群晖 Container Manager / 威联通 Container Station / 飞牛 Docker 应用用「项目 / 应用程序」导入本目录的 `docker-compose.yml` 即可；飞牛的具体界面步骤与图形导入镜像方式见 [fnos-deploy.md](fnos-deploy.md)。
 
 **反向代理**：建议只暴露 443，由反代转发到 NAS 的 8080。关键配置：
 
@@ -213,7 +222,7 @@ Invoke-RestMethod http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c8 八个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c12 十二个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

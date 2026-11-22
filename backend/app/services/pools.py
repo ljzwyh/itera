@@ -37,6 +37,7 @@ def create_feedback(
     screenshots: list[dict] | None = None,
     fingerprint: str | None = None,
     actor_member_id: int | None = None,
+    audit_extra: dict | None = None,
 ) -> sqlite3.Row:
     title = str(payload.get("title") or "").strip()
     description = str(payload.get("description") or "").strip()
@@ -55,8 +56,10 @@ def create_feedback(
             source, "RECEIVED", fingerprint, now, now,
         ),
     )
-    audit(conn, project["id"], actor_member_id, "feedback_create", "feedback", feedback_no, None,
-          {"source": source, "title": title})
+    event = {"source": source, "title": title}
+    if audit_extra:
+        event.update(audit_extra)
+    audit(conn, project["id"], actor_member_id, "feedback_create", "feedback", feedback_no, None, event)
     notify_role(
         conn, project["id"], ROLE_REQUIREMENT_ADMIN, "feedback_new",
         f"新反馈 {feedback_no}：{title}", "feedback", feedback_no,
@@ -298,3 +301,84 @@ def evaluate(conn: sqlite3.Connection, principal, target_type: str, target_no: s
     ).fetchall()
     from ..presenters import evaluation_row
     return [evaluation_row(conn, r) for r in rows]
+
+
+# ---------------------------------------------------------------- 成员经 Agent 录入
+
+INTAKE_FIELDS = (("user_role", "用户是谁"), ("scenario", "什么场景"), ("expectation", "要解决什么"))
+
+
+def _intake_missing(payload: dict) -> list[str]:
+    labels = [("title", "标题"), ("description", "描述"), *INTAKE_FIELDS]
+    return [label for key, label in labels if not str(payload.get(key) or "").strip()]
+
+
+def _intake_required_error(missing: list[str]) -> ApiError:
+    return ApiError(
+        "MISSING_FIELDS",
+        "请先补齐必填信息：用户是谁、什么场景、要解决什么",
+        400,
+        {"missing": missing, "intake_required": [label for _, label in INTAKE_FIELDS]},
+    )
+
+
+def _with_intake(payload: dict) -> str:
+    """把三要素整理成规范表述，附在原始描述之后。"""
+    return (
+        f"{str(payload.get('description') or '').strip()}\n\n【补齐信息】\n"
+        f"- 用户：{str(payload.get('user_role') or '').strip()}\n"
+        f"- 场景：{str(payload.get('scenario') or '').strip()}\n"
+        f"- 期望：{str(payload.get('expectation') or '').strip()}"
+    )
+
+
+def _intake_values(payload: dict) -> dict:
+    return {key: str(payload.get(key) or "").strip() for key, _ in INTAKE_FIELDS}
+
+
+def _owner_of(conn: sqlite3.Connection, principal) -> dict | None:
+    if not principal.owner_member_id:
+        return None
+    row = conn.execute("SELECT id, name FROM members WHERE id = ?",
+                       (principal.owner_member_id,)).fetchone()
+    return {"member_id": int(row["id"]), "name": row["name"]} if row else None
+
+
+def agent_submit_feedback(conn: sqlite3.Connection, project: sqlite3.Row, principal,
+                          payload: dict) -> tuple[sqlite3.Row, dict | None]:
+    """成员经 Agent 提交反馈：来源记为 Agent 与其所属自然人，状态固定为已接收。"""
+    missing = _intake_missing(payload)
+    if missing:
+        raise _intake_required_error(missing)
+    owner = _owner_of(conn, principal)
+    data = dict(payload)
+    data["description"] = _with_intake(payload)
+    row = create_feedback(
+        conn, project, data, source="AGENT", actor_member_id=principal.member_id,
+        audit_extra={"agent": principal.display_name, "owner": (owner or {}).get("name"),
+                     "intake": _intake_values(payload)},
+    )
+    return row, owner
+
+
+def agent_submit_work_item(conn: sqlite3.Connection, project: sqlite3.Row, principal,
+                           payload: dict) -> tuple[sqlite3.Row, dict | None]:
+    """成员经 Agent 提交需求/BUG：状态待处理，三要素写入描述与 agent_summary。"""
+    if not str(payload.get("type") or "").strip():
+        raise _intake_required_error(["类型"])
+    missing = _intake_missing(payload)
+    if missing:
+        raise _intake_required_error(missing)
+    owner = _owner_of(conn, principal)
+    data = dict(payload)
+    data["description"] = _with_intake(payload)
+    intake = _intake_values(payload)
+    data["agent_summary"] = (
+        f"用户：{intake['user_role']}；场景：{intake['scenario']}；期望：{intake['expectation']}"
+    )
+    item = create_work_item(conn, project, principal, data, source="AGENT")
+    audit(conn, project["id"], principal.member_id, "work_item_create", "work_item",
+          item["item_no"], None,
+          {"source": "AGENT", "agent": principal.display_name, "owner": (owner or {}).get("name"),
+           "intake": intake})
+    return item, owner

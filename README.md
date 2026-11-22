@@ -4,6 +4,8 @@
 
 产品依据：`2026-11-15/intelligent-iteration-system/outputs/智能迭代系统-产品方案（PRD）-v3.5.html`（含 7.9 节 MCP 薄适配层边界）。
 
+当前正式版本：**1.1.0**（Docker 镜像 `itera:1.1.0`，同源别名 `itera:latest`）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+
 ## 技术选型
 
 - 后端：Python 3.11+ / FastAPI + Uvicorn
@@ -38,22 +40,24 @@
 │       ├── pools.py            # 反馈与需求/BUG 池接口
 │       ├── iterations.py       # 迭代接口
 │       ├── memory.py           # 项目记忆与进度概览接口
-│       ├── commands.py         # C1–C8 Agent 命令
+│       ├── commands.py         # C1–C12 Agent 命令
 │       └── public.py           # 公开反馈页与提交接口
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（八个工具，本地 stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（十二个工具，本地 stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
 │   └── requirements.txt
 ├── docs/
+│   ├── deployment-docker.md                    # Docker 部署（正式版 1.1.0 / NAS 通用）
+│   ├── fnos-deploy.md                          # 飞牛 fnOS 部署（导入、反代、备份升级）
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
 │   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
-│   ├── agent-usage.md                          # 使用教程（命令、流程与图片取用）
+│   ├── agent-usage.md                          # 使用教程（按场景组织，技术细节见页尾速查表）
 │   └── agent-troubleshooting.md                # 故障排查（拒绝码按场景归类）
 └── storage/                    # 运行时生成：itera.db、uploads/、凭据文件
 ```
@@ -197,7 +201,7 @@ python demo_flow.py
 界面「Agent 接入」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
-- [使用教程](docs/agent-usage.md)：C1–C8 命令的用途、调用时机、参数与返回要点，典型流程与图片取用。
+- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C12 命令、参数与典型流程压缩在页尾速查表。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c8_usage_guide` 即可验证连通并取回教程与身份环境回显。
@@ -234,8 +238,12 @@ Content-Type: application/json
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
 | C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
 | C8 | 使用教程 | `GET /commands/c8` | 只读返回教程（可选 `topic=接入/命令/流程/排查`），并回显身份与环境；兼作接入连通性验证 |
+| C9 | 反馈清单查询 | `GET /commands/c9/feedback` | 只读；按编号取详情，或按状态/关键字筛选并分页返回清单 |
+| C10 | 需求/BUG 清单查询 | `GET /commands/c10/workitems` | 只读；按编号取详情，或按类型/状态/关键字/迭代筛选并分页 |
+| C11 | 反馈代提交 | `POST /commands/c11/feedback` | 成员经 Agent 提反馈到问题反馈池；三要素必填，来源记为 Agent 与其所属自然人 |
+| C12 | 需求/BUG 代提交 | `POST /commands/c12/workitems` | 需求管理员/项目管理员经 Agent 提需求或 BUG；三要素必填，可带截图（规则同 C5） |
 
-除 `C4 LIST` 与 `C8` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
+除 `C4 LIST`、`C8`、`C9`、`C10` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
 `C4 COMPLETE` 的完成报告字段：
 
@@ -252,7 +260,7 @@ Content-Type: application/json
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：八个命令原样映射成八个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：十二条命令原样映射成十二个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
 #### 云端接入（推荐）
 
@@ -299,7 +307,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-八个工具：
+十二个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -311,6 +319,10 @@ pip install -r mcp_adapter\requirements.txt
 | `c6_iteration_progress_update` | C6 更新进展说明 |
 | `c7_memory_propose` | C7 记忆提案 |
 | `c8_usage_guide` | C8 使用教程（只读，兼作接入连通性验证） |
+| `c9_feedback_list` | C9 反馈清单查询（只读） |
+| `c10_workitem_list` | C10 需求/BUG 清单查询（只读） |
+| `c11_feedback_submit` | C11 反馈代提交 |
+| `c12_workitem_submit` | C12 需求/BUG 代提交（支持 `images`） |
 
 自测（需后端已启动）：
 

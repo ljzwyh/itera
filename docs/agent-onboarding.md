@@ -90,7 +90,7 @@ itera 服务端直接提供 MCP 端点，客户端只需要地址与 token 两�
 
 本地包下载后包含：
 
-- `server.py`：适配层脚本，八个工具与云端接入共用同一份实现；
+- `server.py`：适配层脚本，十二个工具与云端接入共用同一份实现；
 - `requirements.txt`：依赖清单（`httpx`、`mcp`）；
 - `mcp_config.example.json`：云端接入模板，仅作对照；
 - `mcp_config.local.example.json`：本地接入模板；
@@ -101,7 +101,7 @@ itera 服务端直接提供 MCP 端点，客户端只需要地址与 token 两�
 - **本地适配器包**：接入页顶部的「下载本地包」，文件名 `{{MCP_ADAPTER_PACKAGE}}`，内含上述全部文件。
 - **单文件脚本**：接入页顶部的「下载 server.py」，适合不想解压、只替换脚本的场景。
 
-当前版本：`{{MCP_ADAPTER_VERSION}}`
+适配层包版本：`{{MCP_ADAPTER_VERSION}}`（独立于服务端产品版本，随 MCP 协议适配迭代；服务端产品版本见 `server_version`）
 
 - `server.py` sha256：`{{MCP_ADAPTER_SERVER_SHA256}}`
 - 本地包 sha256：`{{MCP_ADAPTER_PACKAGE_SHA256}}`
