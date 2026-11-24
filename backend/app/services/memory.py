@@ -346,7 +346,7 @@ def _ensure_overview(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
 
 
 def refresh_overview(conn: sqlite3.Connection, project_id: int) -> dict:
-    """派生活跃迭代、最近三次发布、池内积压与未闭环数量；发布后调用可刷新快照。"""
+    """派生活跃迭代、最近三次发布、池内积压与活跃迭代数量；发布后调用可刷新快照。"""
     _ensure_overview(conn, project_id)
     now = utcnow()
     current = open_iteration(conn, project_id)

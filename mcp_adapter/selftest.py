@@ -53,7 +53,7 @@ async def main() -> None:
             text = "".join(getattr(item, "text", "") for item in result.content)
             print("C4 LIST 返回:", text[:500])
             payload = json.loads(text)
-            print("未闭环迭代数:", len(payload.get("data", {}).get("items", [])))
+            print("活跃迭代数:", len(payload.get("data", {}).get("items", [])))
             result = await session.call_tool("c8_usage_guide", {})
             text = "".join(getattr(item, "text", "") for item in result.content)
             print("C8 返回:", text[:500])

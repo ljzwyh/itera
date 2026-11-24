@@ -40,7 +40,7 @@
 
 - 评估：C1（反馈）、C2（需求/BUG）
 - 组迭代：C3
-- 执行相关：C4（LIST / TAKE / PACK / CONFIRM / COMPLETE）、C5、C6——`LIST` 谁都能看；`TAKE` 需要执行成员角色；`PACK` / `CONFIRM` / `COMPLETE` 还需要你是这一轮的执行主理
+- 执行相关：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / CONFIRM / COMPLETE）、C5、C6——`LIST` 谁都能看；`SUBMIT_REVIEW` 由迭代创建者或项目管理角色提交（不指定评审人）；`ADD_ITEMS` 在草案或待评审阶段追加池内待处理条目（待评审期间追加会记录范围变更痕迹）；`TAKE` 需要执行成员角色；`PACK` / `CONFIRM` / `COMPLETE` 还需要你是这一轮的执行主理；`REVIEW` 由任意具备评审权限成员所属自然人的 Agent 代提交评审结论
 - 提交与修改：C11、C12、C13
 - 查询与沉淀：C7、C8、C9、C10
 
@@ -126,7 +126,7 @@
 
 **对应命令**
 
-- 执行：C4（LIST / TAKE / PACK / CONFIRM / COMPLETE）、C5、C6
+- 执行：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / CONFIRM / COMPLETE）、C5、C6
 - 协助起草：C3
 - 提交与修改：C11、C12、C13（只能改自己创建的内容）
 - 查询与沉淀：C7、C8、C9、C10
@@ -210,7 +210,7 @@
 | C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 非纯观察者（通常由需求管理员执行） |
 | C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 非纯观察者（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
-| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `TAKE` / `PACK` / `CONFIRM` / `COMPLETE` | `iteration_no`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`images`、`idempotency_key` | `LIST` 任意 Agent；`TAKE` 需执行成员；`PACK` / `COMPLETE` / `CONFIRM` 仅本迭代执行主理（需执行成员角色） |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `CONFIRM` / `COMPLETE`；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成） | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 需迭代创建者 / 需求管理员 / 项目负责人且迭代为草案或待评审；`TAKE` 需执行成员；`PACK` / `COMPLETE` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代内登记需求/BUG | `iteration_no`、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
 | C7 | `c7_memory_propose` | 沉淀项目记忆 | `kind`、`content`、`tags`、`supersedes`、`idempotency_key` | 非纯观察者 |
@@ -236,12 +236,29 @@
 - `C13` 按白名单字段修改并生成新版本；非管理角色只能改自己创建（含自己 Agent 代提）的内容，改不了会返回 `FORBIDDEN`。
 - 图片返回带 `signed_url` / `signed_thumb_url`，签名 15 分钟内有效；换链接请重新查询或重新登记。
 
+### 提交评审、草案追加条目与执行名额
+
+- 同一项目可并存多个草案、待评审、已通过迭代；创建迭代、提交评审、评审通过都不受其他迭代数量影响。唯一性只作用于执行中（`IN_EXECUTION`）迭代：同一时间只能有一个。
+- `C4 TAKE` 接取时若项目已有执行中迭代，返回 `PROJECT_HAS_RUNNING_ITERATION`，`details.iteration_no` 为当前执行中迭代；需先完成或中止该迭代，才能接取下一个。`C4 LIST` 的 `takeable` 只有在迭代为 `APPROVED` 且项目没有执行中迭代时才为 `true`。
+- 提交评审不再指定评审人：迭代创建者、需求管理员或项目负责人可把草案提交评审（`POST /api/iterations/{no}/submit-review` / `C4 SUBMIT_REVIEW`），提交后由本项目内任意具备评审权限的成员评审。
+- `C4 ADD_ITEMS`（`POST /commands/c4/add-items`）在迭代为草案或待评审时可用，参数 `item_nos: string[]`，只能追加池内待处理且不属于其他迭代的条目；条目已在其他迭代时返回 `ITEM_ALREADY_IN_ITERATION`，迭代已通过或闭环时返回 `ITERATION_CLOSED`；待评审期间的追加会写入 `review_scope_changes`，评审界面可看到相对提交评审时的范围变化。
+- 迭代详情与 `LIST` 返回的 `review.reviewed_by` 是实际评审人（Agent 代评审时为其所属自然人），旧数据回退 `reviewer` 字段；`review.self_review` 为 `true` 表示创建者本人评审。
+
+### 代评审与代确认开关
+
+- `C4 REVIEW` 供具备评审权限成员（评审人或项目负责人）所属自然人的 Agent 代提交评审结论：`decision` 只能是 `APPROVE` / `REJECT`，驳回时 `reject_type` 必填、`comment` 至少 20 字。评审不要求被指定为评审人。
+- 代评审必须显式提供 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，记录所属自然人的明确评审表述；缺任一项返回 `REVIEW_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。
+- 代确认沿用 `C4 CONFIRM` 的 `owner_confirmed=true` 与 `owner_confirmation_note`。
+- 项目级有两个独立开关，默认都允许：`allow_iteration_review_proxy`（代评审）、`allow_completion_confirm_proxy`（代确认）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED`；自然人本人操作不受影响。
+- 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
+- 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述。
+
 ---
 
 ## 典型流程
 
 1. **反馈到需求**：公开反馈页或 C11 → C1 评估 → 需求管理员或项目负责人在界面转正 → 进入需求/BUG 池。
-2. **需求到迭代**：C2 评估 → C3 组草案 → 界面评审通过 → 执行主理 C4 TAKE 接取。
+2. **需求到迭代**：C2 评估 → C3 组草案 → 界面评审通过（或评审人所属自然人在会话中明确确认后 `C4 REVIEW` 代评审）→ 执行主理 C4 TAKE 接取。
 3. **执行到发布**：C5 登记迭代内新增条目 → C6 更新进展 → 向所属自然人报告研发完成并等候验收 → 所属自然人在会话中明确确认后 C4 CONFIRM 代确认 → C4 COMPLETE 提交完成报告与更新说明 → 负责人发布。
 4. **随时查询**：C9 看反馈池，C10 看需求/BUG 池，按状态、类型、关键字或迭代过滤。
 

@@ -107,16 +107,23 @@
 
 ### 状态类
 
+同一项目可并存多个草案、待评审、已通过迭代；唯一性只作用于执行中（`IN_EXECUTION`）迭代——同一时间只能有一个。创建迭代、提交评审、评审通过都不占用执行名额。
+
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
 | --- | --- | --- | --- |
 | `ITERATION_NOT_APPROVED` | 迭代还没评审通过，不能接取或取任务包 | 草案或待评审状态就调用 `TAKE`/`PACK` | `C4 LIST` 看状态与 `takeable`；先在界面完成评审 |
-| `ITERATION_CLOSED` | 迭代已研发完成、已发布或已中止 | 对已收口迭代继续执行或登记 | 换一个未闭环迭代；`C4 LIST` 只返回未闭环项 |
-| `PROJECT_HAS_OPEN_ITERATION` | 项目已有未闭环迭代 | 想接取新迭代，但上一轮还没闭环 | 先闭环当前迭代，或继续在当前迭代上工作 |
+| `ITERATION_CLOSED` | 迭代状态不允许该操作（已闭环，或追加条目时迭代不在草案/待评审） | 对已收口迭代继续执行或登记；对非草案且非待评审迭代调用 `ADD_ITEMS` | 换一个活跃迭代；追加池内条目需迭代为 `DRAFT` 或 `PENDING_REVIEW` |
+| `PROJECT_HAS_RUNNING_ITERATION` | 项目已有执行中迭代 | 想接取另一个已通过迭代，但当前执行中迭代还没完成或中止 | 用 `C4 LIST` 看 `takeable` 与当前执行中迭代；先完成或中止该迭代，再接取下一个 |
 | `OWNER_NOT_CONFIRMED` | 缺少所属人的研发完成确认 | 所属自然人还没确认；Agent 也还没代确认 | 先向所属自然人报告研发完成并等候验收，其明确确认后用 `C4 CONFIRM` 代确认，再 `C4 COMPLETE` |
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
+| `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
+| `PROJECT_PROXY_REVIEW_DISABLED` | 本项目已关闭 Agent 代评审 | 项目设置中 `allow_iteration_review_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请评审人本人在界面完成评审，或由项目负责人确认是否开启该开关 |
+| `PROJECT_PROXY_CONFIRM_DISABLED` | 本项目已关闭 Agent 代确认研发完成 | 项目设置中 `allow_completion_confirm_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请执行主理所属自然人在界面确认，或由项目负责人确认是否开启该开关 |
+| `SELF_REVIEW_DISABLED` | 本项目未允许创建者自评审 | 迭代创建者本人对自建迭代提交 `APPROVE`，且 `allow_self_review` 为不允许 | 由其他具备评审权限的成员评审通过；创建者提交 `REJECT` 不受限；确需自评审时由项目负责人开启 `allow_self_review` |
 | `STALE_PROGRESS` | 进展已被更新，提交内容过期 | 并发写进展，或本地缓存的 `expected_updated_at` 过旧 | 重新 `C4 PACK`/读取最新进展，拿新的 `updated_at` 后重试 |
 | `INVALID_ITERATION_STATUS` | 当前状态不允许该操作 | 对非草案提交评审、对非研发完成迭代发布 | 按返回的 `status` 对照迭代状态机，换到允许的阶段再操作 |
 | `ITEM_NOT_AVAILABLE` | 条目已不在池内待处理状态 | 条目被其他迭代占用、已关闭或已转正 | 重新拉取池内条目，去掉 `blocked` 中的编号再建草案 |
+| `ITEM_ALREADY_IN_ITERATION` | 条目已属于另一个迭代 | 同一需求不能同时出现在多个迭代中 | 从 `details.iteration_no` 确认归属；先移除或换用未占用条目 |
 
 ### 参数类
 
@@ -128,7 +135,7 @@
 | `INVALID_ITEM_TYPE` | 查询或提交的条目类型不支持 | `type` 不是 `REQ`/`BUG`（或「需求/缺陷」） | 改成受支持的类型；`C10` 查询可省略 `type` 表示全部 |
 | `ITERATION_NOT_FOUND` | 按迭代筛选时迭代不存在 | 迭代编号拼错，或不属于当前项目 | 用 `C4 LIST` 或 `C10` 不带 `iteration_no` 确认迭代编号 |
 | `TARGET_NOT_FOUND` | 查询单条反馈/条目时编号不存在 | 编号拼错、已被清理，或属于其他项目 | 先用 `C9`/`C10` 列表带关键字查找，再按返回的编号取详情 |
-| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`TAKE`/`PACK`/`COMPLETE` |
+| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`TAKE`/`PACK`/`REVIEW`/`CONFIRM`/`COMPLETE` |
 | `NO_ITEMS` / `NO_AVAILABLE_ITEMS` | 没有可组成迭代的条目 | `item_nos` 为空，或池内没有待处理条目 | 先评估并准备池内条目；`C3` 至少选 1 条 |
 | `DUPLICATE_ITEMS` | 条目清单里有重复编号 | `item_nos` 重复填写 | 去重后再提交 |
 | `INVALID_REPORT` | 完成报告为空或格式不对 | `report_markdown` 为空，传了无法解析的对象 | 传完整 Markdown 字符串，或 `{ "markdown": "..." }` 对象 |

@@ -8,7 +8,6 @@ from typing import Any
 from ..common import ApiError, dump_json, load_json, utcnow
 from ..constants import (
     ITERATION_STATUS_LABELS,
-    OPEN_ITERATION_STATUSES,
     REASON_LABELS,
     REJECT_TYPES,
     REPORT_SECTION_ALIASES,
@@ -25,7 +24,6 @@ from ..services import memory as memory_service
 from .system import system_audit
 from ..store import (
     audit,
-    ensure_no_open_iteration,
     get_iteration,
     get_work_item,
     notify,
@@ -102,9 +100,9 @@ def _quadrant_rank(item: sqlite3.Row) -> int:
 
 
 def _link_items(conn: sqlite3.Connection, iteration_id: int, items: list[sqlite3.Row],
-                reason_code: str | None = None, extra: bool = False) -> None:
+                reason_code: str | None = None, extra: bool = False, start_position: int = 0) -> None:
     now = utcnow()
-    for position, item in enumerate(items):
+    for position, item in enumerate(items, start=start_position):
         conn.execute(
             "INSERT INTO iteration_items(iteration_id, item_no, reason_code, position, is_extra, added_at) "
             "VALUES(?,?,?,?,?,?)",
@@ -136,25 +134,18 @@ def _new_iteration(conn: sqlite3.Connection, project: sqlite3.Row, principal, cr
 
 
 def create_manual_iteration(conn: sqlite3.Connection, principal, project: sqlite3.Row, payload: dict) -> sqlite3.Row:
-    ensure_no_open_iteration(conn, project["id"])
     item_nos = payload.get("item_nos") or []
     if not isinstance(item_nos, list) or not item_nos:
         raise ApiError("NO_ITEMS", "人工创建迭代至少需要选择 1 条条目", 400)
     items = _validate_available(conn, project["id"], [str(n) for n in item_nos])
     iteration = _new_iteration(conn, project, principal, "MANUAL", payload.get("goal_period"), [])
     _link_items(conn, iteration["id"], items)
-    reviewer_id = payload.get("reviewer_member_id")
-    if reviewer_id:
-        _assign_reviewer(conn, principal, iteration, int(reviewer_id))
     audit(conn, project["id"], principal.member_id, "iteration_create", "iteration",
           iteration["iteration_no"], None, {"path": "MANUAL", "items": [i["item_no"] for i in items]})
     return get_iteration(conn, project["id"], iteration["iteration_no"])
 
 
 def create_agent_draft(conn: sqlite3.Connection, principal, project: sqlite3.Row, payload: dict) -> tuple[sqlite3.Row, list[dict]]:
-    ensure_no_open_iteration(conn, project["id"])
-    limit = int(project["item_limit"])
-    min_fill = int(project["min_fill"])
     explicit = payload.get("item_nos")
     deferred = payload.get("deferred") or []
     deferred_map = {str(d.get("item_no")): (d.get("reason") or "人已决定本轮不做")
@@ -184,74 +175,95 @@ def create_agent_draft(conn: sqlite3.Connection, principal, project: sqlite3.Row
         else:
             eligible.append(item)
 
-    if explicit:
-        selected = eligible
-    else:
-        selected = eligible[:limit]
-        for item in eligible[limit:]:
-            notes.append({"item_no": item["item_no"], "title": item["title"],
-                          "reason_code": "NOT_SELECTED", "reason_label": REASON_LABELS["NOT_SELECTED"],
-                          "reason": f"超过条目数上限 {limit} 条，留待下一轮"})
+    selected = eligible
 
     if not selected:
         raise ApiError("NO_AVAILABLE_ITEMS", "池内没有可用条目，无法创建迭代", 409,
                        {"notes": notes})
-    if len(selected) < min_fill:
-        raise ApiError(
-            "BELOW_MIN_FILL",
-            f"条目数 {len(selected)} 条，未达最小填充 {min_fill} 条，无法创建草案",
-            409,
-            {"count": len(selected), "min_fill": min_fill, "short": min_fill - len(selected)},
-        )
 
     iteration = _new_iteration(conn, project, principal, "AGENT_DRAFT", payload.get("goal_period"), notes)
     _link_items(conn, iteration["id"], selected, reason_code="SELECTED")
     audit(conn, project["id"], principal.member_id, "iteration_create", "iteration",
           iteration["iteration_no"], None,
           {"path": "AGENT_DRAFT", "items": [i["item_no"] for i in selected]})
-    warnings: list[dict] = []
-    if len(selected) > limit:
-        warnings.append({"code": "OVER_LIMIT", "message": f"超上限 {len(selected) - limit} 条，可保存但不得提交评审"})
-    return get_iteration(conn, project["id"], iteration["iteration_no"]), warnings
+    return get_iteration(conn, project["id"], iteration["iteration_no"]), []
 
 
-def _assign_reviewer(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reviewer_id: int) -> None:
-    reviewer = conn.execute(
-        "SELECT * FROM members WHERE id = ? AND project_id = ? AND active = 1",
-        (reviewer_id, iteration["project_id"]),
-    ).fetchone()
-    if not reviewer or reviewer["kind"] != "human":
-        raise ApiError("INVALID_REVIEWER", "评审人必须是本项目的自然人成员", 400)
-    roles = load_json(reviewer["roles"], [])
-    if ROLE_REVIEWER not in roles and ROLE_ADMIN not in roles:
-        raise ApiError("INVALID_REVIEWER", "该成员不具备评审人角色", 400)
-    if not principal.is_agent and reviewer_id == principal.member_id:
-        raise ApiError("INVALID_REVIEWER", "创建者不能指定自己为评审人", 400)
-    conn.execute(
-        "UPDATE iterations SET reviewer_member_id = ?, updated_at = ? WHERE id = ?",
-        (reviewer_id, utcnow(), iteration["id"]),
-    )
+def add_items_to_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                           item_nos: list[str]) -> sqlite3.Row:
+    """草案与待评审阶段把池内待处理条目追加到迭代末尾。
+
+    待评审期间的追加会写入 review_scope_changes，供评审人对照“提交评审后范围变化了什么”。
+    已通过之后的追加仍走执行中的计划外条目机制。
+    """
+    if iteration["status"] not in ("DRAFT", "PENDING_REVIEW"):
+        raise ApiError("ITERATION_CLOSED", "仅草案或待评审状态的迭代可以追加池内条目", 409,
+                       {"status": iteration["status"]})
+    if not (principal.member_id == iteration["created_by"] or principal.is_admin
+            or principal.has("requirement_admin")):
+        raise ApiError("FORBIDDEN", "只有迭代创建者或项目管理角色可以追加条目", 403)
+    item_nos = [str(no).strip() for no in (item_nos or []) if str(no).strip()]
+    if not item_nos:
+        raise ApiError("NO_ITEMS", "至少需要选择 1 条条目", 400)
+    if len(set(item_nos)) != len(item_nos):
+        raise ApiError("DUPLICATE_ITEMS", "条目清单中存在重复编号", 400)
+    items: list[sqlite3.Row] = []
+    blocked: list[dict] = []
+    for no in item_nos:
+        item = get_work_item(conn, iteration["project_id"], no)
+        if item["iteration_id"]:
+            other = conn.execute(
+                "SELECT iteration_no, status FROM iterations WHERE id = ?", (item["iteration_id"],)
+            ).fetchone()
+            other_no = other["iteration_no"] if other else str(item["iteration_id"])
+            other_status = other["status"] if other else "UNKNOWN"
+            raise ApiError(
+                "ITEM_ALREADY_IN_ITERATION",
+                f"条目 {no} 已属于迭代 {other_no}（{other_status}），同一需求不能同时出现在多个迭代中",
+                409,
+                {"item_no": no, "iteration_no": other_no, "iteration_status": other_status},
+            )
+        if item["status"] != "PENDING":
+            blocked.append({"item_no": no, "status": item["status"]})
+            continue
+        items.append(item)
+    if blocked:
+        raise ApiError("ITEM_NOT_AVAILABLE", "部分条目不在池内待处理状态", 409, {"blocked": blocked})
+    start = conn.execute(
+        "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM iteration_items WHERE iteration_id = ?",
+        (iteration["id"],),
+    ).fetchone()["p"]
+    reason_code = "DRAFT_ADDED" if iteration["status"] == "DRAFT" else "SCOPE_ADJUSTED"
+    _link_items(conn, iteration["id"], items, reason_code=reason_code, start_position=int(start))
+    scope_changed = iteration["status"] == "PENDING_REVIEW"
+    if scope_changed:
+        changes = load_json(iteration["review_scope_changes"], [])
+        changes.append({
+            "at": utcnow(),
+            "by_member_id": principal.member_id,
+            "by_name": principal.member["name"],
+            "added": [i["item_no"] for i in items],
+            "total_after": int(start) + len(items),
+        })
+        conn.execute(
+            "UPDATE iterations SET review_scope_changes = ?, updated_at = ? WHERE id = ?",
+            (dump_json(changes), utcnow(), iteration["id"]),
+        )
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_items_add", "iteration",
+          iteration["iteration_no"], None,
+          {"items": [i["item_no"] for i in items], "reason_code": reason_code,
+           "scope_changed": scope_changed})
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
-def submit_review(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reviewer_id: int | None) -> sqlite3.Row:
+def submit_review(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) -> sqlite3.Row:
+    """提交评审只是机械流转：创建者或项目管理角色可提交，不指定评审人。"""
     if iteration["status"] != "DRAFT":
         raise ApiError("INVALID_ITERATION_STATUS", "只有草案可以提交评审", 409,
                        {"status": iteration["status"]})
-    project = _project(conn, iteration["project_id"])
-    count = len(_iteration_items_rows(conn, iteration["id"]))
-    if iteration["creation_path"] != "MANUAL":
-        limit = int(project["item_limit"])
-        min_fill = int(project["min_fill"])
-        if count > limit:
-            raise ApiError("OVER_LIMIT", f"条目数 {count} 条，超上限 {count - limit} 条，不得提交评审", 409,
-                           {"count": count, "limit": limit, "over": count - limit})
-        if count < min_fill:
-            raise ApiError("BELOW_MIN_FILL", f"条目数 {count} 条，还差 {min_fill - count} 条达到最小填充 {min_fill} 条",
-                           409, {"count": count, "min_fill": min_fill, "short": min_fill - count})
-    target_reviewer = reviewer_id or iteration["reviewer_member_id"]
-    if not target_reviewer:
-        raise ApiError("REVIEWER_REQUIRED", "提交评审前须指定评审人", 400)
-    _assign_reviewer(conn, principal, iteration, int(target_reviewer))
+    if not (principal.member_id == iteration["created_by"] or principal.is_admin
+            or principal.has("requirement_admin")):
+        raise ApiError("FORBIDDEN", "只有迭代创建者或项目管理角色可以提交评审", 403)
     now = utcnow()
     conn.execute(
         "UPDATE iterations SET status = 'PENDING_REVIEW', review_conclusion = NULL, review_comment = NULL, "
@@ -259,28 +271,68 @@ def submit_review(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, r
         (now, iteration["id"]),
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_submit_review", "iteration",
-          iteration["iteration_no"], {"status": "DRAFT"}, {"status": "PENDING_REVIEW",
-                                                           "reviewer_member_id": int(target_reviewer)})
-    notify(conn, iteration["project_id"], [int(target_reviewer)], "iteration_review_request",
-           f"迭代 {iteration['iteration_no']} 已提交评审", "iteration", iteration["iteration_no"])
+          iteration["iteration_no"], {"status": "DRAFT"}, {"status": "PENDING_REVIEW"})
+    notify_project(conn, iteration["project_id"], "iteration_review_request",
+                   f"迭代 {iteration['iteration_no']} 已提交评审",
+                   "iteration", iteration["iteration_no"])
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
 def review_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, decision: str,
-                     comment: str, reject_type: str | None = None) -> sqlite3.Row:
+                     comment: str, reject_type: str | None = None, proxy_confirmed: bool = False,
+                     proxy_confirmation_note: str | None = None) -> sqlite3.Row:
+    """评审迭代。
+
+    自然人本人评审记为 HUMAN；评审人的 Agent 可代其所属自然人评审，但必须显式提供
+    所属自然人的明确确认证据（proxy_confirmed=true 且 proxy_confirmation_note 非空），
+    并记为 AGENT_PROXY，便于审计区分「代评审」与「本人点击」。
+    """
     if iteration["status"] != "PENDING_REVIEW":
         raise ApiError("INVALID_ITERATION_STATUS", "只有待评审迭代可以评审", 409,
                        {"status": iteration["status"]})
-    if iteration["reviewer_member_id"] != principal.member_id:
-        raise ApiError("FORBIDDEN", "只有被指定的评审人可以评审该迭代", 403)
     if decision not in ("APPROVE", "REJECT"):
         raise ApiError("INVALID_DECISION", "评审结论只能是 APPROVE 或 REJECT", 400)
+    # 不指定评审人：本项目内具备评审权限的成员（含其 Agent）都可以评审。
+    if not (ROLE_REVIEWER in principal.roles or ROLE_ADMIN in principal.roles):
+        raise ApiError("FORBIDDEN", "只有具备评审权限的成员可以评审该迭代", 403)
+    project = _project(conn, iteration["project_id"])
+    acting_human = principal.owner_member_id if principal.is_agent else principal.member_id
+    if principal.is_agent:
+        if not project["allow_iteration_review_proxy"]:
+            raise ApiError(
+                "PROJECT_PROXY_REVIEW_DISABLED",
+                "本项目未允许 Agent 代评审迭代，需由评审人本人在界面操作",
+                403,
+                {"setting": "allow_iteration_review_proxy"},
+            )
+        if proxy_confirmed is not True:
+            raise ApiError(
+                "REVIEW_CONFIRMATION_REQUIRED",
+                "须评审人所属自然人在会话中明确表示评审意见后，Agent 才能代为提交",
+                409,
+            )
+        note = str(proxy_confirmation_note or "").strip()
+        if not note:
+            raise ApiError("REVIEW_CONFIRMATION_REQUIRED", "代评审须记录所属自然人的明确确认表述", 400)
+        mode, agent_member_id, owner_member_id = "AGENT_PROXY", principal.member_id, principal.owner_member_id
+    else:
+        mode, agent_member_id, owner_member_id, note = "HUMAN", None, None, None
+    self_review = bool(acting_human and acting_human == iteration["created_by"])
+    if decision == "APPROVE" and self_review and not project["allow_self_review"]:
+        raise ApiError(
+            "SELF_REVIEW_DISABLED",
+            "本项目未允许创建者自评审，创建者本人不能评审通过自己创建的迭代",
+            403,
+            {"setting": "allow_self_review"},
+        )
     now = utcnow()
     if decision == "APPROVE":
         conn.execute(
             "UPDATE iterations SET status = 'APPROVED', review_conclusion = 'APPROVED', review_comment = ?, "
-            "review_reject_type = NULL, review_at = ?, updated_at = ? WHERE id = ?",
-            (comment or "", now, now, iteration["id"]),
+            "review_reject_type = NULL, review_at = ?, review_mode = ?, review_agent_member_id = ?, "
+            "review_owner_member_id = ?, review_confirmation_note = ?, reviewed_by_member_id = ?, "
+            "updated_at = ? WHERE id = ?",
+            (comment or "", now, mode, agent_member_id, owner_member_id, note, acting_human, now, iteration["id"]),
         )
         conn.execute(
             "UPDATE work_items SET status = 'SCHEDULED', updated_at = ? WHERE iteration_id = ? AND status = 'PENDING'",
@@ -288,7 +340,10 @@ def review_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row
         )
         audit(conn, iteration["project_id"], principal.member_id, "iteration_review", "iteration",
               iteration["iteration_no"], {"status": "PENDING_REVIEW"},
-              {"status": "APPROVED", "comment": comment or ""})
+              {"status": "APPROVED", "comment": comment or "", "mode": mode,
+               "agent_member_id": agent_member_id, "owner_member_id": owner_member_id,
+               "note": note, "reviewed_at": now, "reviewed_by_member_id": acting_human,
+               "self_review": self_review})
         notify(conn, iteration["project_id"], [iteration["created_by"], iteration["executor_member_id"]],
                "iteration_review_result", f"迭代 {iteration['iteration_no']} 评审通过",
                "iteration", iteration["iteration_no"])
@@ -302,12 +357,18 @@ def review_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row
             raise ApiError("REJECT_COMMENT_TOO_SHORT", "驳回说明至少 20 字", 400)
         conn.execute(
             "UPDATE iterations SET status = 'DRAFT', revision = revision + 1, review_conclusion = 'REJECTED', "
-            "review_comment = ?, review_reject_type = ?, review_at = ?, updated_at = ? WHERE id = ?",
-            (comment.strip(), reject_type, now, now, iteration["id"]),
+            "review_comment = ?, review_reject_type = ?, review_at = ?, review_mode = ?, "
+            "review_agent_member_id = ?, review_owner_member_id = ?, review_confirmation_note = ?, "
+            "reviewed_by_member_id = ?, updated_at = ? WHERE id = ?",
+            (comment.strip(), reject_type, now, mode, agent_member_id, owner_member_id, note, acting_human, now,
+             iteration["id"]),
         )
         audit(conn, iteration["project_id"], principal.member_id, "iteration_review", "iteration",
               iteration["iteration_no"], {"status": "PENDING_REVIEW"},
-              {"status": "DRAFT", "reject_type": reject_type, "comment": comment})
+              {"status": "DRAFT", "reject_type": reject_type, "comment": comment, "mode": mode,
+               "agent_member_id": agent_member_id, "owner_member_id": owner_member_id,
+               "note": note, "reviewed_at": now, "reviewed_by_member_id": acting_human,
+               "self_review": self_review})
         notify(conn, iteration["project_id"], [iteration["created_by"], iteration["executor_member_id"]],
                "iteration_review_result", f"迭代 {iteration['iteration_no']} 被驳回：{reject_type}",
                "iteration", iteration["iteration_no"])
@@ -363,15 +424,19 @@ def take_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) 
     else:
         raise ApiError("ITERATION_NOT_APPROVED", "迭代尚未评审通过，不可接取", 409,
                        {"status": iteration["status"]})
-    marks = ",".join("?" for _ in OPEN_ITERATION_STATUSES)
-    other = conn.execute(
-        f"SELECT iteration_no, status FROM iterations WHERE project_id = ? AND status IN ({marks}) "
+    running = conn.execute(
+        "SELECT iteration_no, status FROM iterations WHERE project_id = ? AND status = 'IN_EXECUTION' "
         "AND id != ? ORDER BY id DESC LIMIT 1",
-        (iteration["project_id"], *OPEN_ITERATION_STATUSES, iteration["id"]),
+        (iteration["project_id"], iteration["id"]),
     ).fetchone()
-    if other:
-        raise ApiError("PROJECT_HAS_OPEN_ITERATION", "本项目已有未闭环迭代，不能再接取新的迭代", 409,
-                       {"iteration_no": other["iteration_no"], "status": other["status"]})
+    if running:
+        raise ApiError(
+            "PROJECT_HAS_RUNNING_ITERATION",
+            f"本项目已有迭代在执行（{running['iteration_no']}），同一时间只能有一个执行中迭代；"
+            "请先完成或中止该迭代",
+            409,
+            {"iteration_no": running["iteration_no"], "status": "IN_EXECUTION"},
+        )
     owner_id = principal.owner_member_id if principal.is_agent else principal.member_id
     now = utcnow()
     conn.execute(
@@ -456,6 +521,14 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
             raise ApiError("FORBIDDEN", "只有本迭代执行主理可以代为确认研发完成", 403)
         if principal.owner_member_id != owner_id:
             raise ApiError("FORBIDDEN", "Agent 只能代其所属自然人确认研发完成", 403)
+        project = _project(conn, iteration["project_id"])
+        if not project["allow_completion_confirm_proxy"]:
+            raise ApiError(
+                "PROJECT_PROXY_CONFIRM_DISABLED",
+                "本项目未允许 Agent 代确认研发完成，需由所属自然人在界面确认",
+                403,
+                {"setting": "allow_completion_confirm_proxy"},
+            )
         if payload.get("owner_confirmed") is not True:
             raise ApiError("OWNER_CONFIRMATION_REQUIRED",
                            "须所属自然人在会话中明确表示确认研发验收完成后，Agent 才能代为确认", 409)
@@ -844,7 +917,7 @@ def system_abort_iteration(conn: sqlite3.Connection, actor_account_id: int, iter
 def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> sqlite3.Row:
     ensure_executor_present(iteration)
     if iteration["status"] != "IN_EXECUTION":
-        raise ApiError("ITERATION_CLOSED", "仅执行中的迭代可以登记条目", 409, {"status": iteration["status"]})
+        raise ApiError("ITERATION_CLOSED", "只有执行中的迭代可以登记计划外条目", 409, {"status": iteration["status"]})
     if payload.get("agent_only") and principal.member_id != iteration["executor_member_id"]:
         raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以登记条目", 403)
     project = _project(conn, iteration["project_id"])

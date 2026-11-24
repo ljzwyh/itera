@@ -86,11 +86,11 @@ REASON_LABELS = {
     "NOT_SELECTED": "未入选",
     "PENDING_INFO": "信息不足",
     "DEFERRED": "推迟",
+    "SCOPE_ADJUSTED": "评审期间范围调整",
 }
 
 REJECT_TYPES = [
     "范围不合理",
-    "条目数超上限或未达最小填充",
     "优先级判定错误",
     "范围与阶段目标不符",
     "前置说明不清",

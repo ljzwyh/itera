@@ -39,7 +39,17 @@ def list_iterations(project_key: str, principal: Principal = Depends(current_pri
         "SELECT * FROM iterations WHERE project_id = ? ORDER BY id DESC LIMIT 100",
         (principal.project_id,),
     ).fetchall()
-    return _ok([iteration_row(conn, r) for r in rows])
+    running = conn.execute(
+        "SELECT 1 FROM iterations WHERE project_id = ? AND status = 'IN_EXECUTION' LIMIT 1",
+        (principal.project_id,),
+    ).fetchone()
+    items = []
+    for row in rows:
+        data = iteration_row(conn, row)
+        data["available_actions"] = available_actions(principal, data)
+        data["takeable"] = data["status"] == "APPROVED" and not running
+        items.append(data)
+    return _ok(items)
 
 
 @router.post("/api/projects/{project_key}/iterations")
@@ -73,29 +83,14 @@ def iteration_detail(iteration_no: str, principal: Principal = Depends(current_p
 
 
 @router.post("/api/iterations/{iteration_no}/submit-review")
-def submit_review(iteration_no: str, payload: dict,
+def submit_review(iteration_no: str, payload: dict | None = None,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_not_observer(principal)
-    if not can_create_iteration(principal):
-        raise ApiError("FORBIDDEN", "该成员无权提交评审", 403)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    iteration = iterations.submit_review(conn, principal, iteration, payload.get("reviewer_member_id"))
+    iteration = iterations.submit_review(conn, principal, iteration)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
-    if iteration["creation_path"] == "MANUAL":
-        count = int(conn.execute(
-            "SELECT COUNT(*) AS n FROM iteration_items WHERE iteration_id = ?", (iteration["id"],)
-        ).fetchone()["n"])
-        limit = int(principal.project["item_limit"])
-        min_fill = int(principal.project["min_fill"])
-        warnings = []
-        if count > limit:
-            warnings.append({"code": "OVER_LIMIT", "message": f"条目数 {count} 条，超过上限 {limit} 条"})
-        if count < min_fill:
-            warnings.append({"code": "BELOW_MIN_FILL",
-                             "message": f"条目数 {count} 条，未达最小填充 {min_fill} 条"})
-        data["warnings"] = warnings
     return _ok(data)
 
 
@@ -234,6 +229,18 @@ def add_item(iteration_no: str, payload: dict,
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     item = iterations.add_iteration_item(conn, principal, iteration, payload)
     return _ok(work_item_row(conn, item))
+
+
+@router.post("/api/iterations/{iteration_no}/items/add")
+def add_pool_items(iteration_no: str, payload: dict,
+                   principal: Principal = Depends(current_principal),
+                   conn: sqlite3.Connection = Depends(get_db)):
+    require_not_observer(principal)
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    iteration = iterations.add_items_to_iteration(conn, principal, iteration, payload.get("item_nos") or [])
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    return _ok(data)
 
 
 @router.post("/api/iterations/{iteration_no}/items/{item_no}/remove")

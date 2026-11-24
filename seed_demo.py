@@ -200,7 +200,7 @@ def main() -> None:
         })
         memory_service.propose(conn, qa_p, {
             "kind": "constraint",
-            "content": "单次迭代条目数不得超过 16 条，且至少覆盖 5 条，规模约束由系统守住。",
+            "content": "单次迭代条目数量不设上下限，规模由人与 Agent 自行判断，系统不做硬性拦截。",
             "tags": ["迭代", "规模"],
         })
         memory_service.propose(conn, agent_p, {

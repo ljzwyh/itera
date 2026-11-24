@@ -182,7 +182,11 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     @mcp.tool(
         name="c4_iteration_execute",
         description=(
-            "C4 执行迭代：action=LIST 列出未闭环迭代；TAKE 接取指定迭代；PACK 重新获取任务包（可带 since 增量）；"
+            "C4 执行迭代：action=LIST 列出活跃迭代（草案/待评审/已通过/执行中/研发完成）；SUBMIT_REVIEW 把草案提交评审（不指定评审人，"
+            "之后由具备评审权限的成员评审）；ADD_ITEMS 在草案或待评审阶段把池内待处理条目追加到迭代（item_nos，待评审阶段的追加会留下范围变更痕迹）；"
+            "TAKE 接取指定迭代；PACK 重新获取任务包（可带 since 增量）；"
+            "REVIEW 由具备评审权限成员所属自然人的 Agent 代提交评审结论（decision=APPROVE/REJECT），"
+            "须 proxy_confirmed=true 且 proxy_confirmation_note 非空，项目关闭代评审时会被拒绝；"
             "CONFIRM 代所属自然人确认研发验收完成（须传 owner_confirmed=true 与 owner_confirmation_note）；"
             "COMPLETE 上报研发完成并提交完整 Markdown 完成报告与更新说明；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
@@ -190,12 +194,18 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         ),
     )
     async def c4_iteration_execute(
-        action: Literal["LIST", "TAKE", "PACK", "CONFIRM", "COMPLETE"],
+        action: Literal["LIST", "SUBMIT_REVIEW", "ADD_ITEMS", "TAKE", "PACK", "REVIEW", "CONFIRM", "COMPLETE"],
         iteration_no: str | None = None,
+        item_nos: list[str] | None = None,
         since: str | None = None,
         report_markdown: str | None = None,
         completion_report: dict[str, Any] | str | None = None,
         release_note: dict[str, Any] | str | None = None,
+        decision: str | None = None,
+        comment: str | None = None,
+        reject_type: str | None = None,
+        proxy_confirmed: bool = False,
+        proxy_confirmation_note: str | None = None,
         owner_confirmed: bool = False,
         owner_confirmation_note: str | None = None,
         images: list[dict[str, Any]] | None = None,
@@ -205,13 +215,24 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             return await with_images(await request("GET", "/commands/c4/iterations", None))
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
-                                        "message": "action 为 TAKE/PACK/CONFIRM/COMPLETE 时必须提供 iteration_no"},
+                                        "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/CONFIRM/COMPLETE 时必须提供 iteration_no"},
                                        ensure_ascii=False))
         payload: dict[str, Any] = {"iteration_no": iteration_no, "idempotency_key": idempotency_key}
-        path = {"TAKE": "/commands/c4/take", "PACK": "/commands/c4/pack",
+        path = {"SUBMIT_REVIEW": "/commands/c4/submit-review",
+                "ADD_ITEMS": "/commands/c4/add-items",
+                "TAKE": "/commands/c4/take", "PACK": "/commands/c4/pack",
+                "REVIEW": "/commands/c4/review",
                 "CONFIRM": "/commands/c4/confirm", "COMPLETE": "/commands/c4/complete"}[action]
+        if action == "ADD_ITEMS":
+            payload["item_nos"] = item_nos
         if action == "PACK":
             payload["since"] = since
+        if action == "REVIEW":
+            payload["decision"] = decision
+            payload["comment"] = comment
+            payload["reject_type"] = reject_type
+            payload["proxy_confirmed"] = proxy_confirmed
+            payload["proxy_confirmation_note"] = proxy_confirmation_note
         if action == "CONFIRM":
             payload["owner_confirmed"] = owner_confirmed
             payload["owner_confirmation_note"] = owner_confirmation_note

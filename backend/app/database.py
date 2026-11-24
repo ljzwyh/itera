@@ -72,6 +72,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
     if "access_mode" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'CLOSED'")
+    # 项目级开关：默认允许 Agent 代评审与代确认，关闭后只允许自然人本人操作。
+    if "allow_iteration_review_proxy" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_iteration_review_proxy INTEGER NOT NULL DEFAULT 1")
+    if "allow_completion_confirm_proxy" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_completion_confirm_proxy INTEGER NOT NULL DEFAULT 1")
+    # 默认禁止创建者自评审；开启后允许创建人把自己指定为评审人。
+    if "allow_self_review" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_self_review INTEGER NOT NULL DEFAULT 0")
     feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
     if "submitter_account_id" not in feedback_columns:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
@@ -92,6 +100,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_owner_member_id INTEGER REFERENCES members(id)")
     if "completion_confirm_note" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_note TEXT")
+    # 评审留痕：区分本人评审与 Agent 代评审，并记录 Agent、所属自然人与确认表述。
+    if "review_mode" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN review_mode TEXT")
+    if "review_agent_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN review_agent_member_id INTEGER REFERENCES members(id)")
+    if "review_owner_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN review_owner_member_id INTEGER REFERENCES members(id)")
+    if "review_confirmation_note" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN review_confirmation_note TEXT")
+    # 待评审期间范围变更痕迹：记录评审提交后追加的条目，供评审时对照。
+    if "review_scope_changes" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN review_scope_changes TEXT")
+    # 实际评审人：不再指定评审人后，记录真正执行评审的自然人（Agent 代评审记所属自然人）。
+    if "reviewed_by_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN reviewed_by_member_id INTEGER REFERENCES members(id)")
     # 执行主理（Agent）随账号被删除后，迭代保留原状态但标记为「执行主理已缺失」。
     if "executor_missing_at" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN executor_missing_at TEXT")

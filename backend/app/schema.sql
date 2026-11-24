@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS projects (
   strategy_version INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
   access_mode TEXT NOT NULL DEFAULT 'CLOSED' CHECK(access_mode IN ('OPEN', 'CLOSED')),
+  allow_iteration_review_proxy INTEGER NOT NULL DEFAULT 1,
+  allow_completion_confirm_proxy INTEGER NOT NULL DEFAULT 1,
+  allow_self_review INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -178,10 +181,16 @@ CREATE TABLE IF NOT EXISTS iterations (
   goal_period TEXT,
   draft_notes TEXT NOT NULL DEFAULT '[]',
   reviewer_member_id INTEGER REFERENCES members(id),
+  reviewed_by_member_id INTEGER REFERENCES members(id),
   review_conclusion TEXT,
   review_comment TEXT,
   review_reject_type TEXT,
   review_at TEXT,
+  review_mode TEXT,
+  review_agent_member_id INTEGER REFERENCES members(id),
+  review_owner_member_id INTEGER REFERENCES members(id),
+  review_confirmation_note TEXT,
+  review_scope_changes TEXT,
   executor_member_id INTEGER REFERENCES members(id),
   executor_owner_member_id INTEGER REFERENCES members(id),
   executor_missing_at TEXT,

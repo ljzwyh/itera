@@ -32,6 +32,7 @@ from ..constants import (
     ROLE_ADMIN,
     ROLE_EXECUTOR,
     ROLE_REQUIREMENT_ADMIN,
+    ROLE_REVIEWER,
     SOURCE_LABELS,
 )
 from ..database import get_db
@@ -221,14 +222,22 @@ def c4_list(principal: Principal = Depends(current_principal), conn: sqlite3.Con
         f"SELECT * FROM iterations WHERE project_id = ? AND status IN ({marks}) ORDER BY id DESC",
         (principal.project_id, *OPEN_ITERATION_STATUSES),
     ).fetchall()
+    running = conn.execute(
+        "SELECT iteration_no FROM iterations WHERE project_id = ? AND status = 'IN_EXECUTION' "
+        "ORDER BY id DESC LIMIT 1",
+        (principal.project_id,),
+    ).fetchone()
     items = []
     for row in rows:
         data = iteration_row(conn, row, with_items=False)
         data["status_label"] = ITERATION_STATUS_LABELS.get(row["status"], row["status"])
-        data["takeable"] = row["status"] == "APPROVED"
+        data["takeable"] = row["status"] == "APPROVED" and not running
         data["is_executor"] = row["executor_member_id"] == principal.member_id
         items.append(data)
-    return _ok({"command": "C4", "command_name": "执行迭代", "action": "LIST", "items": items})
+    brief = (f"当前项目活跃迭代 {len(items)} 个；同一时间只允许一个执行中迭代"
+             + (f"，当前执行中：{running['iteration_no']}" if running else "，当前没有执行中迭代"))
+    return _ok({"command": "C4", "command_name": "执行迭代", "action": "LIST",
+                "items": items, "brief": brief})
 
 
 @router.post("/commands/c4/take")
@@ -320,6 +329,68 @@ async def c4_confirm(payload: dict, principal: Principal = Depends(current_princ
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_confirm", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/review")
+async def c4_review(payload: dict, principal: Principal = Depends(current_principal),
+                    conn: sqlite3.Connection = Depends(get_db)):
+    """C4 REVIEW：评审人所属自然人的 Agent 代提交评审结论，须显式确认证据。"""
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_REVIEWER, ROLE_ADMIN)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.review_iteration(
+            conn, principal, iteration,
+            str(payload.get("decision") or ""),
+            payload.get("comment") or "",
+            payload.get("reject_type"),
+            proxy_confirmed=payload.get("proxy_confirmed") is True,
+            proxy_confirmation_note=payload.get("proxy_confirmation_note"),
+        )
+        data = iteration_row(conn, updated)
+        return {"command": "C4", "command_name": "执行迭代", "action": "REVIEW",
+                "iteration": data, "review": data["review"]}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_review", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/submit-review")
+async def c4_submit_review(payload: dict, principal: Principal = Depends(current_principal),
+                           conn: sqlite3.Connection = Depends(get_db)):
+    """C4 SUBMIT_REVIEW：把草案提交评审，由具备评审权限的成员评审。"""
+    _require_agent(principal)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.submit_review(conn, principal, iteration)
+        return {"command": "C4", "command_name": "执行迭代", "action": "SUBMIT_REVIEW",
+                "iteration": iteration_row(conn, updated)}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_submit_review", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/add-items")
+async def c4_add_items(payload: dict, principal: Principal = Depends(current_principal),
+                       conn: sqlite3.Connection = Depends(get_db)):
+    """C4 ADD_ITEMS：草案或待评审阶段把池内待处理条目追加到迭代。"""
+    _require_agent(principal)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.add_items_to_iteration(
+            conn, principal, iteration, payload.get("item_nos") or []
+        )
+        return {"command": "C4", "command_name": "执行迭代", "action": "ADD_ITEMS",
+                "iteration": iteration_row(conn, updated)}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_add_items", payload.get("idempotency_key"), run)
     return _ok(data, replayed)
 
 
@@ -738,10 +809,37 @@ def command_help(principal: Principal = Depends(current_principal)):
                "body": {"goal_period": "第 1 周", "item_nos": [], "idempotency_key": "..."}},
         "C4": {"name": "执行迭代", "methods": {
             "LIST": "GET /commands/c4/iterations",
+            "SUBMIT_REVIEW": "POST /commands/c4/submit-review",
+            "ADD_ITEMS": "POST /commands/c4/add-items",
             "TAKE": "POST /commands/c4/take",
             "PACK": "POST /commands/c4/pack",
+            "REVIEW": "POST /commands/c4/review",
             "CONFIRM": "POST /commands/c4/confirm",
             "COMPLETE": "POST /commands/c4/complete"}},
+        "C4_SUBMIT_REVIEW_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "idempotency_key": "...",
+            "说明": ("仅草案可提交评审；迭代创建者、需求管理员或项目负责人可提交。"
+                     "提交评审不指定评审人，之后由具备评审权限的成员评审。"),
+        },
+        "C4_ADD_ITEMS_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "item_nos": ["REQ-XXX-0001", "BUG-XXX-0002"],
+            "idempotency_key": "...",
+            "说明": ("草案或待评审可追加池内待处理条目；待评审期间追加会记录范围变更痕迹；条目已属于其他迭代时返回 ITEM_ALREADY_IN_ITERATION。"),
+        },
+        "C4_REVIEW_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "decision": "APPROVE|REJECT",
+            "comment": "评审意见；驳回时至少 20 字",
+            "reject_type": "驳回类型（REJECT 时必填）",
+            "proxy_confirmed": True,
+            "proxy_confirmation_note": "所属自然人在会话中的明确评审表述",
+            "idempotency_key": "...",
+            "说明": ("评审人角色或项目负责人的 Agent 可代所属自然人评审；proxy_confirmed 必须为 true 且确认表述非空，"
+                     "否则返回 REVIEW_CONFIRMATION_REQUIRED。项目关闭代评审时返回 "
+                     "PROJECT_PROXY_REVIEW_DISABLED。审计记为 AGENT_PROXY。"),
+        },
         "C4_CONFIRM_BODY": {
             "iteration_no": "IT-XXX-0001",
             "owner_confirmed": True,

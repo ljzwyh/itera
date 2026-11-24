@@ -11,6 +11,7 @@ from .constants import (
     OPEN_ITERATION_STATUSES,
     ROLE_ADMIN,
     ROLE_REQUIREMENT_ADMIN,
+    ROLE_REVIEWER,
 )
 
 
@@ -66,23 +67,15 @@ def get_iteration_by_no(conn: sqlite3.Connection, iteration_no: str) -> sqlite3.
 
 
 def open_iteration(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row | None:
+    """当前迭代展示用：优先执行中，其次待发布/已通过/待评审/草案，再按 id 倒序。"""
     marks = ",".join("?" for _ in OPEN_ITERATION_STATUSES)
     return conn.execute(
         f"SELECT * FROM iterations WHERE project_id = ? AND status IN ({marks}) "
-        "ORDER BY id DESC LIMIT 1",
+        "ORDER BY CASE status WHEN 'IN_EXECUTION' THEN 0 WHEN 'DEV_DONE' THEN 1 "
+        "WHEN 'APPROVED' THEN 2 WHEN 'PENDING_REVIEW' THEN 3 WHEN 'DRAFT' THEN 4 ELSE 5 END, "
+        "id DESC LIMIT 1",
         (project_id, *OPEN_ITERATION_STATUSES),
     ).fetchone()
-
-
-def ensure_no_open_iteration(conn: sqlite3.Connection, project_id: int) -> None:
-    row = open_iteration(conn, project_id)
-    if row:
-        raise ApiError(
-            "PROJECT_HAS_OPEN_ITERATION",
-            "本项目已有未闭环迭代，不能创建或接取新的迭代",
-            409,
-            {"iteration_no": row["iteration_no"], "status": row["status"]},
-        )
 
 
 def audit(
@@ -219,17 +212,15 @@ def scan_reminders(conn: sqlite3.Connection) -> None:
         "SELECT * FROM iterations WHERE status = 'PENDING_REVIEW' AND updated_at <= ?", (review_cutoff,)
     ).fetchall()
     for it in reviewing:
-        if not it["reviewer_member_id"]:
-            continue
         exists = conn.execute(
             "SELECT 1 FROM notifications WHERE type = 'iteration_review_reminder' AND object_id = ? LIMIT 1",
             (it["iteration_no"],),
         ).fetchone()
         if exists:
             continue
-        notify(conn, it["project_id"], [it["reviewer_member_id"]], "iteration_review_reminder",
-               f"迭代 {it['iteration_no']} 提交评审已超过 48 小时，仍待评审",
-               "iteration", it["iteration_no"])
+        notify_role(conn, it["project_id"], ROLE_REVIEWER, "iteration_review_reminder",
+                    f"迭代 {it['iteration_no']} 提交评审已超过 48 小时，仍待评审",
+                    "iteration", it["iteration_no"])
 
     overdue_cutoff = (now - timedelta(hours=72)).isoformat(timespec="seconds").replace("+00:00", "Z")
     overdue = conn.execute(

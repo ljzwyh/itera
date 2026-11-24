@@ -4,7 +4,7 @@
 
 产品依据：`2026-11-15/intelligent-iteration-system/outputs/智能迭代系统-产品方案（PRD）-v3.5.html`（含 7.9 节 MCP 薄适配层边界）。
 
-当前正式版本：**1.3.0**（Docker 镜像 `itera:1.3.0`，同源别名 `itera:latest`；新增成员移出与账号删除、执行主理缺失处置、子管理员权限口径收紧、观察者叠加不降权、系统日志通俗化与分页筛选、项目日志操作人快照）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前正式版本：**1.3.1**（Docker 镜像 `itera:1.3.1`，同源别名 `itera:latest`；取消指定评审人，任意具备评审权限的成员可评审，草案与待评审阶段可追加池内条目，新增 `C4 SUBMIT_REVIEW` / `C4 ADD_ITEMS`，并记录实际评审人 `reviewed_by_member_id`）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -53,7 +53,7 @@
 │   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
 │   └── requirements.txt
 ├── docs/
-│   ├── deployment-docker.md                    # Docker 部署（正式版 1.3.0 / NAS 通用）
+│   ├── deployment-docker.md                    # Docker 部署（正式版 1.3.1 / NAS 通用）
 │   ├── fnos-deploy.md                          # 飞牛 fnOS 部署（导入、反代、备份升级）
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
 │   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
@@ -154,7 +154,7 @@ python demo_flow.py
 2. Agent `C1` 反馈池评估
 3. 需求管理员转正为 BUG 池条目
 4. Agent `C3` 创建迭代草案（含未入选说明）
-5. 提交评审并指定评审人
+5. 提交评审（无需指定评审人，由具备评审权限的成员评审）
 6. 评审通过
 7. Agent `C7` 沉淀教训（提交即生效）
 8. Agent `C7` 提交规则（待确认），项目负责人确认后生效
@@ -165,7 +165,7 @@ python demo_flow.py
 13. Agent `C4` 上报研发完成，随完成操作提交完整 Markdown 报告与更新说明
 14. 项目管理员发布，迭代闭环
 15. 项目管理员追加一次报告修订（原文保留，追加修订记录）
-16. 校验项目已无未闭环迭代，概览已随发布刷新
+16. 校验项目当前无执行中迭代，概览已随发布刷新
 
 所有 Agent 命令都要求 `idempotency_key`；重复提交同一把钥匙会返回第一次的结果。
 
@@ -173,11 +173,11 @@ python demo_flow.py
 
 - **问题反馈池**：筛选、查看详情与截图、写评估、迁移状态、转正、结案（转正与结案均由有权限成员一人拍板并记录操作人）。
 - **需求/BUG 池**：查看象限与优先级、编辑、写评估、标记重复并合并反馈、关闭条目。
-- **迭代**：人工创建草案（至少 1 条）、指定评审人、提交评审、评审通过/驳回、Agent 或成员接取、阶段切换、查看任务包、确认完成、发布、中止。
+- **迭代**：人工创建草案（至少 1 条）、草案与待评审阶段追加池内条目（待评审期间追加会记录范围变更痕迹）、提交评审（不指定评审人，任意具备评审权限的成员可评审）、评审通过/驳回（本人操作，或评审人所属自然人在会话中明确确认后由 Agent 代评审）、Agent 或成员接取、阶段切换、查看任务包、确认完成、发布、中止。
 - **迭代详情**：查看计划内与迭代内新增条目、一句话进展、Markdown 完成报告（渲染 + 下载原文 + 追加修订）、更新说明（一键复制纯文本）。迭代列表标识是否已附报告。
 - **迭代反馈页**：成员在迭代执行中手动登记条目（独立入口，不经过 C5）。
 - **项目记忆**：进度概览（自动派生 + 三项人工字段）、记忆条目列表与筛选、新建记忆、负责人确认/驳回待确认提案；侧栏徽标显示待确认数量。
-- **成员与设置**：新建项目、项目策略版本、成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、审计日志、公开反馈入口。
+- **成员与设置**：新建项目、项目策略版本、成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、审计日志、公开反馈入口；项目设置可独立开关 Agent 代评审、代确认与创建者自评审。
 - **Agent 接入**：侧栏「Agent 接入」是统一入口，用页签切换「接入教程 / 使用教程 / 故障排查」三页；三页各自独立成文、各自可下载 Markdown。
 
 ### 新建项目
@@ -185,7 +185,7 @@ python demo_flow.py
 项目管理员可在左侧「当前项目」下方或「成员与设置」页顶部点击「＋ 新建项目」：
 
 - 填写项目名称与项目标识（2-32 位小写字母、数字或连字符，全系统唯一，创建后不可修改；格式不符返回 `INVALID_PROJECT_KEY`，重复返回 `PROJECT_KEY_TAKEN`）。
-- 系统自动生成公开反馈页 `http://<地址>/f/<项目标识>`，并写入默认设置：创建者为项目管理员、条目上限 16、最小填充 5、策略版本 v1。
+- 系统自动生成公开反馈页 `http://<地址>/f/<项目标识>`，并写入默认设置：创建者为项目管理员、策略版本 v1。
 - 创建后可直接添加自然人成员、为成员签发 Agent 凭据，并从零走通「提交反馈 → 转正 → 建迭代」。演示项目 `DEMO` 不受影响。
 
 | 接口 | 说明 |
@@ -193,10 +193,22 @@ python demo_flow.py
 | `POST /api/projects` | 新建项目，`{name, project_key}`；仅任一项目的管理员可调用 |
 | `GET /api/projects/{project_key}/agent-executions` | 负责人查看名下所有 Agent 正在执行的迭代（管理员可见全部） |
 
-### 规模硬线
+### 项目设置与评审
 
-- 条目数上限 `item_limit = 16`，最小填充 `min_fill = 5`。
-- 超过上限或未达下限都可以保存草案，但不得提交评审；系统不代裁条目。
+「成员与设置」页的项目配置包含三个相互独立的开关：
+
+- `allow_iteration_review_proxy`（Agent 代评审，默认允许）：开启后，评审人所属自然人在会话中明确确认，Agent 可用 `C4 REVIEW` 代提交评审结论（`APPROVE` / `REJECT`）。当评审需要完全独立、或团队要求评审必须本人操作时关闭。
+- `allow_completion_confirm_proxy`（Agent 代确认，默认允许）：开启后，执行主理所属自然人在会话中明确确认，Agent 可用 `C4 CONFIRM` 代确认研发完成。当验收必须本人逐项确认、或合规要求本人留痕时关闭。
+- `allow_self_review`（创建者自评审，默认不允许）：开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时保持关闭。关闭时创建者提交 `APPROVE` 返回 `SELF_REVIEW_DISABLED`，提交 `REJECT` 不受限。
+
+前两个开关关闭时只限制 Agent 代操作，自然人本人界面操作不受影响。Agent 被项目配置拒绝时返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED`，与「权限不足」区分。`allow_self_review` 关闭时，迭代创建者本人评审通过自己创建的迭代会返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。开关变更写入项目审计，记录操作人、时间、开关名、旧值与新值。
+
+评审与确认都区分来源：自然人本人点击记为 `HUMAN`；Agent 代提交记为 `AGENT_PROXY`，并记录 Agent、所属自然人、时间与确认表述。实际评审人写入 `reviewed_by_member_id`（Agent 代评审记所属自然人），评审记录额外用 `self_review` 标识评审人是否为迭代创建人本人，与 `HUMAN` / `AGENT_PROXY` 并存。代评审须显式传 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，否则返回 `REVIEW_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。
+
+### 规模约束
+
+- 不设条目数量上下限，条目规模由人与 Agent 自行判断；系统不代裁条目。
+- 人工创建迭代时选择条目至少 1 条（输入完整性要求），提交评审不再校验条目数。
 
 ## Agent 接入
 
@@ -213,7 +225,8 @@ python demo_flow.py
 - 一个自然人负责人可绑定多个 Agent，每个 Agent 有独立身份、独立凭证和独立执行记录。
 - `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
 - 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C4 CONFIRM`、`C5`、`C6`、`C4 COMPLETE` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
-- `C4 CONFIRM` 只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。
+- `C4 CONFIRM` 只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。
+- `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
 - 权限判定仍以负责人是否为本项目成员为准；「成员与设置」页可查看名下 Agent 正在执行的迭代。
 
 MCP 配置获取：
@@ -236,7 +249,7 @@ Content-Type: application/json
 | C1 | 反馈池评估 | `POST /commands/c1` | 对问题反馈池条目写评估结论 |
 | C2 | 需求池评估 | `POST /commands/c2` | 对需求/BUG 池条目写评估结论（该池同含需求与 BUG） |
 | C3 | 创建迭代 | `POST /commands/c3` | 从池内组成草案，返回条目与未入选理由 |
-| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/confirm`、`POST /commands/c4/complete` | 列出/接取/任务包/代确认研发完成/上报完成 |
+| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/submit-review`、`POST /commands/c4/add-items`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/review`、`POST /commands/c4/confirm`、`POST /commands/c4/complete` | 列出/提交评审/草案与待评审追加条目/接取/任务包/代评审/代确认研发完成/上报完成 |
 | C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目；仅执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人 |
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
 | C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
@@ -266,6 +279,20 @@ Content-Type: application/json
   "iteration_no": "IT-DEMO-0001",
   "owner_confirmed": true,
   "owner_confirmation_note": "所属自然人在会话中的明确确认表述原文",
+  "idempotency_key": "..."
+}
+```
+
+`C4 REVIEW` 的代评审字段（仅具备评审权限成员所属自然人的 Agent 可用，需评审人角色或项目负责人）：
+
+```json
+{
+  "iteration_no": "IT-DEMO-0001",
+  "decision": "APPROVE",
+  "comment": "评审意见",
+  "reject_type": null,
+  "proxy_confirmed": true,
+  "proxy_confirmation_note": "所属自然人在会话中的明确评审表述原文",
   "idempotency_key": "..."
 }
 ```
@@ -328,7 +355,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c1_feedback_evaluate` | C1 反馈池评估 |
 | `c2_workitem_evaluate` | C2 需求池评估 |
 | `c3_iteration_create` | C3 创建迭代 |
-| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `TAKE` / `PACK` / `CONFIRM` / `COMPLETE`） |
+| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `CONFIRM` / `COMPLETE`） |
 | `c5_iteration_item_submit` | C5 迭代条目登记 |
 | `c6_iteration_progress_update` | C6 更新进展说明 |
 | `c7_memory_propose` | C7 记忆提案 |
@@ -409,7 +436,7 @@ python mcp_adapter\selftest.py
 
 ### 进度概览
 
-`project_overviews`：每个项目一份。自动派生「进行中迭代与执行主理、最近三次发布及更新说明摘要、池内积压数量、未闭环迭代数量」，迭代发布后自动刷新；人工字段只有「当前重心、已知风险、下一个里程碑」，各自记录维护人与时间。概览随记忆一同下发给 Agent，完成迭代后重新读取。
+`project_overviews`：每个项目一份。自动派生「进行中迭代与执行主理、最近三次发布及更新说明摘要、池内积压数量、活跃迭代数量」，迭代发布后自动刷新；人工字段只有「当前重心、已知风险、下一个里程碑」，各自记录维护人与时间。概览随记忆一同下发给 Agent，完成迭代后重新读取。
 
 ### 界面入口
 
@@ -425,4 +452,4 @@ python mcp_adapter\selftest.py
 
 - 系统不关联代码仓库，不读取分支，不校验 Agent 的代码行为；仅要求 Agent 在接取后按任务包执行。
 - 迭代完成前，执行 Agent 必须先向所属人确认；确认后由 Agent 上报研发完成，随完成操作提交完整 Markdown 完成报告，系统另行生成更新说明纯文本。
-- 同一项目同时只允许一个未闭环迭代；只有「已发布」或「已中止」才让出名额。
+- 同一项目同时只允许一个执行中（`IN_EXECUTION`）迭代；草案、待评审、已通过可并存。执行中的迭代完成或中止后才让出执行名额。

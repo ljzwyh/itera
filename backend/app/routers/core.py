@@ -594,42 +594,59 @@ def set_member_roles(project_key: str, member_id: int, payload: dict,
     return _ok(member_row(conn, get_member(conn, member_id)))
 
 
+def _proxy_flag(value, default) -> int:
+    """项目开关：缺省沿用当前值；兼容布尔与常见的 0/1、true/false 字符串。"""
+    if value is None:
+        return 1 if default else 0
+    if isinstance(value, str):
+        return 0 if value.strip().lower() in ("", "0", "false", "no", "off") else 1
+    return 1 if value else 0
+
+
 @router.put("/api/projects/{project_key}/settings")
 def update_settings(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
     if not can_manage_project(principal):
         raise ApiError("FORBIDDEN", "只有项目管理员可以修改项目配置", 403)
     require_project(principal, project_key)
-    item_limit = int(payload.get("item_limit", principal.project["item_limit"]))
-    min_fill = int(payload.get("min_fill", principal.project["min_fill"]))
-    if item_limit < 1 or min_fill < 1:
-        raise ApiError("INVALID_SETTINGS", "条目数上限与最小填充必须大于 0", 400)
-    if min_fill > item_limit:
-        raise ApiError("INVALID_SETTINGS", "最小填充不能大于条目数上限", 400)
     access_mode = str(payload.get("access_mode", principal.project["access_mode"]) or "CLOSED").upper()
     if access_mode not in ("OPEN", "CLOSED"):
         raise ApiError("INVALID_SETTINGS", "项目开放模式只能为 OPEN 或 CLOSED", 400)
     feedback_secret = payload.get("feedback_secret", principal.project["feedback_secret"])
+    review_proxy = _proxy_flag(payload.get("allow_iteration_review_proxy"),
+                               principal.project["allow_iteration_review_proxy"])
+    confirm_proxy = _proxy_flag(payload.get("allow_completion_confirm_proxy"),
+                                principal.project["allow_completion_confirm_proxy"])
+    self_review = _proxy_flag(payload.get("allow_self_review"),
+                              principal.project["allow_self_review"])
     next_version = int(principal.project["strategy_version"]) + 1
     now = utcnow()
     conn.execute(
-        "UPDATE projects SET item_limit = ?, min_fill = ?, feedback_secret = ?, strategy_version = ?, "
-        "access_mode = ? WHERE id = ?",
-        (item_limit, min_fill, feedback_secret, next_version, access_mode, principal.project_id),
+        "UPDATE projects SET feedback_secret = ?, strategy_version = ?, "
+        "access_mode = ?, allow_iteration_review_proxy = ?, allow_completion_confirm_proxy = ?, "
+        "allow_self_review = ? WHERE id = ?",
+        (feedback_secret, next_version, access_mode, review_proxy, confirm_proxy, self_review,
+         principal.project_id),
     )
     conn.execute(
         "INSERT INTO strategy_versions(project_id, version, item_limit, min_fill, changed_by, created_at) "
         "VALUES(?,?,?,?,?,?)",
-        (principal.project_id, next_version, item_limit, min_fill, principal.member_id, now),
+        (principal.project_id, next_version, principal.project["item_limit"],
+         principal.project["min_fill"], principal.member_id, now),
     )
     project = conn.execute("SELECT * FROM projects WHERE id = ?", (principal.project_id,)).fetchone()
     audit(conn, principal.project_id, principal.member_id, "project_settings_update", "project",
           principal.project["project_key"],
-          {"item_limit": principal.project["item_limit"], "min_fill": principal.project["min_fill"],
-           "strategy_version": principal.project["strategy_version"],
-           "access_mode": principal.project["access_mode"]},
-          {"item_limit": item_limit, "min_fill": min_fill, "strategy_version": next_version,
-           "access_mode": access_mode})
+          {"strategy_version": principal.project["strategy_version"],
+           "access_mode": principal.project["access_mode"],
+           "allow_iteration_review_proxy": bool(principal.project["allow_iteration_review_proxy"]),
+           "allow_completion_confirm_proxy": bool(principal.project["allow_completion_confirm_proxy"]),
+           "allow_self_review": bool(principal.project["allow_self_review"])},
+          {"strategy_version": next_version,
+           "access_mode": access_mode,
+           "allow_iteration_review_proxy": bool(review_proxy),
+           "allow_completion_confirm_proxy": bool(confirm_proxy),
+           "allow_self_review": bool(self_review)})
     conn.commit()
     return _ok(project_row(project))
 

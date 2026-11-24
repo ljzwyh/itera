@@ -15,6 +15,8 @@ from .constants import (
     QUADRANT_LABELS,
     REASON_LABELS,
     ROLE_LABELS,
+    ROLE_REQUIREMENT_ADMIN,
+    ROLE_REVIEWER,
     SOURCE_LABELS,
     STAGE_LABELS,
     quadrant_of,
@@ -155,11 +157,16 @@ def iteration_items(conn: sqlite3.Connection, iteration_id: int) -> list[dict]:
 def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool = True) -> dict:
     project = conn.execute("SELECT * FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
     items = iteration_items(conn, row["id"]) if with_items else []
-    planned = [i for i in items if not i["is_extra"]]
-    extras = [i for i in items if i["is_extra"]]
-    limit = int(project["item_limit"]) if project else 16
-    min_fill = int(project["min_fill"]) if project else 5
+    # 条数统计独立于是否加载明细，避免列表接口（with_items=False）显示为 0。
+    count_row = conn.execute(
+        "SELECT COUNT(*) AS total, "
+        "COALESCE(SUM(CASE WHEN is_extra = 0 THEN 1 ELSE 0 END), 0) AS planned, "
+        "COALESCE(SUM(CASE WHEN is_extra = 1 THEN 1 ELSE 0 END), 0) AS extra "
+        "FROM iteration_items WHERE iteration_id = ?",
+        (row["id"],),
+    ).fetchone()
     reviewer = member_summary(conn, row["reviewer_member_id"])
+    reviewed_by = member_summary(conn, row["reviewed_by_member_id"] or row["reviewer_member_id"])
     executor = member_summary(conn, row["executor_member_id"])
     owner = member_summary(conn, row["executor_owner_member_id"])
     progress_by = member_summary(conn, row["progress_by_member_id"])
@@ -192,6 +199,16 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "comment": row["review_comment"],
             "reject_type": row["review_reject_type"],
             "at": row["review_at"],
+            "mode": row["review_mode"] or ("HUMAN" if row["review_at"] else None),
+            "agent": member_summary(conn, row["review_agent_member_id"]),
+            "owner": member_summary(conn, row["review_owner_member_id"]),
+            "reviewed_by": reviewed_by,
+            "confirmation_note": row["review_confirmation_note"],
+            "scope_changes": load_json(row["review_scope_changes"], []),
+            "self_review": bool(
+                row["review_at"] and reviewed_by and row["created_by"]
+                and reviewed_by["member_id"] == row["created_by"]
+            ),
         },
         "executor": executor,
         "executor_owner": owner,
@@ -244,14 +261,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "created_by": member_summary(conn, row["created_by"]),
         "created_at": row["created_at"],
         "counts": {
-            "total": len(items),
-            "planned": len(planned),
-            "extra": len(extras),
-            "limit": limit,
-            "min_fill": min_fill,
-            "over_limit": max(0, len(items) - limit),
-            "below_min": max(0, min_fill - len(items)),
-            "can_submit_review": min_fill <= len(items) <= limit,
+            "total": int(count_row["total"]),
+            "planned": int(count_row["planned"]),
+            "extra": int(count_row["extra"]),
         },
         "items": items,
         "takeable": row["status"] == "APPROVED",
@@ -263,11 +275,12 @@ def project_row(row: sqlite3.Row) -> dict:
         "project_key": row["project_key"],
         "name": row["name"],
         "timezone": row["timezone"],
-        "item_limit": row["item_limit"],
-        "min_fill": row["min_fill"],
         "strategy_version": row["strategy_version"],
         "status": row["status"],
         "access_mode": row["access_mode"],
+        "allow_iteration_review_proxy": bool(row["allow_iteration_review_proxy"]),
+        "allow_completion_confirm_proxy": bool(row["allow_completion_confirm_proxy"]),
+        "allow_self_review": bool(row["allow_self_review"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }
@@ -291,13 +304,16 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
         return actions
     is_executor = iteration.get("executor") and iteration["executor"]["member_id"] == principal.member_id
     is_owner = iteration.get("executor_owner") and iteration["executor_owner"]["member_id"] == principal.member_id
+    is_creator = iteration.get("created_by") and iteration["created_by"]["member_id"] == principal.member_id
     if status == "DRAFT":
-        if principal.is_admin or principal.has("requirement_admin") or principal.has("executor"):
+        if is_creator or principal.is_admin or principal.has(ROLE_REQUIREMENT_ADMIN):
             actions.append("SUBMIT_REVIEW")
+            actions.append("ADD_ITEMS")
     if status == "PENDING_REVIEW":
-        reviewer = iteration.get("reviewer")
-        if reviewer and reviewer["member_id"] == principal.member_id:
+        if principal.is_admin or principal.has(ROLE_REVIEWER):
             actions.append("REVIEW")
+        if is_creator or principal.is_admin or principal.has(ROLE_REQUIREMENT_ADMIN):
+            actions.append("ADD_ITEMS")
     if status == "APPROVED" and (principal.is_admin or principal.has("executor")):
         actions.append("TAKE")
     if status == "IN_EXECUTION":

@@ -58,7 +58,6 @@ def main() -> None:
     reviewer = login("reviewer")
     dev = login("dev")
     members = human(admin, "GET", f"/api/projects/{PROJECT}/members")
-    reviewer_id = next(m["member_id"] for m in members if m["name"] == "李静")
     dev_id = next(m["member_id"] for m in members if m["name"] == "王涛")
 
     step("1. 客户通过公开反馈入口提交问题")
@@ -99,10 +98,9 @@ def main() -> None:
     print("迭代:", iteration_no, "条目数:", c3["data"]["counts"]["total"],
           "未入选说明:", len(c3["data"]["draft_notes"]))
 
-    step("5. 提交评审并指定评审人")
-    human(admin, "POST", f"/api/iterations/{iteration_no}/submit-review",
-          json={"reviewer_member_id": reviewer_id})
-    print("评审人: 李静")
+    step("5. 提交评审（不指定评审人）")
+    human(admin, "POST", f"/api/iterations/{iteration_no}/submit-review", json={})
+    print("由具备评审权限的成员评审（示例：李静）")
 
     step("6. 评审通过")
     approved = human(reviewer, "POST", f"/api/iterations/{iteration_no}/review",
@@ -238,12 +236,12 @@ def main() -> None:
     raw_response.raise_for_status()
     print("原文下载长度:", len(raw_response.text), "首行:", raw_response.text.splitlines()[0])
 
-    step("16. 校验：项目已无未闭环迭代，概览已随发布刷新")
+    step("16. 校验：项目当前无执行中迭代，概览已随发布刷新")
     overview = human(admin, "GET", f"/api/projects/{PROJECT}/overview")
-    print("当前未闭环迭代:", overview["current_iteration"])
+    print("当前活跃迭代:", overview["current_iteration"])
     progress = human(admin, "GET", f"/api/projects/{PROJECT}/progress-overview")
     print("最近发布:", [row["iteration_no"] for row in progress["snapshot"]["recent_releases"]])
-    print("未闭环迭代数:", progress["snapshot"]["open_iteration_count"],
+    print("活跃迭代数:", progress["snapshot"]["open_iteration_count"],
           "池内积压:", progress["snapshot"]["backlog_count"])
     assert any(row["iteration_no"] == iteration_no for row in progress["snapshot"]["recent_releases"]), \
         "发布后概览应刷新并包含本次迭代"
