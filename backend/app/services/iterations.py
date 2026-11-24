@@ -14,6 +14,7 @@ from ..constants import (
     REPORT_SECTION_ALIASES,
     REPORT_SECTIONS,
     ROLE_ADMIN,
+    ROLE_EXECUTOR,
     ROLE_REVIEWER,
     STAGE_LABELS,
     quadrant_of,
@@ -21,6 +22,7 @@ from ..constants import (
 from ..database import next_seq
 from . import images as image_service
 from ..services import memory as memory_service
+from .system import system_audit
 from ..store import (
     audit,
     ensure_no_open_iteration,
@@ -36,6 +38,17 @@ from ..store import (
 
 def _project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
     return conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+
+
+def ensure_executor_present(iteration: sqlite3.Row) -> None:
+    """执行主理缺失期间拒绝该迭代的写操作，直到超管指派新主理或中止迭代。"""
+    if iteration["executor_missing_at"]:
+        raise ApiError(
+            "EXECUTOR_MISSING",
+            "该迭代的执行主理已缺失，等待超管指派新主理或中止迭代",
+            409,
+            {"iteration_no": iteration["iteration_no"], "missing_at": iteration["executor_missing_at"]},
+        )
 
 
 def _iteration_items_rows(conn: sqlite3.Connection, iteration_id: int) -> list[sqlite3.Row]:
@@ -379,6 +392,7 @@ def take_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) 
 def switch_stage(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, stage: str) -> sqlite3.Row:
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，阶段不可编辑", 409, {"status": iteration["status"]})
+    ensure_executor_present(iteration)
     if stage != "INTEGRATING":
         raise ApiError("INVALID_STAGE", "阶段只能单向切换到「联调自测」", 400)
     if principal.member_id not in (iteration["executor_member_id"], iteration["executor_owner_member_id"]):
@@ -399,6 +413,7 @@ def update_progress(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
                     expected_updated_at: str | None = None, executor_only: bool = False) -> dict:
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能写入进展", 409, {"status": iteration["status"]})
+    ensure_executor_present(iteration)
     if executor_only and principal.member_id != iteration["executor_member_id"]:
         raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以写入进展", 403)
     text = (text or "").strip()
@@ -422,20 +437,47 @@ def update_progress(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
             "previous_progress": previous}
 
 
-def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) -> sqlite3.Row:
+def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                       payload: dict | None = None) -> sqlite3.Row:
+    """确认研发完成。
+
+    自然人本人确认记为 HUMAN；执行主理的 Agent 可代其所属自然人确认，但必须显式提供
+    所属自然人的明确确认证据（owner_confirmed=true 且 owner_confirmation_note 非空），
+    并记为 AGENT_PROXY，便于审计区分「代确认」与「本人点击」。
+    """
+    payload = payload or {}
+    ensure_executor_present(iteration)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能确认研发完成", 409,
                        {"status": iteration["status"]})
     owner_id = iteration["executor_owner_member_id"]
-    if principal.member_id != owner_id:
-        raise ApiError("FORBIDDEN", "只有执行主理的所属人可以确认研发完成", 403)
+    if principal.is_agent:
+        if principal.member_id != iteration["executor_member_id"]:
+            raise ApiError("FORBIDDEN", "只有本迭代执行主理可以代为确认研发完成", 403)
+        if principal.owner_member_id != owner_id:
+            raise ApiError("FORBIDDEN", "Agent 只能代其所属自然人确认研发完成", 403)
+        if payload.get("owner_confirmed") is not True:
+            raise ApiError("OWNER_CONFIRMATION_REQUIRED",
+                           "须所属自然人在会话中明确表示确认研发验收完成后，Agent 才能代为确认", 409)
+        note = str(payload.get("owner_confirmation_note") or "").strip()
+        if not note:
+            raise ApiError("OWNER_CONFIRMATION_REQUIRED", "代确认须记录所属自然人的明确确认表述", 400)
+        mode, agent_member_id, confirm_note = "AGENT_PROXY", principal.member_id, note
+    else:
+        if principal.member_id != owner_id:
+            raise ApiError("FORBIDDEN", "只有执行主理的所属人可以确认研发完成", 403)
+        mode, agent_member_id, confirm_note = "HUMAN", None, None
     now = utcnow()
     conn.execute(
-        "UPDATE iterations SET completion_confirmed_by = ?, completion_confirmed_at = ?, updated_at = ? WHERE id = ?",
-        (principal.member_id, now, now, iteration["id"]),
+        "UPDATE iterations SET completion_confirmed_by = ?, completion_confirmed_at = ?, "
+        "completion_confirm_mode = ?, completion_confirm_agent_member_id = ?, "
+        "completion_confirm_owner_member_id = ?, completion_confirm_note = ?, updated_at = ? WHERE id = ?",
+        (principal.member_id, now, mode, agent_member_id, owner_id, confirm_note, now, iteration["id"]),
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_completion_confirm", "iteration",
-          iteration["iteration_no"], None, {"confirmed_by": principal.member_id, "confirmed_at": now})
+          iteration["iteration_no"], None,
+          {"mode": mode, "confirmed_by": principal.member_id, "agent_member_id": agent_member_id,
+           "owner_member_id": owner_id, "note": confirm_note, "confirmed_at": now})
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
@@ -547,6 +589,7 @@ def report_payload(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
 
 
 def append_report_revision(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> dict:
+    ensure_executor_present(iteration)
     if not iteration["completion_report"]:
         raise ApiError("REPORT_NOT_FOUND", "该迭代还没有完成报告", 404)
     if iteration["status"] not in ("DEV_DONE", "RELEASED"):
@@ -587,6 +630,7 @@ def append_report_revision(conn: sqlite3.Connection, principal, iteration: sqlit
 
 
 def complete_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> sqlite3.Row:
+    ensure_executor_present(iteration)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "只有执行中的迭代可以上报研发完成", 409,
                        {"status": iteration["status"]})
@@ -617,9 +661,13 @@ def complete_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.R
         "UPDATE work_items SET status = 'DONE', updated_at = ? WHERE iteration_id = ? AND status = 'SCHEDULED'",
         (now, iteration["id"]),
     )
+    confirm_mode = iteration["completion_confirm_mode"] or "HUMAN"
     audit(conn, iteration["project_id"], principal.member_id, "iteration_complete", "iteration",
           iteration["iteration_no"], {"status": "IN_EXECUTION"},
-          {"status": "DEV_DONE", "confirmed_by": iteration["completion_confirmed_by"]})
+          {"status": "DEV_DONE", "confirmed_by": iteration["completion_confirmed_by"],
+           "confirm_mode": confirm_mode,
+           "confirm_agent_member_id": iteration["completion_confirm_agent_member_id"],
+           "confirm_owner_member_id": iteration["completion_confirm_owner_member_id"]})
     notify_project(conn, iteration["project_id"], "iteration_status",
                    f"迭代 {iteration['iteration_no']} 已研发完成，等待发布",
                    "iteration", iteration["iteration_no"])
@@ -630,6 +678,7 @@ def complete_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.R
 
 
 def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) -> sqlite3.Row:
+    ensure_executor_present(iteration)
     if iteration["status"] != "DEV_DONE":
         raise ApiError("INVALID_ITERATION_STATUS", "只有研发完成的迭代可以发布", 409,
                        {"status": iteration["status"]})
@@ -649,6 +698,7 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
 
 
 def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reason: str) -> sqlite3.Row:
+    ensure_executor_present(iteration)
     if iteration["status"] in ("RELEASED", "ABORTED"):
         raise ApiError("ITERATION_CLOSED", "迭代已发布或已中止，不能再中止", 409, {"status": iteration["status"]})
     reason = (reason or "").strip()
@@ -674,7 +724,125 @@ def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
+def missing_executor_iterations(conn: sqlite3.Connection) -> list[dict]:
+    """全系统「执行主理已缺失」的迭代，供超管指派新主理或中止。"""
+    rows = conn.execute(
+        "SELECT i.iteration_no, i.status, i.stage, i.executor_member_id, i.executor_missing_at, "
+        "i.executor_missing_reason, p.project_key, p.name AS project_name, "
+        "CASE WHEN m.deleted_at IS NOT NULL THEN m.name || '（已删除）' ELSE m.name END AS executor_name "
+        "FROM iterations i JOIN projects p ON p.id = i.project_id "
+        "LEFT JOIN members m ON m.id = i.executor_member_id "
+        "WHERE i.executor_missing_at IS NOT NULL ORDER BY i.id DESC"
+    ).fetchall()
+    return [
+        {
+            "iteration_no": r["iteration_no"],
+            "project_key": r["project_key"],
+            "project_name": r["project_name"],
+            "status": r["status"],
+            "stage": r["stage"],
+            "executor_member_id": r["executor_member_id"],
+            "executor_name": r["executor_name"],
+            "missing_at": r["executor_missing_at"],
+            "missing_reason": r["executor_missing_reason"],
+        }
+        for r in rows
+    ]
+
+
+def executor_candidates(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    """本项目内可接任执行主理的 Agent：启用且具备执行成员角色。"""
+    rows = conn.execute(
+        "SELECT m.*, o.name AS owner_name FROM members m LEFT JOIN members o ON o.id = m.owner_member_id "
+        "WHERE m.project_id = ? AND m.kind = 'agent' AND m.active = 1 AND m.removed_at IS NULL "
+        "ORDER BY m.id",
+        (project_id,),
+    ).fetchall()
+    return [
+        {
+            "member_id": int(r["id"]),
+            "name": r["name"],
+            "client_id": r["client_id"],
+            "owner_name": r["owner_name"],
+        }
+        for r in rows if ROLE_EXECUTOR in load_json(r["roles"], [])
+    ]
+
+
+def reassign_missing_executor(conn: sqlite3.Connection, actor_account_id: int, iteration: sqlite3.Row,
+                              member_id: int) -> sqlite3.Row:
+    if not iteration["executor_missing_at"]:
+        raise ApiError("EXECUTOR_NOT_MISSING", "该迭代的执行主理未缺失，无需指派", 409,
+                       {"iteration_no": iteration["iteration_no"]})
+    agent = conn.execute(
+        "SELECT * FROM members WHERE id = ? AND project_id = ? AND kind = 'agent'",
+        (member_id, iteration["project_id"]),
+    ).fetchone()
+    if not agent or not agent["active"] or agent["removed_at"]:
+        raise ApiError("INVALID_EXECUTOR", "只能指派本项目内启用的 Agent", 400, {"member_id": member_id})
+    if ROLE_EXECUTOR not in load_json(agent["roles"], []):
+        raise ApiError("INVALID_EXECUTOR", "该 Agent 不具备执行权限，不能担任执行主理", 400,
+                       {"member_id": member_id})
+    now = utcnow()
+    before = {"executor_member_id": iteration["executor_member_id"],
+              "executor_name": (conn.execute("SELECT name FROM members WHERE id = ?",
+                                             (iteration["executor_member_id"],)).fetchone() or {"name": None})["name"]}
+    conn.execute(
+        "UPDATE iterations SET executor_member_id = ?, executor_owner_member_id = ?, "
+        "executor_missing_at = NULL, executor_missing_reason = NULL, updated_at = ? WHERE id = ?",
+        (member_id, agent["owner_member_id"], now, iteration["id"]),
+    )
+    audit(conn, iteration["project_id"], None, "iteration_executor_reassign", "iteration",
+          iteration["iteration_no"], before,
+          {"executor_member_id": member_id, "executor_name": agent["name"],
+           "by_system_account_id": actor_account_id}, actor_account_id=actor_account_id)
+    system_audit(conn, actor_account_id, "iteration_executor_reassign", "iteration", iteration["iteration_no"],
+                 before, {"project_key": conn.execute("SELECT project_key FROM projects WHERE id = ?",
+                                                      (iteration["project_id"],)).fetchone()["project_key"],
+                          "executor_member_id": member_id, "executor_name": agent["name"]})
+    notify_project(conn, iteration["project_id"], "iteration_status",
+                   f"迭代 {iteration['iteration_no']} 已指派新的执行主理：{agent['name']}",
+                   "iteration", iteration["iteration_no"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
+def system_abort_iteration(conn: sqlite3.Connection, actor_account_id: int, iteration: sqlite3.Row,
+                           reason: str) -> sqlite3.Row:
+    """超管中止执行主理缺失的迭代：状态改为已中止并释放占用名额。"""
+    if not iteration["executor_missing_at"]:
+        raise ApiError("EXECUTOR_NOT_MISSING", "该迭代的执行主理未缺失，无需按缺失场景中止", 409,
+                       {"iteration_no": iteration["iteration_no"]})
+    if iteration["status"] in ("RELEASED", "ABORTED"):
+        raise ApiError("ITERATION_CLOSED", "迭代已发布或已中止，不能再中止", 409, {"status": iteration["status"]})
+    reason = (reason or "").strip()
+    if not reason:
+        raise ApiError("ABORT_REASON_REQUIRED", "中止须写明原因", 400)
+    now = utcnow()
+    conn.execute(
+        "UPDATE iterations SET status = 'ABORTED', abort_reason = ?, aborted_by = NULL, aborted_at = ?, "
+        "ended_at = ?, executor_missing_at = NULL, executor_missing_reason = NULL, updated_at = ? WHERE id = ?",
+        (reason, now, now, now, iteration["id"]),
+    )
+    conn.execute(
+        "UPDATE work_items SET status = 'PENDING', iteration_id = NULL, updated_at = ? "
+        "WHERE iteration_id = ? AND status IN ('PENDING', 'SCHEDULED')",
+        (now, iteration["id"]),
+    )
+    audit(conn, iteration["project_id"], None, "iteration_abort", "iteration", iteration["iteration_no"],
+          {"status": iteration["status"], "executor_missing": True},
+          {"status": "ABORTED", "reason": reason, "by": "super_admin",
+           "by_system_account_id": actor_account_id}, actor_account_id=actor_account_id)
+    system_audit(conn, actor_account_id, "iteration_abort", "iteration", iteration["iteration_no"],
+                 {"status": iteration["status"], "executor_missing": True},
+                 {"status": "ABORTED", "reason": reason})
+    notify_project(conn, iteration["project_id"], "iteration_status",
+                   f"迭代 {iteration['iteration_no']} 已由超管中止：{reason}",
+                   "iteration", iteration["iteration_no"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
 def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> sqlite3.Row:
+    ensure_executor_present(iteration)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "仅执行中的迭代可以登记条目", 409, {"status": iteration["status"]})
     if payload.get("agent_only") and principal.member_id != iteration["executor_member_id"]:
@@ -701,6 +869,7 @@ def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.R
 
 
 def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, item_no: str) -> sqlite3.Row:
+    ensure_executor_present(iteration)
     item = get_work_item(conn, iteration["project_id"], item_no)
     link = conn.execute(
         "SELECT * FROM iteration_items WHERE iteration_id = ? AND item_no = ?",

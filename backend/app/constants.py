@@ -10,7 +10,7 @@ ROLE_AGENT = "agent_member"
 ROLE_OBSERVER = "observer"
 
 ROLE_LABELS = {
-    ROLE_ADMIN: "项目管理员",
+    ROLE_ADMIN: "项目负责人",
     ROLE_REQUIREMENT_ADMIN: "需求管理员",
     ROLE_REVIEWER: "评审人",
     ROLE_EXECUTOR: "执行成员",
@@ -64,6 +64,7 @@ STAGE_LABELS = {
 SOURCE_LABELS = {
     "PUBLIC": "客户反馈",
     "MEMBER": "成员录入",
+    "ACCOUNT": "账号提交（非成员）",
     "FEEDBACK": "反馈转正",
     "AGENT": "Agent 代提交",
     "ITERATION_MEMBER": "迭代内提交（成员）",

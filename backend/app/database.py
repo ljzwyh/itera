@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,14 +34,133 @@ def init_db() -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(accounts)")}
+    if "system_role" not in account_columns:
+        conn.execute("ALTER TABLE accounts ADD COLUMN system_role TEXT")
+    if "org_unit_id" not in account_columns:
+        conn.execute("ALTER TABLE accounts ADD COLUMN org_unit_id INTEGER REFERENCES org_units(id)")
+    if "active" not in account_columns:
+        conn.execute("ALTER TABLE accounts ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+    # 系统内有且只有一个超管：部分唯一索引挡住第二个超管。
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_single_super_admin "
+        "ON accounts(system_role) WHERE system_role = 'super_admin'"
+    )
+
+    member_columns = {row["name"] for row in conn.execute("PRAGMA table_info(members)")}
+    # 移出项目与停用是两种状态：移出后置为已移除并从成员列表隐藏，停用仍保留在列表中。
+    if "removed_at" not in member_columns:
+        conn.execute("ALTER TABLE members ADD COLUMN removed_at TEXT")
+    # 账号被彻底删除后，成员记录保留为历史墓碑，deleted_at 用于展示「原名称（已删除）」。
+    if "deleted_at" not in member_columns:
+        conn.execute("ALTER TABLE members ADD COLUMN deleted_at TEXT")
+
+    system_audit_columns = {row["name"] for row in conn.execute("PRAGMA table_info(system_audit_logs)")}
+    # 审计操作人保存写入时的显示名快照，账号删除后仍能显示「原名称（已删除）」。
+    if "actor_name" not in system_audit_columns:
+        conn.execute("ALTER TABLE system_audit_logs ADD COLUMN actor_name TEXT")
+
+    # 项目审计也保存操作人快照：系统管理员在项目内执行动作时没有项目成员身份，
+    # 用 actor_account_id / actor_name 记录其系统账号，避免项目日志只显示「系统」。
+    audit_columns = {row["name"] for row in conn.execute("PRAGMA table_info(audit_logs)")}
+    if "actor_account_id" not in audit_columns:
+        conn.execute("ALTER TABLE audit_logs ADD COLUMN actor_account_id INTEGER")
+    if "actor_name" not in audit_columns:
+        conn.execute("ALTER TABLE audit_logs ADD COLUMN actor_name TEXT")
+    _backfill_audit_actors(conn)
+
+    project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
+    if "access_mode" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'CLOSED'")
+    feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
+    if "submitter_account_id" not in feedback_columns:
+        conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
+    if "creator_member_id" not in feedback_columns:
+        conn.execute("ALTER TABLE feedbacks ADD COLUMN creator_member_id INTEGER REFERENCES members(id)")
+    item_columns = {row["name"] for row in conn.execute("PRAGMA table_info(work_items)")}
+    if "submitter_account_id" not in item_columns:
+        conn.execute("ALTER TABLE work_items ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
+
     iteration_columns = {row["name"] for row in conn.execute("PRAGMA table_info(iterations)")}
     if "strategy_version" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1")
+    if "completion_confirm_mode" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_mode TEXT")
+    if "completion_confirm_agent_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_agent_member_id INTEGER REFERENCES members(id)")
+    if "completion_confirm_owner_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_owner_member_id INTEGER REFERENCES members(id)")
+    if "completion_confirm_note" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_note TEXT")
+    # 执行主理（Agent）随账号被删除后，迭代保留原状态但标记为「执行主理已缺失」。
+    if "executor_missing_at" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN executor_missing_at TEXT")
+    if "executor_missing_reason" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN executor_missing_reason TEXT")
     project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
     if "strategy_version" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1")
     if "status" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
+
+
+# 项目审计动作码 → 系统日志动作码：历史回填时按动作与对象匹配操作人。
+AUDIT_SYSTEM_ACTION_ALIASES = {
+    "member_dispatch": "project_member_dispatch",
+    "member_remove": "project_member_remove",
+}
+
+
+def _account_display_name(conn: sqlite3.Connection, account_id: int | None) -> str | None:
+    if not account_id:
+        return None
+    row = conn.execute(
+        "SELECT COALESCE(NULLIF(display_name, ''), username) AS name FROM accounts WHERE id = ?",
+        (account_id,),
+    ).fetchone()
+    return row["name"] if row else None
+
+
+def _backfill_audit_actors(conn: sqlite3.Connection) -> None:
+    """尽量为历史项目日志补回操作人：先用 payload 里的系统账号 ID，再按时间邻近匹配系统日志。"""
+    rows = conn.execute(
+        "SELECT id, action, object_id, created_at, before_value, after_value FROM audit_logs "
+        "WHERE actor_member_id IS NULL AND actor_name IS NULL"
+    ).fetchall()
+    for row in rows:
+        account_id = None
+        for raw in (row["after_value"], row["before_value"]):
+            if not raw:
+                continue
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict) and payload.get("by_system_account_id"):
+                try:
+                    account_id = int(payload["by_system_account_id"])
+                except (TypeError, ValueError):
+                    account_id = None
+                if account_id:
+                    break
+        name = _account_display_name(conn, account_id)
+        if not name:
+            system_action = AUDIT_SYSTEM_ACTION_ALIASES.get(row["action"], row["action"])
+            match = conn.execute(
+                "SELECT actor_name FROM system_audit_logs WHERE action = ? AND object_id = ? "
+                "AND actor_name IS NOT NULL "
+                "AND ABS(julianday(created_at) - julianday(?)) * 86400 <= 5 "
+                "ORDER BY id DESC LIMIT 1",
+                (system_action, row["object_id"], row["created_at"]),
+            ).fetchone()
+            if match:
+                name = match["actor_name"]
+                account_id = None
+        if name:
+            conn.execute(
+                "UPDATE audit_logs SET actor_account_id = ?, actor_name = ? WHERE id = ?",
+                (account_id, name, row["id"]),
+            )
 
 
 @contextmanager

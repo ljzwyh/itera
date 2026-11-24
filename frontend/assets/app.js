@@ -3,7 +3,7 @@
 /* ============================== 状态与基础工具 ============================== */
 
 const ROLE_LABELS = {
-  project_admin: '项目管理员',
+  project_admin: '项目负责人',
   requirement_admin: '需求管理员',
   reviewer: '评审人',
   executor: '执行成员',
@@ -11,9 +11,22 @@ const ROLE_LABELS = {
   observer: '观察者',
 };
 
+/* 角色说明：按后端实际生效的权限撰写，面向非技术成员，用于分配角色时随选项展示。 */
+const ROLE_HINTS = {
+  project_admin: '项目内最高权限：安排成员角色、启停成员、签发 Agent 凭据、修改项目设置，并统筹迭代与发布；派遣或移出成员、改派负责人需系统管理员操作。',
+  requirement_admin: '负责需求侧：把反馈转正为需求或 BUG、结案反馈、关闭或合并条目，也能创建迭代并提交评审。',
+  reviewer: '负责评审：被指定为某轮迭代的评审人后，决定通过或驳回；也可以提交反馈与条目。',
+  executor: '承接并执行迭代：接取迭代、推进阶段、提交进度与评审、确认研发完成。',
+  observer: '只读旁观：仅能查看，不能提交或修改任何内容；如果同时还拥有其他角色，观察者不会削弱那些角色的能力。',
+};
+
 const ITERATION_CLASS = {
   DRAFT: 'gray', PENDING_REVIEW: 'amber', APPROVED: 'blue', IN_EXECUTION: 'green',
   DEV_DONE: 'purple', RELEASED: 'green', ABORTED: 'red',
+};
+const ITERATION_LABEL = {
+  DRAFT: '草案', PENDING_REVIEW: '待评审', APPROVED: '已通过', IN_EXECUTION: '执行中',
+  DEV_DONE: '研发完成', RELEASED: '已发布', ABORTED: '已中止',
 };
 const FEEDBACK_CLASS = {
   RECEIVED: 'amber', TRIAGING: 'blue', NEED_INFO: 'amber', PROMOTED: 'green', CLOSED: 'gray',
@@ -72,6 +85,368 @@ function badge(text, cls) {
   return `<span class="badge ${cls || 'gray'}">${esc(text)}</span>`;
 }
 
+/* 角色徽标：悬停展示该角色的一句话说明，文案与分配角色弹窗一致。 */
+function roleBadge(key, label, cls) {
+  const hint = ROLE_HINTS[key];
+  return `<span class="badge ${cls || 'gray'}"${hint ? ` title="${esc(hint)}"` : ''}>${esc(label)}</span>`;
+}
+
+/* ============================== 日志叙述 ============================== */
+
+const AUDIT_OBJECT_LABELS = {
+  project: '项目', account: '账号', org_unit: '组织节点', member: '成员',
+  iteration: '迭代', work_item: '需求/BUG', feedback: '反馈',
+  project_memory: '项目记忆', project_overview: '项目概览', image: '附件',
+  migration: '迁移报告', strategy_version: '策略版本', content_version: '内容版本',
+};
+
+const AUDIT_STATUS_LABELS = {
+  ...ITERATION_LABEL,
+  RECEIVED: '待处理', TRIAGING: '处理中', NEED_INFO: '待补充', PROMOTED: '已转正',
+  CLOSED: '已关闭', PENDING: '待排期', SCHEDULED: '已排期', DONE: '已完成',
+  pending: '待确认', active: '已生效', superseded: '已被替代', rejected: '已驳回',
+};
+
+const AUDIT_STAGE_LABELS = { IN_DEV: '开发中', INTEGRATING: '集成中', READY_RELEASE: '待发布' };
+const AUDIT_MIGRATION_RESULTS = { COMPLETED: '完成', FAILED: '失败', RUNNING: '进行中' };
+
+const systemLogState = { page: 1, size: 20, start: '', end: '', items: [], total: 0 };
+const projectLogState = { page: 1, size: 20, start: '', end: '', items: [], total: 0, projectKey: '' };
+
+function auditActor(row) {
+  const name = row.actor_name || '系统管理员（账号不可考）';
+  return row.actor_kind === 'agent' && row.actor_owner_name
+    ? `${name}（负责人 ${row.actor_owner_name}）` : name;
+}
+
+function auditObjectLabel(type) {
+  return AUDIT_OBJECT_LABELS[type] || '对象';
+}
+
+function auditStatus(value) {
+  return AUDIT_STATUS_LABELS[value] || value || '—';
+}
+
+function auditRoles(list) {
+  return (list || []).map((r) => ROLE_LABELS[r] || r).join('、') || '无角色';
+}
+
+function auditCount(value) {
+  return Number(value) || 0;
+}
+
+function auditSentence(row) {
+  const build = AUDIT_SENTENCES[row.action];
+  const actor = auditActor(row);
+  if (!build) return `${actor} 在${auditObjectLabel(row.object_type)}上执行了一项操作`;
+  try {
+    return build(row, actor);
+  } catch (err) {
+    return `${actor} 在${auditObjectLabel(row.object_type)}上执行了一项操作`;
+  }
+}
+
+const AUDIT_SENTENCES = {
+  // ---------- 系统级 ----------
+  super_admin_create: (r, a) => `${a} 创建了超级管理员账号「${(r.after || {}).username || r.object_id}」`,
+  super_admin_promote: (r, a) => `${a} 把账号「${(r.after || {}).username || r.object_id}」升级为超级管理员`,
+  super_admin_sync: (r, a) => `${a} 按部署配置同步了超管账号「${(r.after || {}).username || r.object_id}」的登录凭据与显示名`,
+  super_admin_rename: (r, a) => `${a} 把超级管理员的显示名统一为「${(r.after || {}).display_name || '超管'}」`,
+  account_create: (r, a) => {
+    const after = r.after || {};
+    const role = after.system_role === 'sub_admin' ? '子管理员' : '普通';
+    return `${a} 创建了${role}账号「${after.username || r.object_id}」`;
+  },
+  account_update: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    const changes = [];
+    if (before.display_name !== after.display_name) {
+      changes.push(`显示名由「${before.display_name || '—'}」改为「${after.display_name}」`);
+    }
+    if ((before.system_role || null) !== (after.system_role || null)) {
+      changes.push(`系统角色由「${systemRoleLabel(before.system_role)}」改为「${systemRoleLabel(after.system_role)}」`);
+    }
+    if ((before.org_unit_id || null) !== (after.org_unit_id || null)) changes.push('调整了所属组织');
+    return `${a} 修改了账号「${after.username || r.object_id}」${changes.length ? `：${changes.join('；')}` : '的资料'}`;
+  },
+  account_password_reset: (r, a) => `${a} 重置了账号「${(r.after || {}).username || `#${r.object_id}`}」的登录密码`,
+  account_toggle: (r, a) => {
+    const after = r.after || {};
+    return `${a} ${after.active ? '启用了' : '停用了'}账号「${after.username || `#${r.object_id}`}」`;
+  },
+  account_delete: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    const parts = [];
+    if (auditCount(after.agent_count)) parts.push(`一并删除 ${auditCount(after.agent_count)} 个 Agent`);
+    if (auditCount(after.memberships_removed)) parts.push(`退出 ${auditCount(after.memberships_removed)} 个项目`);
+    if (auditCount(after.projects_taken_over)) parts.push(`接管 ${auditCount(after.projects_taken_over)} 个项目`);
+    return `${a} 彻底删除了账号「${before.display_name || before.username || `#${r.object_id}`}」${parts.length ? `，${parts.join('，')}` : ''}`;
+  },
+  org_unit_create: (r, a) => `${a} 新建了组织节点「${(r.after || {}).name || r.object_id}」`,
+  org_unit_update: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    return before.name !== after.name
+      ? `${a} 把组织节点「${before.name}」改名为「${after.name}」`
+      : `${a} 调整了组织节点「${after.name}」的上级归属`;
+  },
+  org_unit_delete: (r, a) => `${a} 删除了组织节点「${(r.before || {}).name || r.object_id}」`,
+  migration_run: (r, a) => `${a} 重新执行了账号模型迁移，结果：${AUDIT_MIGRATION_RESULTS[(r.after || {}).status] || (r.after || {}).status || '未知'}`,
+  project_create: (r, a) => {
+    const after = r.after || {};
+    return `${a} 创建了项目「${after.name || r.object_id}」（${after.project_key || r.object_id}）`;
+  },
+  project_delete: (r, a) => {
+    const before = r.before || {};
+    const rows = before.rows || {};
+    const parts = [];
+    if (auditCount(rows.feedbacks)) parts.push(`${auditCount(rows.feedbacks)} 条反馈`);
+    if (auditCount(rows.work_items)) parts.push(`${auditCount(rows.work_items)} 条需求/BUG`);
+    if (auditCount(rows.iterations)) parts.push(`${auditCount(rows.iterations)} 轮迭代`);
+    if (auditCount(rows.members)) parts.push(`${auditCount(rows.members)} 名成员`);
+    return `${a} 彻底删除了项目「${before.name || r.object_id}」${parts.length ? `，清理 ${parts.join('、')}` : ''}`;
+  },
+  project_member_dispatch: (r, a) => {
+    const after = r.after || {};
+    const added = auditCount((after.added_account_ids || []).length);
+    const back = auditCount((after.reactivated_account_ids || []).length);
+    const parts = [];
+    if (added) parts.push(`新增 ${added} 名`);
+    if (back) parts.push(`恢复 ${back} 名`);
+    return `${a} 向项目「${r.object_id}」派遣了成员${parts.length ? `（${parts.join('，')}）` : ''}`;
+  },
+  project_member_remove: (r, a) => {
+    const before = r.before || {};
+    return `${a} 把成员「${before.name || `#${r.object_id}`}」移出项目「${before.project_key || '—'}」`;
+  },
+  project_owner_change: (r, a) => {
+    const after = r.after || {};
+    return `${a} 把项目「${r.object_id}」负责人改派为「${after.owner_name || `账号 #${after.owner_account_id}`}」`;
+  },
+  project_archive: (r, a) => `${a} 归档了项目「${r.object_id}」，项目转为只读`,
+  project_restore: (r, a) => `${a} 恢复了项目「${r.object_id}」，项目重新可写`,
+  iteration_executor_reassign: (r, a) => {
+    const after = r.after || {};
+    const project = after.project_key ? `项目「${after.project_key}」的` : '';
+    return `${a} 为${project}迭代「${r.object_id}」指派了新的执行主理「${after.executor_name || '—'}」`;
+  },
+  iteration_abort: (r, a) => {
+    const after = r.after || {};
+    return `${a} 中止了迭代「${r.object_id}」${after.reason ? `，原因：${after.reason}` : ''}`;
+  },
+
+  // ---------- 项目内 ----------
+  member_create: (r, a) => `${a} 新增了一名项目成员`,
+  member_dispatch: (r, a) => {
+    const after = r.after || {};
+    const added = auditCount((after.added_account_ids || []).length);
+    const back = auditCount((after.reactivated_account_ids || []).length);
+    const parts = [];
+    if (added) parts.push(`新增 ${added} 名`);
+    if (back) parts.push(`恢复 ${back} 名`);
+    return `${a} 向项目派遣了成员${parts.length ? `（${parts.join('，')}）` : ''}`;
+  },
+  member_remove: (r, a) => `${a} 把成员「${(r.before || {}).name || `#${r.object_id}`}」移出项目`,
+  member_toggle: (r, a) => {
+    const after = r.after || {};
+    return `${a} ${after.active ? '启用了' : '停用了'}成员「${after.name || `#${r.object_id}`}」`;
+  },
+  member_roles_update: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    return `${a} 把成员「#${r.object_id}」的角色由「${auditRoles(before.roles)}」调整为「${auditRoles(after.roles)}」`;
+  },
+  agent_role_update: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    return `${a} 把 Agent「#${r.object_id}」的可授予角色由「${auditRoles(before.roles)}」调整为「${auditRoles(after.roles)}」`;
+  },
+  agent_credential_issue: (r, a) => {
+    const after = r.after || {};
+    return `${a} 签发了 Agent「${after.name || `#${r.object_id}`}」的接入凭据`;
+  },
+  agent_credential_rotate: (r, a) => {
+    const after = r.after || {};
+    return `${a} 轮换了 Agent「#${r.object_id}」的接入凭据${after.client_id ? `（${after.client_id}）` : ''}`;
+  },
+  project_settings_update: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    const fields = { item_limit: '迭代条目上限', min_fill: '最少填充率', strategy_version: '策略版本', access_mode: '访问模式' };
+    const changes = Object.keys(fields)
+      .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
+      .map((key) => `${fields[key]}由「${before[key] ?? '—'}」改为「${after[key] ?? '—'}」`);
+    return `${a} 修改了项目设置${changes.length ? `：${changes.join('；')}` : ''}`;
+  },
+  image_upload: (r, a) => {
+    const after = r.after || {};
+    return `${a} 为${auditObjectLabel(r.object_type)}「${r.object_id}」上传了图片「${after.original_name || `#${after.image_id}`}」`;
+  },
+  image_delete: (r, a) => `${a} 删除了${auditObjectLabel(r.object_type)}「${r.object_id}」的图片 #${(r.before || {}).image_id}`,
+  memory_propose: (r, a) => {
+    const after = r.after || {};
+    const pending = after.status === 'pending' ? '，等待确认' : '，已生效';
+    return `${a} 提出了一条项目记忆「${r.object_id}」${pending}`;
+  },
+  memory_supersede: (r, a) => {
+    const after = r.after || {};
+    return `${a} 更新了项目记忆：旧记忆「${r.object_id}」被新记忆「${after.superseded_by || '—'}」取代`;
+  },
+  memory_confirm: (r, a) => `${a} 确认了项目记忆「${r.object_id}」生效`,
+  memory_reject: (r, a) => `${a} 驳回了项目记忆「${r.object_id}」${(r.after || {}).reason ? `，原因：${(r.after || {}).reason}` : ''}`,
+  overview_update: (r, a) => `${a} 更新了项目概览`,
+  iteration_create: (r, a) => {
+    const items = ((r.after || {}).items || []).length;
+    return `${a} 创建了迭代「${r.object_id}」${items ? `，纳入 ${items} 个条目` : ''}`;
+  },
+  iteration_submit_review: (r, a) => `${a} 把迭代「${r.object_id}」提交评审`,
+  iteration_review: (r, a) => {
+    const after = r.after || {};
+    if (after.status === 'APPROVED') {
+      return `${a} 评审通过了迭代「${r.object_id}」${after.comment ? `，意见：${after.comment}` : ''}`;
+    }
+    return `${a} 驳回了迭代「${r.object_id}」${after.reject_type ? `（类型：${after.reject_type}）` : ''}${after.comment ? `，意见：${after.comment}` : ''}`;
+  },
+  iteration_take: (r, a) => `${a} 接取了迭代「${r.object_id}」，开始执行`,
+  iteration_stage_change: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    return `${a} 把迭代「${r.object_id}」的阶段由「${AUDIT_STAGE_LABELS[before.stage] || before.stage || '—'}」推进到「${AUDIT_STAGE_LABELS[after.stage] || after.stage || '—'}」`;
+  },
+  iteration_progress_update: (r, a) => `${a} 更新了迭代「${r.object_id}」的执行进度`,
+  iteration_completion_confirm: (r, a) => `${a} 确认了迭代「${r.object_id}」的研发完成`,
+  iteration_report_revise: (r, a) => `${a} 追加了迭代「${r.object_id}」的报告修订`,
+  iteration_complete: (r, a) => `${a} 完成迭代「${r.object_id}」的研发`,
+  iteration_release: (r, a) => `${a} 发布了迭代「${r.object_id}」，迭代闭环`,
+  iteration_item_add: (r, a) => {
+    const after = r.after || {};
+    return `${a} 把${auditObjectLabel(r.object_type)}「${r.object_id}」加入迭代「${after.iteration_no || '—'}」`;
+  },
+  iteration_item_remove: (r, a) => {
+    const before = r.before || {};
+    return `${a} 从迭代「${before.iteration_no || '—'}」移除了条目「${r.object_id}」`;
+  },
+  feedback_create: (r, a) => `${a} 提交了反馈「${r.object_id}」`,
+  feedback_status_change: (r, a) => {
+    const before = r.before || {};
+    const after = r.after || {};
+    return `${a} 把反馈「${r.object_id}」的状态由「${auditStatus(before.status)}」调整为「${auditStatus(after.status)}」`;
+  },
+  feedback_close: (r, a) => `${a} 关闭了反馈「${r.object_id}」${(r.after || {}).reason ? `，原因：${(r.after || {}).reason}` : ''}`,
+  feedback_promote: (r, a) => `${a} 把反馈「${r.object_id}」转正为需求/BUG「${(r.after || {}).promoted_to || '—'}」`,
+  work_item_create: (r, a) => {
+    const after = r.after || {};
+    return `${a} 新建了需求/BUG「${r.object_id}」${after.source === 'FEEDBACK' && after.source_feedback ? `（来自反馈「${after.source_feedback}」）` : ''}`;
+  },
+  work_item_close: (r, a) => `${a} 关闭了需求/BUG「${r.object_id}」${(r.after || {}).reason ? `，原因：${(r.after || {}).reason}` : ''}`,
+  work_item_mark_duplicate: (r, a) => `${a} 把需求/BUG「${r.object_id}」合并到「${(r.after || {}).merged_into || '—'}」`,
+  evaluation_write: (r, a) => `${a} 为${auditObjectLabel(r.object_type)}「${r.object_id}」写了一条评估`,
+  work_item_update: (r, a) => `${a} 修改了需求/BUG「${r.object_id}」的资料`,
+  feedback_update: (r, a) => `${a} 修改了反馈「${r.object_id}」的资料`,
+  work_item_restore: (r, a) => `${a} 把需求/BUG「${r.object_id}」恢复到历史版本`,
+  feedback_restore: (r, a) => `${a} 把反馈「${r.object_id}」恢复到历史版本`,
+};
+
+function logQuery(filter) {
+  const params = new URLSearchParams({ page: String(filter.page), page_size: String(filter.size) });
+  if (filter.start) params.set('start', new Date(`${filter.start}T00:00:00`).toISOString());
+  if (filter.end) params.set('end', new Date(`${filter.end}T23:59:59.999`).toISOString());
+  return params.toString();
+}
+
+function logDateValue(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function logFilterOf(scope) {
+  return scope === 'system' ? systemLogState : projectLogState;
+}
+
+function logCellHtml(row) {
+  const raw = (row.before || row.after)
+    ? `<details class="log-raw"><summary>原始字段</summary><pre>${esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>`
+    : '';
+  return `<div class="log-text">${esc(auditSentence(row))}</div>
+    <div class="log-meta">动作码 ${esc(row.action)} · 对象 ${esc(row.object_type)}/${esc(row.object_id)}</div>${raw}`;
+}
+
+function logPanelHtml(scope) {
+  const filter = logFilterOf(scope);
+  const pages = Math.max(1, Math.ceil(filter.total / filter.size));
+  const from = filter.total ? (filter.page - 1) * filter.size + 1 : 0;
+  const to = Math.min(filter.page * filter.size, filter.total);
+  const rows = filter.items.length
+    ? filter.items.map((row) => `<tr>
+        <td class="nowrap">${fmtTime(row.created_at)}</td>
+        <td>${logCellHtml(row)}</td>
+      </tr>`).join('')
+    : `<tr><td colspan="2">${empty(scope === 'system' ? '暂无系统日志' : '暂无操作记录', '调整日期范围或清空筛选后重试。')}</td></tr>`;
+  return `<div class="log-tools">
+      <div class="log-dates">
+        <label class="log-date">从 <input type="date" id="${scope}-log-start" value="${filter.start}"></label>
+        <label class="log-date">到 <input type="date" id="${scope}-log-end" value="${filter.end}"></label>
+        <button class="btn sm ghost" data-log-quick="today">今天</button>
+        <button class="btn sm ghost" data-log-quick="7">近 7 天</button>
+        <button class="btn sm ghost" data-log-quick="30">近 30 天</button>
+        <button class="btn sm ghost" data-log-clear="1">清空</button>
+      </div>
+      <div class="log-pager">
+        <span class="hint">第 ${from}-${to} 条 / 共 ${filter.total} 条 · 第 ${filter.page}/${pages} 页</span>
+        <button class="btn sm ghost" data-log-page="prev" ${filter.page <= 1 ? 'disabled' : ''}>上一页</button>
+        <button class="btn sm ghost" data-log-page="next" ${filter.page >= pages ? 'disabled' : ''}>下一页</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th class="nowrap">时间</th><th>操作记录</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
+async function refreshLog(scope) {
+  const filter = logFilterOf(scope);
+  const path = scope === 'system'
+    ? '/api/system/audit'
+    : `/api/projects/${encodeURIComponent(state.projectKey)}/audit`;
+  const data = await api(`${path}?${logQuery(filter)}`);
+  filter.items = data.items;
+  filter.total = data.total;
+  filter.page = data.page;
+  filter.size = data.page_size;
+  const panel = scope === 'system' ? $('#system-log-panel') : $('#project-log-panel');
+  if (panel) panel.innerHTML = logPanelHtml(scope);
+  bindLogControls(scope);
+}
+
+function bindLogControls(scope) {
+  const filter = logFilterOf(scope);
+  const panel = scope === 'system' ? $('#system-log-panel') : $('#project-log-panel');
+  if (!panel) return;
+  const apply = (patch) => {
+    Object.assign(filter, patch);
+    if (patch.page === undefined) filter.page = 1;
+    refreshLog(scope).catch(errorToast);
+  };
+  const startEl = $(`#${scope}-log-start`, panel);
+  const endEl = $(`#${scope}-log-end`, panel);
+  if (startEl) startEl.addEventListener('change', () => apply({ start: startEl.value }));
+  if (endEl) endEl.addEventListener('change', () => apply({ end: endEl.value }));
+  panel.querySelectorAll('[data-log-quick]').forEach((btn) => btn.addEventListener('click', () => {
+    const kind = btn.dataset.logQuick;
+    const end = new Date();
+    const start = new Date();
+    if (kind !== 'today') start.setDate(end.getDate() - (Number(kind) - 1));
+    apply({ start: logDateValue(start), end: logDateValue(end) });
+  }));
+  const clearBtn = panel.querySelector('[data-log-clear]');
+  if (clearBtn) clearBtn.addEventListener('click', () => apply({ start: '', end: '' }));
+  panel.querySelectorAll('[data-log-page]').forEach((btn) => btn.addEventListener('click', () => {
+    apply({ page: filter.page + (btn.dataset.logPage === 'next' ? 1 : -1) });
+  }));
+}
+
 /* Markdown 渲染：本地打包 marked + DOMPurify，支持 GFM 表格与代码块 */
 function renderMarkdown(source) {
   const text = String(source || '').replace(/\r\n?/g, '\n');
@@ -105,6 +480,16 @@ function executorCell(row) {
     return `<div class="cell-title">${esc(row.executor.name)}</div><div class="cell-sub">负责人 ${esc(row.executor.owner_name || (row.executor_owner && row.executor_owner.name) || '—')}</div>`;
   }
   return esc(row.executor.name);
+}
+
+function completionConfirmTitle(cc) {
+  if (!cc || !cc.confirmed_by) return '尚未确认';
+  if (cc.is_agent_proxy) {
+    const agent = (cc.confirmed_agent && cc.confirmed_agent.name) || (cc.confirmed_by && cc.confirmed_by.name) || 'Agent';
+    const owner = (cc.confirmed_owner && cc.confirmed_owner.name) || '所属人';
+    return `Agent 代确认（${agent} → ${owner}）`;
+  }
+  return cc.confirmed_by.name;
 }
 
 function feedbackBadge(fb) {
@@ -141,6 +526,29 @@ function isAdmin() {
   return roles().includes('project_admin');
 }
 
+function isObserverOnly() {
+  const list = roles();
+  return list.includes('observer')
+    && !list.some((r) => ['project_admin', 'requirement_admin', 'reviewer', 'executor'].includes(r));
+}
+
+function canPromote() {
+  const list = roles();
+  return !isObserverOnly() && (list.includes('project_admin') || list.includes('requirement_admin'));
+}
+
+function isSystemAdmin() {
+  return Boolean(state.account && state.account.system_role);
+}
+
+function isSuperAdmin() {
+  return Boolean(state.account && state.account.system_role === 'super_admin');
+}
+
+function systemRoleLabel(role) {
+  return role === 'super_admin' ? '超级管理员' : role === 'sub_admin' ? '子管理员' : '普通账号';
+}
+
 function isArchived() {
   return Boolean(state.me && state.me.status === 'ARCHIVED');
 }
@@ -150,7 +558,7 @@ function activeMemberships() {
 }
 
 function canCreateProject() {
-  return state.memberships.some((m) => (m.roles || []).includes('project_admin'));
+  return isSystemAdmin();
 }
 
 function toast(message, kind = '') {
@@ -260,7 +668,7 @@ function renderLogin(message = '') {
           <div class="login-points">
             <span>两级池与一人拍板转正</span>
             <span>同一项目同时只有一个未闭环迭代</span>
-            <span>Agent 通过十二条命令与 MCP 工具接入</span>
+            <span>Agent 通过十三条命令与 MCP 工具接入</span>
           </div>
         </div>
         <div class="login-foot" style="color:rgba(255,255,255,.5)">itera · 单机可跑的迭代管理内核</div>
@@ -325,26 +733,26 @@ async function boot() {
     const me = await api('/api/auth/me', {});
     state.account = me.account;
     state.memberships = me.memberships || [];
-    if (!state.memberships.length) {
-      clearSession();
-      return renderLogin('该账号还没有加入任何项目');
-    }
     if (!state.memberships.some((m) => m.project_key === state.projectKey)) {
-      state.projectKey = state.memberships[0].project_key;
-      localStorage.setItem('itera.project', state.projectKey);
+      state.projectKey = state.memberships.length ? state.memberships[0].project_key : '';
+      if (state.projectKey) localStorage.setItem('itera.project', state.projectKey);
+      else localStorage.removeItem('itera.project');
     }
-    state.me = state.memberships.find((m) => m.project_key === state.projectKey);
+    state.me = state.projectKey ? state.memberships.find((m) => m.project_key === state.projectKey) : null;
     renderShell();
-    await loadContext();
-    await loadMemoryBadge();
+    if (state.projectKey) {
+      await loadContext();
+      await loadMemoryBadge();
+    }
     await route();
-    loadNotifications();
+    if (state.projectKey) loadNotifications();
   } catch (err) {
     if (state.token) errorToast(err);
   }
 }
 
 function renderShell() {
+  const hasProject = Boolean(state.projectKey && state.me);
   const currentMembership = state.memberships.find((m) => m.project_key === state.projectKey);
   const visibleMemberships = state.showArchived
     ? state.memberships
@@ -355,6 +763,31 @@ function renderShell() {
   const options = archivedOption + visibleMemberships.map((m) =>
     `<option value="${esc(m.project_key)}" ${m.project_key === state.projectKey ? 'selected' : ''}>${m.status === 'ARCHIVED' ? '（已归档）' : ''}${esc(m.project_name)}</option>`
   ).join('');
+  const projectSwitch = state.memberships.length
+    ? `<div class="project-switch">
+          <label>当前项目</label>
+          <select id="project-select">${options}</select>
+          ${state.memberships.some((m) => m.status === 'ARCHIVED') ? `<label class="check" style="margin-top:6px"><input type="checkbox" id="show-archived" ${state.showArchived ? 'checked' : ''}>显示已归档</label>` : ''}
+          ${canCreateProject() ? '<button class="btn sm ghost" id="new-project-btn" style="width:100%;margin-top:6px">＋ 新建项目</button>' : ''}
+        </div>`
+    : `<div class="project-switch"><label>当前项目</label><div class="hint">该账号尚未加入项目，可在系统管理中指派项目负责人或派遣参与成员。</div></div>`;
+  const projectNav = hasProject
+    ? `<a href="#/dashboard" data-nav="dashboard"><span class="nav-icon">◧</span>迭代看板</a>
+       <a href="#/feedback" data-nav="feedback"><span class="nav-icon">✎</span>问题反馈池</a>
+       <a href="#/items" data-nav="items"><span class="nav-icon">▤</span>需求/BUG 池</a>
+       <a href="#/iterations" data-nav="iterations"><span class="nav-icon">◫</span>迭代</a>
+       <a href="#/memory" data-nav="memory"><span class="nav-icon">◇</span>项目记忆<span class="badge amber" id="memory-pending-badge" style="display:none;margin-left:auto">0</span></a>
+       <a href="#/agent-guide" data-nav="agent-guide"><span class="nav-icon">⌁</span>Agent 接入</a>
+       <a href="#/settings" data-nav="settings"><span class="nav-icon">⚙</span>成员与设置</a>`
+    : '';
+  const systemNav = isSystemAdmin()
+    ? `<a href="#/system" data-nav="system"><span class="nav-icon">⚑</span>系统管理</a>`
+    : '';
+  const openNav = `<a href="#/open" data-nav="open"><span class="nav-icon">◎</span>开放提交</a>`;
+  const roleText = hasProject
+    ? (state.me.role_labels || []).join(' / ')
+    : isSystemAdmin() ? systemRoleLabel(state.account.system_role) : '未加入项目';
+
   $('#root').innerHTML = `
     <div class="app">
       <aside class="sidebar">
@@ -362,27 +795,18 @@ function renderShell() {
           <div class="brand-mark">it</div>
           <div><div class="brand-name">itera</div><div class="brand-sub">智能迭代系统</div></div>
         </div>
-        <div class="project-switch">
-          <label>当前项目</label>
-          <select id="project-select">${options}</select>
-          ${state.memberships.some((m) => m.status === 'ARCHIVED') ? `<label class="check" style="margin-top:6px"><input type="checkbox" id="show-archived" ${state.showArchived ? 'checked' : ''}>显示已归档</label>` : ''}
-          ${canCreateProject() ? '<button class="btn sm ghost" id="new-project-btn" style="width:100%;margin-top:6px">＋ 新建项目</button>' : ''}
-        </div>
+        ${projectSwitch}
         <nav class="nav" id="nav">
-          <a href="#/dashboard" data-nav="dashboard"><span class="nav-icon">◧</span>迭代看板</a>
-          <a href="#/feedback" data-nav="feedback"><span class="nav-icon">✎</span>问题反馈池</a>
-          <a href="#/items" data-nav="items"><span class="nav-icon">▤</span>需求/BUG 池</a>
-          <a href="#/iterations" data-nav="iterations"><span class="nav-icon">◫</span>迭代</a>
-          <a href="#/memory" data-nav="memory"><span class="nav-icon">◇</span>项目记忆<span class="badge amber" id="memory-pending-badge" style="display:none;margin-left:auto">0</span></a>
-          <a href="#/agent-guide" data-nav="agent-guide"><span class="nav-icon">⌁</span>Agent 接入</a>
-          <a href="#/settings" data-nav="settings"><span class="nav-icon">⚙</span>成员与设置</a>
+          ${projectNav}
+          ${openNav}
+          ${systemNav}
         </nav>
         <div class="sidebar-foot">
           <div class="who">
             <div class="avatar">${esc(initials(state.account && state.account.display_name))}</div>
             <div style="min-width:0">
               <div class="who-name">${esc((state.account && state.account.display_name) || '')}</div>
-              <div class="who-role">${esc((state.me && state.me.role_labels || []).join(' / '))}</div>
+              <div class="who-role">${esc(roleText)}</div>
             </div>
           </div>
           <button class="btn sm ghost logout" id="logout-btn">退出登录</button>
@@ -390,17 +814,17 @@ function renderShell() {
       </aside>
       <main class="main">
         <header class="topbar">
-          <div><div class="page-title" id="page-title">迭代看板</div><div class="page-sub" id="page-sub"></div></div>
+          <div><div class="page-title" id="page-title">${hasProject ? '迭代看板' : isSystemAdmin() ? '系统管理' : '开放提交'}</div><div class="page-sub" id="page-sub"></div></div>
           <div class="topbar-actions">
-            <button class="btn sm" id="notify-btn">通知 <span id="notify-count" class="badge gray" style="display:none">0</span></button>
+            ${hasProject ? '<button class="btn sm" id="notify-btn">通知 <span id="notify-count" class="badge gray" style="display:none">0</span></button>' : ''}
           </div>
         </header>
-        ${isArchived() ? `<div class="notice" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;justify-content:space-between"><span>该项目已归档，页面为只读。可在「成员与设置」中恢复，或切换到其他项目。</span>${isAdmin() ? '<a class="btn sm" href="#/settings">恢复项目</a>' : ''}</div>` : ''}
+        ${hasProject && isArchived() ? `<div class="notice" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;justify-content:space-between"><span>该项目已归档，页面为只读。可在「成员与设置」中恢复，或切换到其他项目。</span>${isSystemAdmin() ? '<a class="btn sm" href="#/system/projects">去系统管理恢复</a>' : ''}</div>` : ''}
         <div class="content" id="view"></div>
       </main>
     </div>`;
 
-  $('#project-select').addEventListener('change', async (event) => {
+  $('#project-select')?.addEventListener('change', async (event) => {
     state.projectKey = event.target.value;
     localStorage.setItem('itera.project', state.projectKey);
     state.me = state.memberships.find((m) => m.project_key === state.projectKey);
@@ -421,7 +845,7 @@ function renderShell() {
     clearSession();
     renderLogin();
   });
-  $('#notify-btn').addEventListener('click', openNotifications);
+  $('#notify-btn')?.addEventListener('click', openNotifications);
 }
 
 async function loadContext() {
@@ -447,15 +871,21 @@ async function route() {
   if (!state.token) return renderLogin();
   if (!$('#view')) {
     renderShell();
-    await loadContext();
+    if (state.projectKey) await loadContext();
   }
   const raw = (location.hash || '#/dashboard').replace(/^#\/?/, '');
   const parts = raw.split('/').filter(Boolean);
-  const page = parts[0] || 'dashboard';
+  const page = parts[0] || (state.projectKey ? 'dashboard' : isSystemAdmin() ? 'system' : 'open');
   $$('#nav a').forEach((link) => link.classList.toggle('active', link.dataset.nav === page));
   const view = $('#view');
   view.innerHTML = '<div class="empty">加载中…</div>';
   try {
+    if (page === 'system') return await viewSystem(parts[1] || 'accounts');
+    if (page === 'open') return await viewOpenProjects();
+    if (!state.projectKey) {
+      location.hash = isSystemAdmin() ? '#/system' : '#/open';
+      return;
+    }
     if (page === 'dashboard') await viewDashboard();
     else if (page === 'feedback') await viewFeedback();
     else if (page === 'items') await viewItems();
@@ -486,12 +916,17 @@ async function viewDashboard() {
 
   const iterationCard = it ? `
     <div class="card">
+      ${it.executor_missing ? `<div class="card-body" style="padding-bottom:0">
+        <div class="notice error" style="border-left:4px solid var(--red);font-size:13px">
+          <strong>执行主理已缺失</strong>：${esc((it.executor && it.executor.name) || '（已删除）')} 已随账号删除（${fmtTime(it.executor_missing_at)}）。迭代仍占用唯一执行名额，等待超管指派新主理或中止；恢复前该迭代不可写。
+        </div>
+      </div>` : ''}
       <div class="it-hero">
         <div style="min-width:0">
           <div class="hint">当前未闭环迭代</div>
           <h2 style="margin-top:3px">${esc(it.iteration_no)}</h2>
           <div class="sub">${esc(it.goal_period || '未设置阶段目标')} · 策略版本 v${it.strategy_version} · 第 ${it.revision} 版</div>
-          <div class="item-badges" style="margin-top:10px">${iterationBadge(it)} ${stageBadge(it)} ${it.executor ? badge(`执行：${it.executor.name}`, 'gray') : badge('尚未接取', 'gray')}</div>
+          <div class="item-badges" style="margin-top:10px">${iterationBadge(it)} ${stageBadge(it)} ${it.executor ? badge(`执行：${it.executor.name}`, 'gray') : badge('尚未接取', 'gray')}${it.executor_missing ? ' ' + badge('执行主理已缺失', 'red') : ''}</div>
         </div>
         <div class="it-hero-right">
           <div class="count-strip">
@@ -765,13 +1200,14 @@ async function openFeedback(feedbackNo) {
   try {
     const fb = await api(`/api/feedback/${encodeURIComponent(feedbackNo)}`);
     const terminal = ['PROMOTED', 'CLOSED'].includes(fb.status);
-    const canWrite = !isArchived() && !roles().includes('observer');
+    const canWrite = !isArchived() && !isObserverOnly();
     const actions = [];
     if (!terminal && canWrite) {
       actions.push('<button class="btn" data-eval>写入评估</button>');
+      if (fb.can_edit) actions.push('<button class="btn" data-edit-feedback>编辑内容</button>');
       if (['RECEIVED', 'NEED_INFO'].includes(fb.status)) actions.push('<button class="btn" data-triaging>开始评估</button>');
       if (fb.status === 'TRIAGING') actions.push('<button class="btn" data-needinfo>标记待补充</button>');
-      if (['TRIAGING', 'NEED_INFO'].includes(fb.status) && !roles().includes('observer')) {
+      if (['TRIAGING', 'NEED_INFO'].includes(fb.status) && canPromote()) {
         actions.push('<button class="btn primary" data-promote>转正为需求/BUG</button>');
       }
       actions.push('<button class="btn danger" data-close>结案</button>');
@@ -794,10 +1230,14 @@ async function openFeedback(feedbackNo) {
           ${(fb.related_items || []).length ? `<div class="list">${fb.related_items.map((item) => `<div class="list-item" style="padding:9px 0"><div><div class="list-title">${esc(item.title)}</div><div class="list-meta">${esc(item.item_no)}</div></div>${typeBadge(item)}</div>`).join('')}</div>` : '<div class="hint">暂无关联条目</div>'}
         </div>
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(fb.evaluations)}</div>`,
-      footer: `<div class="left btn-row">${actions.join('')}</div><button class="btn ghost" data-close>关闭</button>`,
+      footer: `<div class="left btn-row">${actions.join('')}<button class="btn" data-versions>版本历史</button></div><button class="btn ghost" data-close>关闭</button>`,
       onMount: (root) => {
         const evalBtn = $('[data-eval]', root);
         if (evalBtn) evalBtn.addEventListener('click', () => openEvaluationForm('feedback', fb.feedback_no, () => openFeedback(fb.feedback_no)));
+        $('[data-versions]', root).addEventListener('click',
+          () => openVersions('feedback', fb.feedback_no, fb.title, fb.can_edit, () => openFeedback(fb.feedback_no)));
+        const editFeedback = $('[data-edit-feedback]', root);
+        if (editFeedback) editFeedback.addEventListener('click', () => openEditFeedback(fb));
         const triaging = $('[data-triaging]', root);
         if (triaging) triaging.addEventListener('click', () => changeFeedbackStatus(fb.feedback_no, 'TRIAGING'));
         const needInfo = $('[data-needinfo]', root);
@@ -1000,7 +1440,7 @@ async function viewItems() {
       </div>
       <div class="filters">
         <input class="search" id="item-search" placeholder="搜索编号、标题或描述" value="${esc(itemFilter.q)}">
-        ${hasRole('requirement_admin') ? '<button class="btn primary" id="item-new">录入条目</button>' : ''}
+        ${!isObserverOnly() && !isArchived() ? '<button class="btn primary" id="item-new">录入条目</button>' : ''}
       </div>
     </div>
     <div class="card">
@@ -1037,8 +1477,8 @@ async function viewItems() {
 async function openItem(itemNo) {
   try {
     const item = await api(`/api/work-items/${encodeURIComponent(itemNo)}`);
-    const editable = hasRole('requirement_admin');
-    const canWrite = !isArchived() && !roles().includes('observer');
+    const editable = Boolean(item.can_edit);
+    const canWrite = !isArchived() && !isObserverOnly();
     const canMerge = editable || (item.iteration_no && item.owner && item.owner.member_id === state.me.member_id);
     openModal({
       title: item.title,
@@ -1064,12 +1504,15 @@ async function openItem(itemNo) {
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(item.evaluations)}</div>`,
       footer: `<div class="left btn-row">
         <button class="btn" data-eval>写入评估</button>
+        <button class="btn" data-versions>版本历史</button>
         ${editable ? '<button class="btn" data-edit>编辑字段</button>' : ''}
         ${canMerge ? '<button class="btn" data-merge>标记重复</button>' : ''}
         ${editable && !['CLOSED', 'DONE'].includes(item.status) ? '<button class="btn danger" data-close-item>关闭条目</button>' : ''}
       </div><button class="btn ghost" data-close>关闭</button>`,
       onMount: (root) => {
         $('[data-eval]', root).addEventListener('click', () => openEvaluationForm('work_item', item.item_no, () => openItem(item.item_no)));
+        $('[data-versions]', root).addEventListener('click',
+          () => openVersions('work-items', item.item_no, item.title, item.can_edit, () => openItem(item.item_no)));
         const editBtn = $('[data-edit]', root);
         if (editBtn) editBtn.addEventListener('click', () => openEditItem(item));
         const mergeBtn = $('[data-merge]', root);
@@ -1113,7 +1556,7 @@ function openEditItem(item) {
     onMount: (root) => {
       $('#ei-save', root).addEventListener('click', async () => {
         try {
-          await api(`/api/work-items/${encodeURIComponent(item.item_no)}`, {
+          const data = await api(`/api/work-items/${encodeURIComponent(item.item_no)}`, {
             method: 'PATCH',
             body: {
               type: $('#ei-type', root).value,
@@ -1129,12 +1572,209 @@ function openEditItem(item) {
             },
           });
           closeModal();
-          toast('条目已更新', 'success');
+          toast(`条目已更新，生成 v${data.version_no}`, 'success');
           await route();
         } catch (err) { errorToast(err); }
       });
     },
   });
+}
+
+function openEditFeedback(fb) {
+  openModal({
+    title: '编辑反馈内容',
+    sub: fb.feedback_no,
+    wide: true,
+    body: `<form class="form" id="fb-edit-form">
+      <div class="form-row"><label>标题</label><input type="text" id="ef-title" value="${esc(fb.title)}"></div>
+      <div class="form-row"><label>问题描述</label><textarea id="ef-description">${esc(fb.description)}</textarea></div>
+      <div class="form-row two">
+        <div class="form-row"><label>联系人</label><input type="text" id="ef-contact" value="${esc(fb.contact || '')}"></div>
+        <div class="form-row"><label>环境信息</label><input type="text" id="ef-environment" value="${esc(fb.environment || '')}"></div>
+      </div>
+      <div class="hint">每次保存都会生成版本，历史可在「版本历史」中查看与回退。</div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ef-save">保存</button>',
+    onMount: (root) => {
+      $('#ef-save', root).addEventListener('click', async () => {
+        try {
+          const data = await api(`/api/feedback/${encodeURIComponent(fb.feedback_no)}`, {
+            method: 'PATCH',
+            body: {
+              title: $('#ef-title', root).value.trim(),
+              description: $('#ef-description', root).value.trim(),
+              contact: $('#ef-contact', root).value.trim(),
+              environment: $('#ef-environment', root).value.trim(),
+            },
+          });
+          closeModal();
+          toast(`反馈已更新，生成 v${data.version_no}`, 'success');
+          await openFeedback(fb.feedback_no);
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+async function openVersions(resource, targetNo, title, canEdit, refresh) {
+  let versions;
+  try {
+    versions = await api(`/api/${resource}/${encodeURIComponent(targetNo)}/versions`);
+  } catch (err) { return errorToast(err); }
+  const latest = versions.length ? versions[versions.length - 1].version_no : 0;
+  const rows = versions.slice().reverse().map((v) => {
+    const editor = v.editor
+      ? (v.editor.kind === 'agent'
+        ? `${v.editor.name}（负责人 ${v.editor_owner ? v.editor_owner.name : '—'}）`
+        : v.editor.name)
+      : '系统';
+    return `<div class="list-item" style="align-items:flex-start;padding:10px 0">
+      <div style="min-width:0">
+        <div class="list-title">v${v.version_no}${v.version_no === 1 ? '（初始版本）' : ''}${v.version_no === latest ? ' · 当前' : ''}</div>
+        <div class="list-meta">${fmtTime(v.created_at)} · ${esc(editor)}${v.note ? ` · ${esc(v.note)}` : ''}</div>
+        <details style="margin-top:6px"><summary class="hint">查看快照</summary><pre class="md-code">${esc(JSON.stringify(v.snapshot, null, 2))}</pre></details>
+      </div>
+      ${canEdit && v.version_no !== latest ? `<button class="btn sm" data-restore="${v.version_no}">回退到此版本</button>` : ''}
+    </div>`;
+  }).join('');
+  openModal({
+    title: `版本历史 · ${title}`,
+    sub: `${targetNo} · 保留初始版本与最近 5 次修改`,
+    wide: true,
+    body: rows ? `<div class="list">${rows}</div>` : empty('暂无版本记录', '首次修改后会自动补录初始版本。'),
+    footer: '<button class="btn ghost" data-close>关闭</button>',
+    onMount: (root) => {
+      $$('[data-restore]', root).forEach((el) => el.addEventListener('click', async () => {
+        const versionNo = Number(el.dataset.restore);
+        if (!confirm(`确认回退到 v${versionNo}？回退本身会生成一个新版本。`)) return;
+        try {
+          const data = await api(`/api/${resource}/${encodeURIComponent(targetNo)}/versions/${versionNo}/restore`,
+            { method: 'POST' });
+          closeModal();
+          toast(`已回退，生成 v${data.version_no}`, 'success');
+          if (refresh) await refresh();
+        } catch (err) { errorToast(err); }
+      }));
+    },
+  });
+}
+
+function openOpenFeedback(projectKey, projectName) {
+  openModal({
+    title: `提交反馈 · ${projectName}`,
+    sub: '无需成为项目成员；提交人会记录为你的登录账号',
+    wide: true,
+    body: `<form class="form" id="of-form">
+      <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="of-title" maxlength="120"></div>
+      <div class="form-row"><label>问题描述<span class="req">*</span></label><textarea id="of-description" placeholder="发生了什么、在哪个页面、期望结果"></textarea></div>
+      <div class="form-row two">
+        <div class="form-row"><label>联系人</label><input type="text" id="of-contact" placeholder="可选"></div>
+        <div class="form-row"><label>环境信息</label><input type="text" id="of-environment" placeholder="可选，例如：Chrome / Windows 11"></div>
+      </div>
+      <div class="form-error" id="of-error" style="display:none"></div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="of-save">提交反馈</button>',
+    onMount: (root) => {
+      $('#of-save', root).addEventListener('click', async () => {
+        const errorBox = $('#of-error', root);
+        errorBox.style.display = 'none';
+        const body = {
+          title: $('#of-title', root).value.trim(),
+          description: $('#of-description', root).value.trim(),
+          contact: $('#of-contact', root).value.trim(),
+          environment: $('#of-environment', root).value.trim(),
+        };
+        if (!body.title || !body.description) return toast('标题与描述必填', 'error');
+        try {
+          const fb = await api(`/api/projects/${encodeURIComponent(projectKey)}/feedback`, { method: 'POST', body });
+          closeModal();
+          toast(`已提交 ${fb.feedback_no}`, 'success');
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
+      });
+    },
+  });
+}
+
+function openOpenItem(projectKey, projectName) {
+  openModal({
+    title: `提交需求 / BUG · ${projectName}`,
+    sub: '直接进入该项目的需求/BUG 池，来源记录为你的登录账号',
+    wide: true,
+    body: `<form class="form" id="oi-form">
+      <div class="form-row two">
+        <div class="form-row"><label>类型<span class="req">*</span></label><select id="oi-type"><option value="REQ">需求</option><option value="BUG">缺陷</option></select></div>
+        <div class="form-row"><label>功能域<span class="req">*</span></label><input type="text" id="oi-domain"></div>
+      </div>
+      <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="oi-title"></div>
+      <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="oi-description"></textarea></div>
+      <div class="form-row three">
+        <div class="form-row"><label>影响面</label><select id="oi-impact"><option value="SOME">部分用户</option><option value="MOST">多数用户</option><option value="ALL">全部用户</option><option value="SINGLE">单个用户</option></select></div>
+        <div class="form-row"><label>严重度</label><select id="oi-severity"><option value="MEDIUM">一般</option><option value="HIGH">严重</option><option value="BLOCKER">阻断</option><option value="LOW">轻微</option></select></div>
+        <div class="form-row"><label>标签</label><div style="display:flex;gap:12px;padding-top:7px"><label class="check"><input type="checkbox" id="oi-important">重要</label><label class="check"><input type="checkbox" id="oi-urgent">紧急</label></div></div>
+      </div>
+      <div class="form-row"><label>验收口径</label><textarea id="oi-acceptance" placeholder="可选，由需求管理员后续补齐"></textarea></div>
+      <div class="form-error" id="oi-error" style="display:none"></div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="oi-save">提交</button>',
+    onMount: (root) => {
+      $('#oi-save', root).addEventListener('click', async () => {
+        const errorBox = $('#oi-error', root);
+        errorBox.style.display = 'none';
+        const body = {
+          type: $('#oi-type', root).value,
+          domain: $('#oi-domain', root).value.trim(),
+          title: $('#oi-title', root).value.trim(),
+          description: $('#oi-description', root).value.trim(),
+          impact: $('#oi-impact', root).value,
+          severity: $('#oi-severity', root).value,
+          importance: $('#oi-important', root).checked,
+          urgency: $('#oi-urgent', root).checked,
+          acceptance: $('#oi-acceptance', root).value.trim(),
+        };
+        if (!body.title || !body.description) return toast('标题与描述必填', 'error');
+        try {
+          const item = await api(`/api/projects/${encodeURIComponent(projectKey)}/work-items`, { method: 'POST', body });
+          closeModal();
+          toast(`已提交 ${item.item_no}`, 'success');
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
+      });
+    },
+  });
+}
+
+async function viewOpenProjects() {
+  setPage('开放提交', '这些项目开放了提交入口：任意已登录账号都可提交反馈与需求/BUG');
+  const projects = await api('/api/projects/open');
+  $('#view').innerHTML = `
+    <div class="card">
+      <div class="card-head"><div><div class="card-title">开放提交的项目</div><div class="card-sub">提交后会记录你的账号；提交不自动获得项目内查看与管理权限</div></div></div>
+      <div class="card-body">${projects.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>项目</th><th>标识</th><th>成员关系</th><th></th></tr></thead>
+        <tbody>${projects.map((p) => `<tr>
+          <td class="cell-title">${esc(p.name)}</td>
+          <td class="mono">${esc(p.project_key)}</td>
+          <td>${p.is_member ? badge('已加入', 'green') : badge('非成员', 'gray')}</td>
+          <td class="nowrap">
+            <button class="btn sm" data-open-feedback="${esc(p.project_key)}">提交反馈</button>
+            <button class="btn sm ghost" data-open-item="${esc(p.project_key)}">提交需求/BUG</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table></div>` : empty('暂无开放项目', '项目在「成员与设置」中改为开放后，会出现在这里。')}</div>
+    </div>`;
+  $$('[data-open-feedback]').forEach((el) => el.addEventListener('click', () => {
+    const project = projects.find((p) => p.project_key === el.dataset.openFeedback);
+    if (project) openOpenFeedback(project.project_key, project.name);
+  }));
+  $$('[data-open-item]').forEach((el) => el.addEventListener('click', () => {
+    const project = projects.find((p) => p.project_key === el.dataset.openItem);
+    if (project) openOpenItem(project.project_key, project.name);
+  }));
 }
 
 function openCreateItem() {
@@ -1231,7 +1871,7 @@ async function viewIterations() {
       <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
         <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
           ${['DEV_DONE', 'RELEASED'].includes(row.status) ? `<div class="cell-sub">${row.has_report ? badge('已附报告', 'green') : badge('未附报告', 'gray')}</div>` : ''}</td>
-        <td>${iterationBadge(row)}</td>
+        <td>${iterationBadge(row)}${row.executor_missing ? `<div style="margin-top:6px">${badge('执行主理已缺失', 'red')}</div>` : ''}</td>
         <td>${row.counts.total} <span class="hint">/ ${row.counts.limit}</span></td>
         <td>${executorCell(row)}</td>
         <td>${row.reviewer ? esc(row.reviewer.name) : '—'}</td>
@@ -1326,6 +1966,17 @@ async function viewIterationDetail(iterationNo) {
   const report = await api(`/api/iterations/${encodeURIComponent(iterationNo)}/report`);
   setPage(it.iteration_no, `${it.goal_period || '未设置阶段目标'} · 策略版本 v${it.strategy_version}`);
   const actions = it.available_actions || [];
+  // 执行主理缺失期间，普通写操作全部收起，只保留超管的指派/中止入口。
+  const missingBanner = it.executor_missing ? `
+    <div class="notice error" style="border-left:4px solid var(--red);padding:14px 16px;font-size:13.5px">
+      <strong style="font-size:14.5px">执行主理已缺失</strong>
+      <div style="margin-top:6px">原执行主理 ${esc((it.executor && it.executor.name) || '（已删除）')} 已随账号删除，缺失时间 ${fmtTime(it.executor_missing_at)}。${esc(it.executor_missing_reason || '')}</div>
+      <div style="margin-top:4px">迭代状态与内容保持不变，仍占用本项目唯一执行名额；恢复前该迭代的所有写操作都会被拒绝。</div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn danger" data-mi-reassign="${esc(it.iteration_no)}" data-mi-project="${esc(state.projectKey)}">指派新执行主理</button>
+        <button class="btn danger" data-mi-abort="${esc(it.iteration_no)}" data-mi-project="${esc(state.projectKey)}">中止迭代</button>
+      </div>
+    </div>` : '';
   const planned = (it.items || []).filter((item) => !item.is_extra);
   const extras = (it.items || []).filter((item) => item.is_extra);
   const canRemove = actions.includes('SWITCH_STAGE') || hasRole('requirement_admin');
@@ -1341,25 +1992,28 @@ async function viewIterationDetail(iterationNo) {
       <td class="nowrap">${fmtTime(item.added_at)}</td>
       <td class="nowrap">
         <button class="btn sm ghost" data-open-item="${esc(item.item_no)}">详情</button>
-        ${(canRemove && it.status === 'IN_EXECUTION') ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
+        ${(canRemove && it.status === 'IN_EXECUTION' && !it.executor_missing) ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
       </td>
     </tr>`;
 
   const actionButtons = [];
-  if (actions.includes('SUBMIT_REVIEW')) actionButtons.push('<button class="btn primary" data-submit-review>提交评审</button>');
-  if (actions.includes('REVIEW')) actionButtons.push('<button class="btn primary" data-review>评审</button>');
-  if (actions.includes('TAKE')) actionButtons.push('<button class="btn primary" data-take>接取执行</button>');
-  if (actions.includes('CONFIRM_COMPLETION')) actionButtons.push('<button class="btn" data-confirm>确认研发完成</button>');
-  if (actions.includes('COMPLETE')) actionButtons.push('<button class="btn" data-complete>上报研发完成</button>');
-  if (actions.includes('RELEASE')) actionButtons.push('<button class="btn primary" data-release>发布迭代</button>');
-  if (actions.includes('ABORT')) actionButtons.push('<button class="btn danger" data-abort>中止迭代</button>');
-  if (actions.includes('ADD_ITEM')) actionButtons.push(`<a class="btn" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">迭代反馈页</a>`);
+  if (!it.executor_missing) {
+    if (actions.includes('SUBMIT_REVIEW')) actionButtons.push('<button class="btn primary" data-submit-review>提交评审</button>');
+    if (actions.includes('REVIEW')) actionButtons.push('<button class="btn primary" data-review>评审</button>');
+    if (actions.includes('TAKE')) actionButtons.push('<button class="btn primary" data-take>接取执行</button>');
+    if (actions.includes('CONFIRM_COMPLETION')) actionButtons.push('<button class="btn" data-confirm>确认研发完成</button>');
+    if (actions.includes('COMPLETE')) actionButtons.push('<button class="btn" data-complete>上报研发完成</button>');
+    if (actions.includes('RELEASE')) actionButtons.push('<button class="btn primary" data-release>发布迭代</button>');
+    if (actions.includes('ABORT')) actionButtons.push('<button class="btn danger" data-abort>中止迭代</button>');
+    if (actions.includes('ADD_ITEM')) actionButtons.push(`<a class="btn" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">迭代反馈页</a>`);
+  }
 
   const releaseNote = it.release_note && it.release_note.content;
   const canReviseReport = actions.includes('REVISE_REPORT');
-  const canWrite = !isArchived() && !roles().includes('observer');
+  const canWrite = !isArchived() && !isObserverOnly();
 
   $('#view').innerHTML = `
+    ${missingBanner}
     <div class="card">
       <div class="it-hero">
         <div style="min-width:0">
@@ -1380,7 +2034,7 @@ async function viewIterationDetail(iterationNo) {
       ${(it.counts.over_limit || it.counts.below_min) ? `<div class="card-body" style="padding-top:0">
         <div class="notice warn">${it.counts.over_limit ? `超上限 ${it.counts.over_limit} 条，可保存但不得提交评审。` : ''}${it.counts.below_min ? `还差 ${it.counts.below_min} 条达到最小填充 ${it.counts.min_fill} 条，不得提交评审。` : ''}</div>
       </div>` : ''}
-      ${it.status === 'IN_EXECUTION' ? `<div class="card-body" style="padding-top:0">
+      ${(it.status === 'IN_EXECUTION' && !it.executor_missing) ? `<div class="card-body" style="padding-top:0">
         <div class="grid cols-2">
           <div>
             <div class="hint" style="margin-bottom:5px">一句话进展（任何人可写，覆盖上一句）</div>
@@ -1421,8 +2075,9 @@ async function viewIterationDetail(iterationNo) {
       </div></div>
       <div class="card"><div class="card-body">
         <div class="stat-label">研发完成确认</div>
-        <div style="margin-top:6px;font-weight:600">${it.completion.confirmed_by ? esc(it.completion.confirmed_by.name) : '尚未确认'}</div>
+        <div style="margin-top:6px;font-weight:600">${esc(completionConfirmTitle(it.completion))}</div>
         <div class="hint">${it.completion.confirmed_at ? fmtTime(it.completion.confirmed_at) : 'Agent 上报研发完成前须由所属人确认'}</div>
+        ${it.completion.confirm_note ? `<div class="hint" style="margin-top:4px">确认表述：${esc(it.completion.confirm_note)}</div>` : ''}
         <div class="hint" style="margin-top:8px">发布：${it.release.released_at ? `${esc((it.release.released_by && it.release.released_by.name) || '')} · ${fmtTime(it.release.released_at)}` : '未发布'}</div>
         ${it.abort.reason ? `<div class="error-text" style="margin-top:6px">中止：${esc(it.abort.reason)}</div>` : ''}
       </div></div>
@@ -1437,7 +2092,7 @@ async function viewIterationDetail(iterationNo) {
 
     <div class="card section-gap">
       <div class="card-head"><div><div class="card-title">迭代条目</div><div class="card-sub">计划内 ${planned.length} 条 · 迭代内新增 ${extras.length} 条</div></div>
-        ${it.status === 'IN_EXECUTION' ? `<a class="btn sm" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">成员登记条目</a>` : ''}
+        ${(it.status === 'IN_EXECUTION' && !it.executor_missing) ? `<a class="btn sm" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">成员登记条目</a>` : ''}
       </div>
       <div class="table-wrap"><table>
         <thead><tr><th>条目</th><th>类型</th><th>象限</th><th>状态</th><th>来源</th><th>登记来源</th><th>加入时间</th><th></th></tr></thead>
@@ -1522,6 +2177,7 @@ async function viewIterationDetail(iterationNo) {
   if (downloadBtn) downloadBtn.addEventListener('click', () => downloadReport(it.iteration_no));
   const reviseBtn = $('[data-report-revise]');
   if (reviseBtn) reviseBtn.addEventListener('click', () => openReportRevision(it, report));
+  bindMissingExecutorActions($('#view'));
 }
 
 async function downloadReport(iterationNo) {
@@ -1776,7 +2432,7 @@ async function viewIterationFeedback(iterationNo) {
   const it = await api(`/api/iterations/${encodeURIComponent(iterationNo)}`);
   setPage('迭代反馈', `${it.iteration_no} · 成员在迭代内直接登记 BUG 或需求变更`);
   const extras = (it.items || []).filter((item) => item.is_extra);
-  const open = it.status === 'IN_EXECUTION';
+  const open = it.status === 'IN_EXECUTION' && !it.executor_missing;
   $('#view').innerHTML = `
     <div class="card">
       <div class="card-head"><div><div class="card-title">${esc(it.iteration_no)} · 迭代内条目登记</div><div class="card-sub">此入口供成员手动填写，不经过 C5；Agent 请使用 C5 迭代条目登记</div></div><a class="btn sm ghost" href="#/iterations/${encodeURIComponent(it.iteration_no)}">返回迭代</a></div>
@@ -1792,7 +2448,7 @@ async function viewIterationFeedback(iterationNo) {
           <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="if-description" placeholder="现象、影响与期望结果"></textarea></div>
           <div class="form-row"><label>验收口径</label><textarea id="if-acceptance" placeholder="可选，但建议写明可判定的标准"></textarea></div>
           <div class="btn-row"><button class="btn primary" type="submit">登记到当前迭代</button></div>
-        </form>` : '<div class="notice warn">迭代不在执行中，不能新增条目。</div>'}
+        </form>` : `<div class="notice warn">${it.executor_missing ? '该迭代的执行主理已缺失，等待超管指派新主理或中止，暂不能新增条目。' : '迭代不在执行中，不能新增条目。'}</div>`}
       </div>
     </div>
     <div class="card section-gap">
@@ -1886,6 +2542,9 @@ function overviewSnapshotHtml(snapshot) {
   const cur = snapshot.current_iteration;
   const releases = snapshot.recent_releases || [];
   return `
+    ${cur && cur.executor_missing ? `<div class="notice error" style="border-left:4px solid var(--red);margin-bottom:12px">
+      <strong>执行主理已缺失</strong>：${esc(cur.executor_name || '（已删除）')} 已随账号删除（${fmtTime(cur.executor_missing_at)}）。迭代仍占用唯一执行名额，等待超管指派新主理或中止。
+    </div>` : ''}
     <dl class="kv">
       <dt>进行中迭代</dt><dd>${cur ? `${esc(cur.iteration_no)} · ${esc(cur.status_label)}${cur.stage_label ? ` · ${esc(cur.stage_label)}` : ''}` : '<span class="hint">无未闭环迭代</span>'}</dd>
       <dt>执行主理</dt><dd>${cur && cur.executor_name ? `${esc(cur.executor_name)}${cur.executor_owner_name ? `<span class="hint">（负责人 ${esc(cur.executor_owner_name)}）</span>` : ''}` : '—'}</dd>
@@ -1915,7 +2574,7 @@ async function viewMemory() {
   const counts = data.counts || {};
   const manual = overview.manual || {};
   const snapshot = overview.snapshot || {};
-  const canWrite = !isArchived() && !roles().includes('observer');
+  const canWrite = !isArchived() && !isObserverOnly();
   const canManage = isAdmin();
   const kinds = [['', '全部类型'], ['constraint', '约束'], ['rule', '规则'], ['lesson', '教训'], ['context', '背景']];
   const statuses = [['', '全部状态'], ['pending', '待确认'], ['active', '生效中'], ['superseded', '已被取代'], ['rejected', '已驳回']];
@@ -2225,15 +2884,29 @@ async function viewAgentGuide() {
   paint();
 }
 
-function openCreateProject() {
+async function openCreateProject() {
+  let accounts = [];
+  try {
+    accounts = (await api('/api/system/accounts')).filter((a) => a.active);
+  } catch (err) { return errorToast(err); }
+  const ownerOptions = accounts.map((a) => `<option value="${a.account_id}">${esc(a.display_name)}（${esc(a.username)}）</option>`).join('');
+  const participantOptions = accounts.map((a) => `<label class="check" style="display:flex;margin:4px 0"><input type="checkbox" class="np-part" value="${a.account_id}">${esc(a.display_name)}<span class="hint mono" style="margin-left:6px">${esc(a.username)}</span></label>`).join('');
   openModal({
     title: '新建项目',
-    sub: '创建后自动生成公开反馈页地址与默认权限设置',
+    sub: '由系统管理员创建并指定项目负责人；参与成员先派遣，不带角色',
+    wide: true,
     body: `<form class="form" id="np-form">
-      <div class="form-row"><label>项目名称<span class="req">*</span></label><input type="text" id="np-name" maxlength="60" placeholder="例如：客户服务平台 2 期"></div>
-      <div class="form-row"><label>项目标识<span class="req">*</span></label><input type="text" class="mono" id="np-key" maxlength="32" placeholder="例如 nova-2026"></div>
+      <div class="form-row two">
+        <div class="form-row"><label>项目名称<span class="req">*</span></label><input type="text" id="np-name" maxlength="60" placeholder="例如：客户服务平台 2 期"></div>
+        <div class="form-row"><label>项目标识<span class="req">*</span></label><input type="text" class="mono" id="np-key" maxlength="32" placeholder="例如 nova-2026"></div>
+      </div>
       <div class="hint">标识用于公开反馈页地址与接口路径，创建后不可修改；2-32 位小写字母、数字或连字符。</div>
-      <div class="notice">默认权限：创建者成为项目管理员；条目上限 16 条、最小填充 5 条；公开反馈页无需登录。</div>
+      <div class="form-row"><label>项目负责人<span class="req">*</span></label><select id="np-owner">${ownerOptions || '<option value="">请先在系统管理中创建账号</option>'}</select>
+        <div class="hint">负责人拥有本项目最大管理权，但不能添加/移出成员、不能归档项目。</div>
+      </div>
+      <div class="form-row"><label>参与成员（可不选）</label><div style="max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px">${participantOptions || '<div class="hint">暂无账号</div>'}</div>
+        <div class="hint">派遣时不分配角色；成员的项目角色由负责人后续分配。</div>
+      </div>
       <div class="form-error" id="np-error" style="display:none"></div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="np-save">创建项目</button>',
@@ -2241,16 +2914,20 @@ function openCreateProject() {
       $('#np-save', root).addEventListener('click', async () => {
         const errorBox = $('#np-error', root);
         errorBox.style.display = 'none';
-        const body = { name: $('#np-name', root).value.trim(), project_key: $('#np-key', root).value.trim() };
+        const body = {
+          name: $('#np-name', root).value.trim(),
+          project_key: $('#np-key', root).value.trim(),
+          owner_account_id: Number($('#np-owner', root).value) || null,
+          participant_account_ids: $$('.np-part:checked', root).map((box) => Number(box.value)),
+        };
         if (!body.name || !body.project_key) return toast('项目名称与标识必填', 'error');
         if (!/^[a-z0-9-]{2,32}$/.test(body.project_key)) return toast('项目标识需为 2-32 位小写字母、数字或连字符', 'error');
+        if (!body.owner_account_id) return toast('请选择项目负责人', 'error');
         try {
-          const result = await api('/api/projects', { method: 'POST', body });
+          const result = await api('/api/system/projects', { method: 'POST', body });
           closeModal();
-          state.projectKey = result.project.project_key;
-          localStorage.setItem('itera.project', state.projectKey);
-          location.hash = '#/settings';
-          await boot();
+          toast('项目已创建', 'success');
+          await viewSystem('projects');
           showProjectCreated(result);
         } catch (err) {
           errorBox.textContent = err.message;
@@ -2267,11 +2944,12 @@ function showProjectCreated(result) {
     sub: `${result.project.name} · ${result.project.project_key}`,
     wide: true,
     body: `<div class="form">
+      <div class="form-row"><label>项目负责人</label><div>${esc(result.owner.name)}</div></div>
       <div class="form-row"><label>公开反馈页地址</label><div class="copy-box"><pre class="mono" id="np-url">${esc(result.feedback_url)}</pre><button class="btn sm" id="np-copy">复制</button></div></div>
-      <div class="notice">下一步：添加成员 → 签发 Agent 凭据 → 提交反馈 → 转正 → 建迭代。</div>
-      <div class="hint">默认设置：条目上限 ${result.settings.item_limit} 条、最小填充 ${result.settings.min_fill} 条；创建者已是项目管理员。</div>
+      <div class="notice">下一步：负责人分配成员角色 → 成员提交反馈/需求 → 建迭代。系统管理员不参与项目内角色与内容。</div>
+      <div class="hint">默认设置：条目上限 16 条、最小填充 5 条；项目默认封闭，仅成员可提交。</div>
     </div>`,
-    footer: '<button class="btn ghost" data-close>稍后</button><button class="btn primary" id="np-next">继续添加成员</button>',
+    footer: '<button class="btn ghost" data-close>关闭</button><button class="btn primary" id="np-next">查看项目</button>',
     onMount: (root) => {
       $('#np-copy', root).addEventListener('click', () => {
         navigator.clipboard.writeText(result.feedback_url)
@@ -2280,7 +2958,7 @@ function showProjectCreated(result) {
       });
       $('#np-next', root).addEventListener('click', () => {
         closeModal();
-        openAddHuman();
+        location.hash = '#/system/projects';
       });
     },
   });
@@ -2303,7 +2981,7 @@ function confirmProjectStatus(kind, projectName) {
     : '恢复后项目重新可写：公开反馈入口与图片链接恢复可用，Agent 命令恢复执行。恢复不会重建或重置任何数据。';
   openModal({
     title,
-    sub: '请确认本次操作的影响范围',
+    sub: '仅系统管理员可归档或恢复项目；请确认本次操作的影响范围',
     body: `<div class="notice ${archive ? 'warn' : ''}">${esc(notice)}</div>
            <div class="hint" style="margin-top:10px">确认后立即生效。</div>`,
     footer: `<button class="btn" data-cancel="1">取消</button>
@@ -2314,8 +2992,8 @@ function confirmProjectStatus(kind, projectName) {
       confirmBtn.addEventListener('click', async () => {
         confirmBtn.disabled = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/${archive ? 'archive' : 'restore'}`,
-            { method: 'POST' });
+          await api(`/api/system/projects/${encodeURIComponent(state.projectKey)}/${archive ? 'archive' : 'restore'}`,
+            { method: 'POST', body: {} });
           closeModal();
           if (archive) {
             const next = activeMemberships().find((m) => m.project_key !== state.projectKey) || activeMemberships()[0];
@@ -2339,19 +3017,27 @@ function confirmProjectStatus(kind, projectName) {
 
 async function viewSettings() {
   setPage('成员与设置', '项目规模约束、反馈入口、成员与 Agent 凭据');
+  if (projectLogState.projectKey !== state.projectKey) {
+    Object.assign(projectLogState, { page: 1, start: '', end: '', projectKey: state.projectKey });
+  }
   const [projects, archivedProjects, members, audit, agentExec] = await Promise.all([
     api('/api/projects'),
     api('/api/projects?archived=1'),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/members`),
-    api(`/api/projects/${encodeURIComponent(state.projectKey)}/audit`),
+    api(`/api/projects/${encodeURIComponent(state.projectKey)}/audit?${logQuery(projectLogState)}`),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/agent-executions`).catch(() => ({ agents: [] })),
   ]);
+  projectLogState.items = audit.items;
+  projectLogState.total = audit.total;
+  projectLogState.page = audit.page;
+  projectLogState.size = audit.page_size;
   const project = [...projects, ...archivedProjects].find((p) => p.project_key === state.projectKey) || projects[0];
   const feedbackUrl = `${location.origin}/f/${encodeURIComponent(state.projectKey)}`;
   const humanMembers = members.filter((m) => m.kind === 'human');
   const agentMembers = members.filter((m) => m.kind === 'agent');
   const admin = isAdmin() && !isArchived();
-  const canRestore = isAdmin() && isArchived();
+  const canArchive = isSystemAdmin() && !isArchived();
+  const canRestore = isSystemAdmin() && isArchived();
 
   $('#view').innerHTML = `
     <div class="split">
@@ -2365,6 +3051,7 @@ async function viewSettings() {
             <dt>项目标识</dt><dd class="mono">${esc(project.project_key)}</dd>
             <dt>条目数上限</dt><dd>${project.item_limit} 条</dd>
             <dt>最小填充</dt><dd>${project.min_fill} 条</dd>
+            <dt>访问模式</dt><dd>${project.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}<span class="hint" style="margin-left:8px">${project.access_mode === 'OPEN' ? '任意已登录账号可提交反馈与需求/BUG' : '仅项目成员可提交'}</span></dd>
             <dt>反馈入口</dt><dd><div style="display:flex;gap:8px;align-items:center;max-width:100%"><input class="mono" id="feedback-url" readonly value="${esc(feedbackUrl)}" style="flex:1;min-width:0"><button class="btn sm" id="copy-feedback-url">复制</button></div></dd>
           </dl>
           ${admin ? `
@@ -2373,10 +3060,14 @@ async function viewSettings() {
               <div class="form-row"><label>条目数上限</label><input type="number" id="st-limit" min="1" value="${project.item_limit}"></div>
               <div class="form-row"><label>最小填充</label><input type="number" id="st-min" min="1" value="${project.min_fill}"></div>
             </div>
+            <div class="form-row"><label>访问模式</label><select id="st-access">
+              <option value="CLOSED" ${project.access_mode !== 'OPEN' ? 'selected' : ''}>封闭：仅项目成员可提交</option>
+              <option value="OPEN" ${project.access_mode === 'OPEN' ? 'selected' : ''}>开放：任意已登录账号可提交反馈与需求/BUG</option>
+            </select><div class="hint">开放只放宽提交入口，不影响项目内查看与其他权限；公开反馈页不受此设置影响。</div></div>
             <div class="form-row"><label>反馈签名密钥</label><input type="text" id="st-secret" placeholder="${project.has_feedback_secret ? '已设置，留空保持；输入 - 清除' : '可选，设置后公开入口须带签名'}"></div>
             <div class="form-error" id="st-error" style="display:none"></div>
             <div><button class="btn primary" type="submit">保存配置</button><span class="hint" style="margin-left:8px">保存会生成新的策略版本</span></div>
-          </form>` : '<div class="hint section-gap">仅项目管理员可以修改项目配置。</div>'}
+          </form>` : '<div class="hint section-gap">仅项目负责人可以修改项目配置。</div>'}
         </div>
       </div>
       <div class="card">
@@ -2390,12 +3081,29 @@ async function viewSettings() {
     </div>
 
     <div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">自然人成员</div><div class="card-sub">登录账号按项目授予角色</div></div>
-        ${admin ? '<button class="btn sm primary" id="add-human">添加成员</button>' : ''}
+      <div class="card-head"><div><div class="card-title">自然人成员</div><div class="card-sub">成员由系统管理员派遣；项目角色由负责人分配</div></div>
+        <div class="hint">${isSystemAdmin() ? '可在系统管理 → 项目管理中派遣或移出成员' : '如需增删成员，请联系系统管理员'}</div>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>姓名</th><th>角色</th><th>账号</th><th>状态</th></tr></thead>
-        <tbody>${humanMembers.map((m) => `<tr><td class="cell-title">${esc(m.name)}</td><td>${(m.role_labels || []).map((r) => badge(r, 'gray')).join(' ')}</td><td class="mono">${esc(m.client_id || '—')}</td><td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td></tr>`).join('')}</tbody>
+        <thead><tr><th>姓名</th><th>角色</th><th>登录账号</th><th>状态</th><th></th></tr></thead>
+        <tbody>${humanMembers.length ? humanMembers.map((m) => {
+          const isLead = (m.roles || []).includes('project_admin');
+          const isSelf = Boolean(state.account && m.account_id === state.account.account_id);
+          const canAssign = admin;
+          const canToggle = admin && !isLead && !isSelf;
+          const canRemove = isSystemAdmin() && !isLead && !isArchived();
+          return `<tr>
+            <td class="cell-title">${esc(m.name)}${isSelf ? ' <span class="hint">（我）</span>' : ''}</td>
+            <td>${isLead ? roleBadge('project_admin', '项目负责人', 'blue') : (m.roles || []).map((r, i) => roleBadge(r, (m.role_labels || [])[i] || ROLE_LABELS[r] || r, 'gray')).join(' ') || badge('未分配角色', 'gray')}</td>
+            <td class="mono">${esc(m.account_username || '—')}</td>
+            <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
+            <td class="nowrap">
+              ${canAssign ? `<button class="btn sm ghost" data-member-roles="${m.member_id}">分配角色</button>` : ''}
+              ${canToggle ? `<button class="btn sm ghost" data-member-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button>` : ''}
+              ${canRemove ? `<button class="btn sm ghost" data-member-remove="${m.member_id}">移出项目</button>` : ''}
+            </td>
+          </tr>`;
+        }).join('') : `<tr><td colspan="5">${empty('还没有自然人成员', '由系统管理员在项目管理中派遣账号。')}</td></tr>`}</tbody>
       </table></div>
     </div>
 
@@ -2411,16 +3119,16 @@ async function viewSettings() {
         <tbody>${agentMembers.length ? agentMembers.map((m) => `<tr>
           <td class="cell-title">${esc(m.name)}</td>
           <td>${esc(m.owner_name || '—')}</td>
-          <td>${(m.role_labels || []).map((r) => badge(r, 'gray')).join(' ')}</td>
+          <td>${(m.roles || []).map((r, i) => roleBadge(r, (m.role_labels || [])[i] || ROLE_LABELS[r] || r, 'gray')).join(' ')}</td>
           <td class="mono">${esc(m.client_id || '')}</td>
           <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
-          <td class="nowrap">${admin ? `<button class="btn sm ghost" data-rotate="${m.member_id}">轮换密钥</button><button class="btn sm ghost" data-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button>` : ''}</td>
+          <td class="nowrap">${admin ? `<button class="btn sm ghost" data-rotate="${m.member_id}">轮换密钥</button><button class="btn sm ghost" data-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button>` : ''}${m.owner_member_id && state.me && m.owner_member_id === state.me.member_id && !isArchived() && !isObserverOnly() ? `<button class="btn sm ghost" data-agent-grant="${m.member_id}">授权</button>` : ''}</td>
         </tr>`).join('') : `<tr><td colspan="6">${empty('还没有 Agent 成员', '签发后把 token 填入 MCP 客户端配置。')}</td></tr>`}</tbody>
       </table></div>
     </div>
 
     <div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">Agent 执行中的迭代</div><div class="card-sub">${agentExec.can_view_all ? '项目管理员可查看全部 Agent' : '仅显示你名下 Agent'} · 执行主理记录到具体 Agent 与所属人</div></div></div>
+      <div class="card-head"><div><div class="card-title">Agent 执行中的迭代</div><div class="card-sub">${agentExec.can_view_all ? '项目负责人可查看全部 Agent' : '仅显示你名下 Agent'} · 执行主理记录到具体 Agent 与所属人</div></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>Agent</th><th>负责人</th><th>正在执行</th><th>迭代</th></tr></thead>
         <tbody>${(agentExec.agents || []).length ? (agentExec.agents || []).map((entry) => `<tr>
@@ -2433,11 +3141,8 @@ async function viewSettings() {
     </div>
 
     <div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">最近审计</div><div class="card-sub">最近 100 条关键动作</div></div></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th></tr></thead>
-        <tbody>${audit.length ? audit.slice(0, 30).map((row) => `<tr><td class="nowrap">${fmtTime(row.created_at)}</td><td>${esc(row.actor_name || '系统')}</td><td class="mono">${esc(row.action)}</td><td class="mono">${esc(row.object_type)} / ${esc(row.object_id)}</td></tr>`).join('') : `<tr><td colspan="4">${empty('暂无审计记录', '')}</td></tr>`}</tbody>
-      </table></div>
+      <div class="card-head"><div><div class="card-title">操作日志</div><div class="card-sub">按时间倒序展示项目内关键动作，可筛选与翻页</div></div></div>
+      <div class="card-body" id="project-log-panel">${logPanelHtml('project')}</div>
     </div>
 
     <div class="card section-gap">
@@ -2455,12 +3160,13 @@ async function viewSettings() {
       <div class="card-body">
         ${isArchived()
           ? `<div class="notice">项目已归档：公开反馈入口返回 410，图片链接失效，Agent 命令与所有写操作被拒绝。恢复不会重建或重置任何数据。</div>
-             ${canRestore ? `<div class="section-gap"><button class="btn primary" id="restore-project">恢复项目</button><span class="hint" style="margin-left:8px">点击后再次确认</span></div>` : '<div class="hint section-gap">仅项目管理员可以恢复项目。</div>'}`
+             ${canRestore ? `<div class="section-gap"><button class="btn primary" id="restore-project">恢复项目</button><span class="hint" style="margin-left:8px">点击后再次确认</span></div>` : '<div class="hint section-gap">仅系统管理员可以恢复项目。</div>'}`
           : `<div class="notice warn">归档后项目变为只读：公开反馈入口关闭（410）、图片链接失效、Agent 命令与写操作被拒绝；数据库、成员关系与上传文件全部保留。</div>
-             ${admin ? `<div class="section-gap"><button class="btn danger" id="archive-project">归档项目</button><span class="hint" style="margin-left:8px">点击后再次确认影响</span></div>` : '<div class="hint section-gap">仅项目管理员可以归档项目。</div>'}`}
+             ${canArchive ? `<div class="section-gap"><button class="btn danger" id="archive-project">归档项目</button><span class="hint" style="margin-left:8px">点击后再次确认影响</span></div>` : '<div class="hint section-gap">项目负责人不能归档项目，需由系统管理员操作。</div>'}`}
       </div>
     </div>`;
 
+  bindLogControls('project');
   $('#copy-feedback-url').addEventListener('click', () => {
     navigator.clipboard.writeText(feedbackUrl).then(() => toast('反馈入口已复制', 'success')).catch(() => toast('复制失败', 'error'));
   });
@@ -2471,7 +3177,11 @@ async function viewSettings() {
     errorBox.style.display = 'none';
     try {
       const secretInput = $('#st-secret').value.trim();
-      const body = { item_limit: Number($('#st-limit').value), min_fill: Number($('#st-min').value) };
+      const body = {
+        item_limit: Number($('#st-limit').value),
+        min_fill: Number($('#st-min').value),
+        access_mode: $('#st-access').value,
+      };
       if (secretInput === '-') body.feedback_secret = null;
       else if (secretInput) body.feedback_secret = secretInput;
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
@@ -2482,14 +3192,53 @@ async function viewSettings() {
       errorBox.style.display = 'block';
     }
   });
-  const addHuman = $('#add-human');
-  if (addHuman) addHuman.addEventListener('click', openAddHuman);
   const settingsNewProject = $('#settings-new-project');
   if (settingsNewProject) settingsNewProject.addEventListener('click', openCreateProject);
+  $$('[data-member-roles]').forEach((el) => el.addEventListener('click', () => {
+    const member = state.members.find((m) => m.member_id === Number(el.dataset.memberRoles));
+    if (member) openMemberRolesModal(member);
+  }));
+  $$('[data-member-toggle]').forEach((el) => el.addEventListener('click', async () => {
+    const member = state.members.find((m) => m.member_id === Number(el.dataset.memberToggle));
+    if (!member) return;
+    if (!confirm(`确认${member.active ? '停用' : '启用'}成员「${member.name}」？停用后该账号立即失去本项目访问权限，但仍保留在成员列表中。`)) return;
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}/toggle`,
+        { method: 'POST', body: {} });
+      toast('成员状态已更新', 'success');
+      await loadContext();
+      await viewSettings();
+    } catch (err) { errorToast(err); }
+  }));
+  $$('[data-member-remove]').forEach((el) => el.addEventListener('click', async () => {
+    const member = state.members.find((m) => m.member_id === Number(el.dataset.memberRemove));
+    if (!member) return;
+    const isSelfRemove = Boolean(member.account_id && state.account && member.account_id === state.account.account_id);
+    const promptText = isSelfRemove
+      ? '确认把自己移出该项目？移出后你将立即失去该项目访问权限，需要系统管理员重新派遣才能回来；历史记录保留。'
+      : `确认把「${member.name}」移出项目？移出后其项目角色清空、不再出现在成员列表，可随时重新派遣；历史记录保留。`;
+    if (!confirm(promptText)) return;
+    try {
+      await api(`/api/system/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}`,
+        { method: 'DELETE' });
+      if (isSelfRemove) {
+        toast('你已退出该项目', 'success');
+        await boot();
+        return;
+      }
+      toast('成员已移出项目', 'success');
+      await loadContext();
+      await viewSettings();
+    } catch (err) { errorToast(err); }
+  }));
   const addAgent = $('#add-agent');
   if (addAgent) addAgent.addEventListener('click', openAddAgent);
   $$('[data-rotate]').forEach((el) => el.addEventListener('click', () => rotateAgent(Number(el.dataset.rotate))));
   $$('[data-toggle]').forEach((el) => el.addEventListener('click', () => toggleAgent(Number(el.dataset.toggle))));
+  $$('[data-agent-grant]').forEach((el) => el.addEventListener('click', () => {
+    const member = state.members.find((m) => m.member_id === Number(el.dataset.agentGrant));
+    if (member) openAgentGrantModal(member);
+  }));
   $$('[data-open-archived]').forEach((el) => el.addEventListener('click', () => openArchivedProject(el.dataset.openArchived)));
   const archiveBtn = $('#archive-project');
   if (archiveBtn) archiveBtn.addEventListener('click', () => confirmProjectStatus('archive', project.name));
@@ -2497,45 +3246,83 @@ async function viewSettings() {
   if (restoreBtn) restoreBtn.addEventListener('click', () => confirmProjectStatus('restore', project.name));
 }
 
-function roleCheckboxes(prefix, selected) {
-  const roles = [
-    ['project_admin', '项目管理员'], ['requirement_admin', '需求管理员'], ['reviewer', '评审人'],
-    ['executor', '执行成员'], ['observer', '观察者'],
-  ];
-  return roles.map(([key, label]) => `<label class="check"><input type="checkbox" class="${prefix}-role" value="${key}" ${selected.includes(key) ? 'checked' : ''}>${label}</label>`).join('');
+function roleOption(prefix, key, label, selected) {
+  const hint = ROLE_HINTS[key] || '';
+  return `<label class="check role-option"><input type="checkbox" class="${prefix}-role" value="${key}" ${selected.includes(key) ? 'checked' : ''}>
+    <span class="role-option-text"><span class="role-option-name">${esc(label)}</span>${hint ? `<span class="role-option-hint">${esc(hint)}</span>` : ''}</span></label>`;
 }
 
-function openAddHuman() {
+function roleCheckboxes(prefix, selected) {
+  const roles = [
+    ['requirement_admin', '需求管理员'], ['reviewer', '评审人'],
+    ['executor', '执行成员'], ['observer', '观察者'],
+  ];
+  return roles.map(([key, label]) => roleOption(prefix, key, label, selected)).join('');
+}
+
+function openMemberRolesModal(member) {
+  const selected = (member.roles || []).filter((r) => r !== 'agent_member');
   openModal({
-    title: '添加自然人成员',
-    sub: '若账号已存在，会直接加入当前项目',
-    body: `<form class="form" id="ah-form">
-      <div class="form-row two">
-        <div class="form-row"><label>姓名<span class="req">*</span></label><input type="text" id="ah-name"></div>
-        <div class="form-row"><label>登录账号<span class="req">*</span></label><input type="text" id="ah-username"></div>
-      </div>
-      <div class="form-row"><label>密码<span class="req">*</span></label><input type="password" id="ah-password" placeholder="至少 6 位"></div>
-      <div class="form-row"><label>项目角色</label><div style="display:flex;flex-wrap:wrap;gap:10px">${roleCheckboxes('ah', ['executor'])}</div></div>
-      <div class="form-error" id="ah-error" style="display:none"></div>
+    title: `分配角色 · ${member.name}`,
+    sub: '项目角色由负责人分配；负责人身份需在系统管理中改派',
+    body: `<form class="form" id="mr-form">
+      <div class="form-row"><label>登录账号</label><div class="mono">${esc(member.account_username || '—')}</div></div>
+      ${(member.roles || []).includes('project_admin') ? `<div class="notice"><strong>项目负责人</strong>（身份固定）：${esc(ROLE_HINTS.project_admin)}</div>` : ''}
+      <div class="form-row"><label>项目角色</label><div class="role-option-list">${roleCheckboxes('mr', selected)}</div>
+        <div class="hint">不勾选任何角色即为零角色成员：可提交反馈与需求/BUG、可修改自己创建的条目，不可管理与执行。</div></div>
+      <div class="form-error" id="mr-error" style="display:none"></div>
     </form>`,
-    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ah-save">添加</button>',
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="mr-save">保存角色</button>',
     onMount: (root) => {
-      $('#ah-save', root).addEventListener('click', async () => {
-        const roles = $$('.ah-role:checked', root).map((box) => box.value);
-        const body = {
-          display_name: $('#ah-name', root).value.trim(),
-          username: $('#ah-username', root).value.trim(),
-          password: $('#ah-password', root).value,
-          roles,
-        };
-        if (!body.display_name || !body.username || body.password.length < 6) return toast('姓名、账号必填，密码至少 6 位', 'error');
+      $('#mr-save', root).addEventListener('click', async () => {
+        const errorBox = $('#mr-error', root);
+        errorBox.style.display = 'none';
+        const body = { roles: $$('.mr-role:checked', root).map((box) => box.value) };
         try {
-          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/human`, { method: 'POST', body });
+          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}/roles`,
+            { method: 'PUT', body });
           closeModal();
-          toast('成员已添加', 'success');
+          toast('成员角色已更新', 'success');
           await loadContext();
           await viewSettings();
-        } catch (err) { errorToast(err); }
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
+      });
+    },
+  });
+}
+
+function openAgentGrantModal(member) {
+  const owned = roles().filter((r) => r !== 'agent_member');
+  const selected = (member.roles || []).filter((r) => owned.includes(r));
+  const boxes = owned.length
+    ? owned.map((r) => roleOption('agr', r, ROLE_LABELS[r] || r, selected)).join('')
+    : '<div class="hint">你当前没有可授予的项目角色。</div>';
+  openModal({
+    title: `Agent 授权 · ${member.name}`,
+    sub: '只能授予自己在当前项目拥有的角色；系统级管理员身份不可授予',
+    body: `<div class="notice">Agent 的实际权限 = 已授予角色与你当前角色的交集。你失去某角色、被移出项目或被停用后，Agent 对应能力立即失效。</div>
+      <div class="form-row" style="margin-top:12px"><label>可授予的项目角色</label><div class="role-option-list">${boxes}</div></div>
+      <div class="form-error" id="agr-error" style="display:none"></div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="agr-save">保存授权</button>',
+    onMount: (root) => {
+      $('#agr-save', root).addEventListener('click', async () => {
+        const errorBox = $('#agr-error', root);
+        errorBox.style.display = 'none';
+        const body = { roles: $$('.agr-role:checked', root).map((box) => box.value) };
+        try {
+          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}/agent-roles`,
+            { method: 'PUT', body });
+          closeModal();
+          toast('Agent 授权已更新', 'success');
+          await loadContext();
+          await viewSettings();
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
       });
     },
   });
@@ -2551,8 +3338,8 @@ function openAddAgent() {
         <div class="form-row"><label>Agent 名称<span class="req">*</span></label><input type="text" id="ag-name" placeholder="例如：研发 Agent"></div>
         <div class="form-row"><label>所属负责人<span class="req">*</span></label><select id="ag-owner">${humans.map((m) => `<option value="${m.member_id}">${esc(m.name)}</option>`).join('')}</select></div>
       </div>
-      <div class="form-row"><label>项目角色</label><div style="display:flex;flex-wrap:wrap;gap:10px">${roleCheckboxes('ag', ['executor'])}</div></div>
-      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11 需非观察者；C12 需需求管理员或项目管理员；C9/C10 只读查询对成员开放。Agent 会自动附加 Agent 成员角色。</div>
+      <div class="form-row"><label>项目角色</label><div class="role-option-list">${roleCheckboxes('ag', ['executor'])}</div></div>
+      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11/C12 非观察者即可；C13 需需求管理员或项目负责人。Agent 的实际权限始终与其负责人当前角色取交集，负责人失权时同步收敛。</div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ag-save">签发</button>',
     onMount: (root) => {
@@ -2652,6 +3439,703 @@ async function toggleAgent(memberId) {
     toast('成员状态已更新', 'success');
     await viewSettings();
   } catch (err) { errorToast(err); }
+}
+
+/* ============================== 系统管理 ============================== */
+
+function orgTree(orgs) {
+  const byParent = new Map();
+  orgs.forEach((o) => {
+    const key = o.parent_id || 0;
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(o);
+  });
+  const out = [];
+  const walk = (parentId, depth) => {
+    (byParent.get(parentId) || []).forEach((o) => {
+      out.push({ ...o, depth });
+      walk(o.org_unit_id, depth + 1);
+    });
+  };
+  walk(0, 0);
+  return out;
+}
+
+function orgOptionsHtml(orgs, selected, excludeId = null) {
+  const rows = orgTree(orgs).filter((o) => o.org_unit_id !== excludeId);
+  return `<option value="">未分配</option>` + rows.map((o) =>
+    `<option value="${o.org_unit_id}" ${o.org_unit_id === selected ? 'selected' : ''}>${'　'.repeat(o.depth)}${esc(o.name)}</option>`
+  ).join('');
+}
+
+function systemAccountActions(a) {
+  if (a.system_role === 'super_admin') return '<span class="hint">超管账号受保护</span>';
+  const isSelf = state.account && state.account.id === a.account_id;
+  // 子管理员不能重置密码或启停同级子管理员，这两项仅超管可执行。
+  const peerSubBlocked = a.system_role === 'sub_admin' && !isSuperAdmin();
+  let out = `<button class="btn sm ghost" data-acc-edit="${a.account_id}">编辑</button>`;
+  if (!isSelf && !peerSubBlocked) {
+    out += `<button class="btn sm ghost" data-acc-pwd="${a.account_id}">重置密码</button>`;
+    out += `<button class="btn sm ghost" data-acc-toggle="${a.account_id}">${a.active ? '停用' : '启用'}</button>`;
+  }
+  if (isSuperAdmin() && !isSelf) {
+    out += a.system_role === 'sub_admin'
+      ? `<button class="btn sm ghost" data-acc-role="${a.account_id}" data-next-role="">取消子管理员</button>`
+      : `<button class="btn sm ghost" data-acc-role="${a.account_id}" data-next-role="sub_admin">设为子管理员</button>`;
+    out += `<button class="btn sm danger" data-acc-delete="${a.account_id}">删除</button>`;
+  }
+  return out;
+}
+
+function systemAccountRows(accounts, filter) {
+  const term = (filter.q || '').trim().toLowerCase();
+  const rows = accounts.filter((a) => {
+    if (filter.role === 'normal') {
+      if (a.system_role) return false;
+    } else if (filter.role && a.system_role !== filter.role) return false;
+    if (filter.org && a.org_unit_id !== filter.org) return false;
+    if (term && !(`${a.username} ${a.display_name}`.toLowerCase().includes(term))) return false;
+    return true;
+  });
+  if (!rows.length) return `<tr><td colspan="7">${empty('没有匹配的账号', '调整筛选条件或新建账号。')}</td></tr>`;
+  return rows.map((a) => `<tr>
+    <td class="cell-title">${esc(a.display_name)}</td>
+    <td class="mono">${esc(a.username)}</td>
+    <td>${badge(a.system_role_label, a.system_role === 'super_admin' ? 'purple' : a.system_role === 'sub_admin' ? 'blue' : 'gray')}</td>
+    <td>${esc(a.org_unit_name || '—')}</td>
+    <td>${a.memberships.length ? a.memberships.map((m) => `${esc(m.project_name)}<span class="hint">（${(m.roles || []).map((r) => `<span${ROLE_HINTS[r] ? ` title="${esc(ROLE_HINTS[r])}"` : ''}>${esc(ROLE_LABELS[r] || r)}</span>`).join(' / ') || '未分配角色'}${m.active ? '' : ' · 已停用'}）</span>`).join('<br>') : '<span class="hint">—</span>'}</td>
+    <td>${a.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
+    <td class="nowrap">${systemAccountActions(a)}</td>
+  </tr>`).join('');
+}
+
+function systemAccountsHtml(accounts, orgs) {
+  return `
+    <div class="toolbar" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <input type="text" id="sys-acc-q" placeholder="搜索姓名或账号" style="max-width:220px">
+      <select id="sys-acc-role" style="max-width:160px">
+        <option value="">全部系统角色</option>
+        <option value="super_admin">超级管理员</option>
+        <option value="sub_admin">子管理员</option>
+        <option value="normal">普通账号</option>
+      </select>
+      <select id="sys-acc-org" style="max-width:180px">${orgOptionsHtml(orgs, null)}</select>
+      <button class="btn sm primary" id="sys-acc-new">＋ 新建账号</button>
+      <span class="hint" style="align-self:center">${isSuperAdmin()
+        ? '删除账号、分配或取消子管理员身份仅超管可操作；账号编辑、重置密码、启停与项目管理子管理员同样可用。'
+        : '账号编辑与项目管理可用；不能删除账号、不能分配或取消子管理员身份，也不能重置密码或启停其他子管理员。'}</span>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>姓名</th><th>账号</th><th>系统角色</th><th>组织</th><th>项目与角色</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="sys-acc-body">${systemAccountRows(accounts, {})}</tbody>
+    </table></div>`;
+}
+
+function systemOrgHtml(orgs) {
+  const rows = orgTree(orgs);
+  return `
+    <form class="form" id="sys-org-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
+      <div class="form-row" style="min-width:200px"><label>组织名称</label><input type="text" id="sys-org-name" maxlength="40" placeholder="例如：研发中心"></div>
+      <div class="form-row" style="min-width:180px"><label>上级组织</label><select id="sys-org-parent">${orgOptionsHtml(orgs, null)}</select></div>
+      <button class="btn primary" type="submit">新建组织</button>
+    </form>
+    <div class="table-wrap"><table>
+      <thead><tr><th>组织</th><th>上级</th><th>账号数</th><th>操作</th></tr></thead>
+      <tbody>${rows.length ? rows.map((o) => `<tr>
+        <td class="cell-title">${'　'.repeat(o.depth)}${esc(o.name)}</td>
+        <td>${esc((orgs.find((x) => x.org_unit_id === o.parent_id) || {}).name || '—')}</td>
+        <td>${o.account_count}</td>
+        <td><button class="btn sm ghost" data-org-edit="${o.org_unit_id}">重命名 / 调整层级</button> <button class="btn sm ghost" data-org-del="${o.org_unit_id}">删除</button></td>
+      </tr>`).join('') : `<tr><td colspan="4">${empty('还没有组织节点', '可先创建组织，再把账号归属到组织。')}</td></tr>`}</tbody>
+    </table></div>`;
+}
+
+function systemMigrationHtml(report) {
+  const rerun = '<button class="btn sm primary" id="sys-mig-run">重新运行迁移</button>';
+  if (!report) return `<div class="notice warn">尚未运行存量账号迁移。</div><div style="margin-top:12px">${rerun}</div>`;
+  const s = report.summary || {};
+  const leads = s.leads || [];
+  const exceptions = s.exceptions || [];
+  return `
+    <div class="split">
+      <div class="card"><div class="card-body"><dl class="kv">
+        <dt>迁移状态</dt><dd>${badge(report.status === 'COMPLETED' ? '已完成' : '需人工处理', report.status === 'COMPLETED' ? 'green' : 'amber')}</dd>
+        <dt>执行时间</dt><dd>${fmtTime(report.created_at)}</dd>
+        <dt>账号总数</dt><dd>${s.accounts_total ?? '—'}</dd>
+        <dt>项目总数</dt><dd>${s.projects_total ?? '—'}</dd>
+        <dt>降级成员</dt><dd>${s.demoted_total ?? 0} 人</dd>
+      </dl><div style="margin-top:12px">${rerun}</div></div></div>
+      <div class="card"><div class="card-body">
+        <div class="card-title" style="margin-bottom:8px">需人工处理的例外</div>
+        ${exceptions.length ? exceptions.map((e) => `<div class="notice warn" style="margin-bottom:8px">${esc(e.project_name)}（${esc(e.project_key)}）：${esc(e.message)}</div>`).join('') : '<div class="hint">无例外。</div>'}
+      </div></div>
+    </div>
+    <div class="card section-gap"><div class="card-head"><div><div class="card-title">项目负责人分配结果</div><div class="card-sub">每个项目保留一名负责人；被移除项目负责人角色的成员列在下方</div></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>项目</th><th>项目负责人</th><th>状态</th><th>被降级的原管理员</th></tr></thead>
+        <tbody>${leads.length ? leads.map((l) => `<tr>
+          <td class="cell-title">${esc(l.project_name)}<div class="hint mono">${esc(l.project_key)}</div></td>
+          <td>${esc(l.lead_name)}</td>
+          <td>${l.lead_active ? badge('可用', 'green') : badge('停用', 'amber')}</td>
+          <td>${l.demoted.length ? l.demoted.map((d) => `${esc(d.name)}<span class="hint">（剩余角色：${esc((d.roles_after || []).map((r) => ROLE_LABELS[r] || r).join(' / ') || '无')}）</span>`).join('<br>') : '<span class="hint">—</span>'}</td>
+        </tr>`).join('') : `<tr><td colspan="4">${empty('暂无项目', '')}</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+}
+
+function systemAuditHtml() {
+  return `<div id="system-log-panel">${logPanelHtml('system')}</div>`;
+}
+
+function systemMissingExecutorHtml(missing) {
+  const rows = missing || [];
+  return `<div class="card section-gap" style="${rows.length ? 'border:1px solid var(--red)' : ''}">
+    <div class="card-head"><div>
+      <div class="card-title" ${rows.length ? 'style="color:var(--red)"' : ''}>执行主理已缺失${rows.length ? `（${rows.length}）` : ''}</div>
+      <div class="card-sub">账号删除导致执行主理 Agent 被一并删除；未处理前迭代状态不变，仍占用项目唯一执行名额，写操作被拒绝。</div>
+    </div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>迭代</th><th>项目</th><th>状态</th><th>原执行主理</th><th>缺失时间</th><th>原因</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((r) => `<tr>
+        <td class="cell-title mono">${esc(r.iteration_no)}</td>
+        <td>${esc(r.project_name || r.project_key)}<div class="cell-sub mono">${esc(r.project_key)}</div></td>
+        <td>${badge(ITERATION_LABEL[r.status] || r.status, ITERATION_CLASS[r.status] || 'gray')}</td>
+        <td>${esc(r.executor_name || '（已删除）')}</td>
+        <td class="nowrap">${fmtTime(r.missing_at)}</td>
+        <td class="hint">${esc(r.missing_reason || '')}</td>
+        <td class="nowrap">
+          <button class="btn sm primary" data-mi-reassign="${esc(r.iteration_no)}" data-mi-project="${esc(r.project_key)}">指派新主理</button>
+          <button class="btn sm danger" data-mi-abort="${esc(r.iteration_no)}" data-mi-project="${esc(r.project_key)}">中止迭代</button>
+        </td>
+      </tr>`).join('') : `<tr><td colspan="7" style="text-align:center;padding:12px">${badge('当前没有执行主理缺失的迭代', 'green')}</td></tr>`}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function systemProjectsHtml(projects, missing) {
+  return `${systemMissingExecutorHtml(missing)}
+  <div class="toolbar" style="padding:0 0 12px">
+    <div class="hint">系统管理员负责项目新增/归档恢复、指派负责人与派遣/移出成员；账号删除与项目彻底删除仅超级管理员可操作。</div>
+    <button class="btn primary" id="sys-proj-new">＋ 新建项目</button>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th>负责人</th><th>访问模式</th><th>成员</th><th>状态</th><th></th></tr></thead>
+    <tbody>${projects.length ? projects.map((p) => `<tr>
+      <td><div class="cell-title">${esc(p.name)}</div><div class="cell-sub mono">${esc(p.project_key)}</div></td>
+      <td>${esc(p.owner_name || '—')}</td>
+      <td>${p.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}</td>
+      <td class="nowrap">自然人 ${p.human_members} · Agent ${p.agent_members}</td>
+      <td>${p.status === 'ARCHIVED' ? badge('已归档', 'gray') : badge('进行中', 'green')}</td>
+      <td class="nowrap">
+        <button class="btn sm ghost" data-proj-members="${esc(p.project_key)}">成员</button>
+        <button class="btn sm ghost" data-proj-owner="${esc(p.project_key)}">改派负责人</button>
+        <button class="btn sm ghost" data-proj-status="${esc(p.project_key)}">${p.status === 'ARCHIVED' ? '恢复' : '归档'}</button>
+        ${(p.status === 'ARCHIVED' && isSuperAdmin()) ? `<button class="btn sm danger" data-proj-delete="${esc(p.project_key)}">彻底删除</button>` : ''}
+      </td>
+    </tr>`).join('') : `<tr><td colspan="6">${empty('还没有项目', '新建项目时必须指定项目负责人。')}</td></tr>`}</tbody>
+  </table></div>`;
+}
+
+async function openSystemProjectMembers(projectKey) {
+  let data;
+  try {
+    data = await api(`/api/system/projects/${encodeURIComponent(projectKey)}/members`);
+  } catch (err) { return errorToast(err); }
+  const members = data.members || [];
+  const memberAccountIds = new Set(members.filter((m) => m.active).map((m) => m.account_id));
+  const candidates = (state.systemAccounts || []).filter((a) => a.active && !memberAccountIds.has(a.account_id));
+  const candidateOptions = candidates.map((a) => `<label class="check" style="display:flex;margin:4px 0"><input type="checkbox" class="sp-account" value="${a.account_id}">${esc(a.display_name)}<span class="hint mono" style="margin-left:6px">${esc(a.username)}</span></label>`).join('');
+  openModal({
+    title: `项目成员 · ${data.project.name}`,
+    sub: '派遣不分配角色；角色与启停由项目负责人处理',
+    wide: true,
+    body: `<div class="table-wrap"><table>
+      <thead><tr><th>姓名</th><th>登录账号</th><th>角色</th><th>状态</th><th></th></tr></thead>
+      <tbody>${members.length ? members.map((m) => `<tr>
+        <td class="cell-title">${esc(m.name)}</td>
+        <td class="mono">${esc(m.account_username || '—')}</td>
+        <td>${(m.role_labels || []).map((r) => badge(r, 'gray')).join(' ') || badge('未分配角色', 'gray')}</td>
+        <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
+        <td class="nowrap">${!(m.roles || []).includes('project_admin') ? `<button class="btn sm ghost" data-sp-remove="${m.member_id}">移出</button>` : ''}</td>
+      </tr>`).join('') : `<tr><td colspan="5">${empty('还没有成员', '在下方选择账号派遣。')}</td></tr>`}</tbody>
+    </table></div>
+    ${isSystemAdmin() ? `<div class="form section-gap">
+      <div class="form-row"><label>派遣账号</label>
+        <div style="max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px">${candidateOptions || '<div class="hint">没有可派遣的账号</div>'}</div>
+      </div>
+      <div class="form-error" id="sp-error" style="display:none"></div>
+    </div>` : '<div class="notice" style="margin-top:12px">派遣与移出成员由系统管理员负责，项目负责人负责本项目内的角色分配与停用/启用。</div>'}`,
+    footer: isSystemAdmin()
+      ? '<button class="btn ghost" data-close>关闭</button><button class="btn primary" id="sp-dispatch">派遣所选账号</button>'
+      : '<button class="btn ghost" data-close>关闭</button>',
+    onMount: (root) => {
+      const dispatchBtn = $('#sp-dispatch', root);
+      if (dispatchBtn) dispatchBtn.addEventListener('click', async () => {
+        const ids = $$('.sp-account:checked', root).map((box) => Number(box.value));
+        if (!ids.length) return toast('请选择要派遣的账号', 'error');
+        try {
+          await api(`/api/system/projects/${encodeURIComponent(projectKey)}/members/dispatch`,
+            { method: 'POST', body: { account_ids: ids } });
+          toast('成员已派遣', 'success');
+          await viewSystem('projects');
+          await openSystemProjectMembers(projectKey);
+        } catch (err) { errorToast(err); }
+      });
+      $$('[data-sp-remove]', root).forEach((el) => el.addEventListener('click', async () => {
+        const member = members.find((m) => m.member_id === Number(el.dataset.spRemove));
+        const isSelfRemove = Boolean(member && member.account_id && state.account
+          && member.account_id === state.account.account_id);
+        const promptText = isSelfRemove
+          ? '确认把自己移出该项目？移出后你将立即失去该项目访问权限，需要系统管理员重新派遣才能回来；历史记录保留。'
+          : '确认把该成员移出项目？移出后其项目角色清空、不再出现在成员列表，可随时重新派遣。';
+        if (!confirm(promptText)) return;
+        try {
+          await api(`/api/system/projects/${encodeURIComponent(projectKey)}/members/${el.dataset.spRemove}`,
+            { method: 'DELETE' });
+          if (isSelfRemove) {
+            toast('你已退出该项目', 'success');
+            closeModal();
+            await boot();
+            return;
+          }
+          toast('成员已移出', 'success');
+          await viewSystem('projects');
+          await openSystemProjectMembers(projectKey);
+        } catch (err) { errorToast(err); }
+      }));
+    },
+  });
+}
+
+function bindMissingExecutorActions(root = document) {
+  $$('[data-mi-reassign]', root).forEach((el) => el.addEventListener('click',
+    () => openReassignExecutor(el.dataset.miProject, el.dataset.miReassign)));
+  $$('[data-mi-abort]', root).forEach((el) => el.addEventListener('click',
+    () => openAbortMissingIteration(el.dataset.miProject, el.dataset.miAbort)));
+}
+
+async function refreshAfterExecutorAction(projectKey, iterationNo) {
+  if ((location.hash || '').startsWith('#/iterations/')) {
+    await viewIterationDetail(iterationNo);
+  } else {
+    await viewSystem('projects');
+  }
+}
+
+async function openReassignExecutor(projectKey, iterationNo) {
+  let candidates;
+  try {
+    candidates = await api(`/api/system/projects/${encodeURIComponent(projectKey)}/executor-candidates`);
+  } catch (err) { return errorToast(err); }
+  const options = (candidates || []).map((m) =>
+    `<option value="${m.member_id}">${esc(m.name)}${m.owner_name ? `（负责人 ${esc(m.owner_name)}）` : ''}</option>`).join('');
+  openModal({
+    title: `指派新执行主理 · ${iterationNo}`,
+    sub: '只能选择本项目内启用且具备执行权限的 Agent',
+    body: `<form class="form" id="mi-reassign-form">
+      <div class="form-row"><label>新执行主理<span class="req">*</span></label>
+        <select id="mi-agent">${options || '<option value="">本项目没有可用的执行 Agent</option>'}</select></div>
+      <div class="notice">指派后迭代恢复原状态，执行主理缺失标记立即清除，写操作恢复可用。</div>
+    </form>`,
+    footer: `<button class="btn ghost" data-close>取消</button><button class="btn primary" id="mi-reassign-save"${(candidates || []).length ? '' : ' disabled'}>确认指派</button>`,
+    onMount: (root) => {
+      $('#mi-reassign-save', root).addEventListener('click', async () => {
+        const memberId = Number($('#mi-agent', root).value);
+        if (!memberId) return toast('请选择新的执行主理', 'error');
+        const btn = $('#mi-reassign-save', root);
+        btn.disabled = true;
+        try {
+          await api('/api/system/iterations/reassign-executor', {
+            method: 'POST', body: { project_key: projectKey, iteration_no: iterationNo, member_id: memberId },
+          });
+          closeModal();
+          toast('已指派新的执行主理', 'success');
+          await refreshAfterExecutorAction(projectKey, iterationNo);
+        } catch (err) {
+          btn.disabled = false;
+          errorToast(err);
+        }
+      });
+    },
+  });
+}
+
+function openAbortMissingIteration(projectKey, iterationNo) {
+  openModal({
+    title: `中止迭代 · ${iterationNo}`,
+    sub: '执行主理已缺失，中止后释放本项目执行名额；该操作不可撤销',
+    body: `<form class="form" id="mi-abort-form">
+      <div class="form-row"><label>中止原因<span class="req">*</span></label>
+        <textarea id="mi-abort-reason" placeholder="例如：原执行主理账号已删除，本轮需求转下轮重排"></textarea></div>
+      <div class="notice warn">中止后迭代进入已中止状态，未完成条目回到待处理池；审计会记录本次操作与原因。</div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn danger" id="mi-abort-save">确认中止</button>',
+    onMount: (root) => {
+      $('#mi-abort-save', root).addEventListener('click', async () => {
+        const reason = $('#mi-abort-reason', root).value.trim();
+        if (!reason) return toast('请填写中止原因', 'error');
+        const btn = $('#mi-abort-save', root);
+        btn.disabled = true;
+        try {
+          await api('/api/system/iterations/abort', {
+            method: 'POST', body: { project_key: projectKey, iteration_no: iterationNo, reason },
+          });
+          closeModal();
+          toast('迭代已中止', 'success');
+          await refreshAfterExecutorAction(projectKey, iterationNo);
+        } catch (err) {
+          btn.disabled = false;
+          errorToast(err);
+        }
+      });
+    },
+  });
+}
+
+function openSystemChangeOwner(projectKey) {
+  const options = (state.systemAccounts || []).filter((a) => a.active)
+    .map((a) => `<option value="${a.account_id}">${esc(a.display_name)}（${esc(a.username)}）</option>`).join('');
+  openModal({
+    title: '改派项目负责人',
+    sub: '原负责人会降为普通成员并保留其他角色',
+    body: `<form class="form" id="so-owner-form">
+      <div class="form-row"><label>新负责人<span class="req">*</span></label><select id="so-owner">${options}</select></div>
+      <div class="notice">每个项目只能有一名可用负责人；负责人身份不能由负责人自行转移。</div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="so-owner-save">确认改派</button>',
+    onMount: (root) => {
+      $('#so-owner-save', root).addEventListener('click', async () => {
+        const accountId = Number($('#so-owner', root).value);
+        if (!accountId) return toast('请选择新的项目负责人', 'error');
+        try {
+          await api(`/api/system/projects/${encodeURIComponent(projectKey)}/owner`,
+            { method: 'PUT', body: { account_id: accountId } });
+          closeModal();
+          toast('项目负责人已改派', 'success');
+          await viewSystem('projects');
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+async function viewSystem(tab = 'accounts') {
+  if (!isSystemAdmin()) {
+    setPage('系统管理', '系统级权限只管人事与项目分配，不参与项目内角色与内容');
+    $('#view').innerHTML = empty('无权访问', '系统管理仅对超级管理员与子管理员开放。');
+    return;
+  }
+  const [audit] = await Promise.all([
+    api(`/api/system/audit?${logQuery(systemLogState)}`),
+  ]);
+  systemLogState.items = audit.items;
+  systemLogState.total = audit.total;
+  systemLogState.page = audit.page;
+  systemLogState.size = audit.page_size;
+  const [accounts, orgs, migration, projects, missing] = await Promise.all([
+    api('/api/system/accounts'),
+    api('/api/system/org-units'),
+    api('/api/system/migrations/account-model'),
+    api('/api/system/projects'),
+    api('/api/system/executor-missing'),
+  ]);
+  state.systemAccounts = accounts;
+  state.systemOrgs = orgs;
+  state.systemProjects = projects;
+  const tabs = [['accounts', '账号管理'], ['projects', '项目管理'], ['org', '组织架构'], ['migration', '迁移报告'], ['audit', '系统日志']];
+  const activeTab = tabs.some(([key]) => key === tab) ? tab : 'accounts';
+  setPage(activeTab === 'audit' ? '系统日志' : '系统管理',
+    activeTab === 'audit' ? '系统级操作记录，按时间倒序展示，可筛选与翻页' : '系统级权限只管人事与项目分配，不参与项目内角色与内容');
+  const body = activeTab === 'org' ? systemOrgHtml(orgs)
+    : activeTab === 'migration' ? systemMigrationHtml(migration)
+      : activeTab === 'audit' ? systemAuditHtml()
+        : activeTab === 'projects' ? systemProjectsHtml(projects, missing)
+          : systemAccountsHtml(accounts, orgs);
+
+  $('#view').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div><div class="card-title">系统管理</div><div class="card-sub">${isSuperAdmin() ? '超级管理员' : '子管理员'} · 账号全局唯一，可加入多个项目</div></div>
+        <div class="btn-row">${tabs.map(([key, label]) => `<button class="btn sm ${key === activeTab ? 'primary' : 'ghost'}" data-sys-tab="${key}">${label}</button>`).join('')}</div>
+      </div>
+      <div class="card-body">${body}</div>
+    </div>`;
+
+  $$('[data-sys-tab]').forEach((btn) => btn.addEventListener('click', () => {
+    location.hash = `#/system/${btn.dataset.sysTab}`;
+  }));
+  if (activeTab === 'audit') bindLogControls('system');
+
+  if (activeTab === 'accounts') {
+    const paint = () => {
+      const filter = {
+        q: $('#sys-acc-q').value,
+        role: $('#sys-acc-role').value,
+        org: Number($('#sys-acc-org').value) || null,
+      };
+      $('#sys-acc-body').innerHTML = systemAccountRows(accounts, filter);
+      bindAccountActions();
+    };
+    const roleSelect = $('#sys-acc-role');
+    roleSelect.addEventListener('change', paint);
+    $('#sys-acc-q').addEventListener('input', paint);
+    $('#sys-acc-org').addEventListener('change', paint);
+    $('#sys-acc-new').addEventListener('click', () => openSystemAccountModal(orgs));
+    bindAccountActions();
+  } else if (activeTab === 'projects') {
+    $('#sys-proj-new').addEventListener('click', openCreateProject);
+    bindMissingExecutorActions($('#view'));
+    $$('[data-proj-members]').forEach((el) => el.addEventListener('click',
+      () => openSystemProjectMembers(el.dataset.projMembers)));
+    $$('[data-proj-owner]').forEach((el) => el.addEventListener('click',
+      () => openSystemChangeOwner(el.dataset.projOwner)));
+    $$('[data-proj-delete]').forEach((el) => el.addEventListener('click', () => {
+      const project = projects.find((p) => p.project_key === el.dataset.projDelete);
+      if (!project) return;
+      if (!confirm(`彻底删除项目「${project.name}」？将清除项目内的反馈、需求/BUG、迭代、审计、图片与成员关系，且不可恢复。`)) return;
+      if (!confirm(`二次确认：项目「${project.name}」（${project.project_key}）的数据删除后无法找回，确定继续？`)) return;
+      api(`/api/system/projects/${encodeURIComponent(project.project_key)}`, { method: 'DELETE' })
+        .then(async () => {
+          toast('项目已彻底删除', 'success');
+          await viewSystem('projects');
+        })
+        .catch(errorToast);
+    }));
+    $$('[data-proj-status]').forEach((el) => el.addEventListener('click', () => {
+      const project = projects.find((p) => p.project_key === el.dataset.projStatus);
+      if (!project) return;
+      const archive = project.status !== 'ARCHIVED';
+      if (!confirm(`确认${archive ? '归档' : '恢复'}项目「${project.name}」？${archive ? '归档后项目立即转为只读。' : '恢复后项目重新可写。'}`)) return;
+      api(`/api/system/projects/${encodeURIComponent(project.project_key)}/${archive ? 'archive' : 'restore'}`,
+        { method: 'POST', body: {} })
+        .then(async () => {
+          toast(`项目已${archive ? '归档' : '恢复'}`, 'success');
+          await viewSystem('projects');
+        })
+        .catch(errorToast);
+    }));
+  } else if (activeTab === 'org') {
+    $('#sys-org-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const name = $('#sys-org-name').value.trim();
+      if (!name) return toast('组织名称必填', 'error');
+      try {
+        await api('/api/system/org-units', {
+          method: 'POST',
+          body: { name, parent_id: Number($('#sys-org-parent').value) || null },
+        });
+        toast('组织已创建', 'success');
+        await viewSystem('org');
+      } catch (err) { errorToast(err); }
+    });
+    $$('[data-org-edit]').forEach((el) => el.addEventListener('click', () => {
+      const org = orgs.find((o) => o.org_unit_id === Number(el.dataset.orgEdit));
+      if (org) openSystemOrgModal(org, orgs);
+    }));
+    $$('[data-org-del]').forEach((el) => el.addEventListener('click', async () => {
+      const org = orgs.find((o) => o.org_unit_id === Number(el.dataset.orgDel));
+      if (!org) return;
+      if (!confirm(`确认删除组织「${org.name}」？组织下不能有子节点或账号。`)) return;
+      try {
+        await api(`/api/system/org-units/${org.org_unit_id}`, { method: 'DELETE' });
+        toast('组织已删除', 'success');
+        await viewSystem('org');
+      } catch (err) { errorToast(err); }
+    }));
+  } else if (activeTab === 'migration') {
+    $('#sys-mig-run').addEventListener('click', async () => {
+      if (!confirm('重新运行存量账号迁移？迁移是幂等的：每个项目只会保留一名项目负责人。')) return;
+      try {
+        await api('/api/system/migrations/account-model/run', { method: 'POST', body: {} });
+        toast('迁移已完成', 'success');
+        await viewSystem('migration');
+      } catch (err) { errorToast(err); }
+    });
+  }
+}
+
+function bindAccountActions() {
+  $$('[data-acc-edit]').forEach((el) => el.addEventListener('click', () => {
+    const account = state.systemAccounts.find((a) => a.account_id === Number(el.dataset.accEdit));
+    if (account) openSystemAccountModal(state.systemOrgs, account);
+  }));
+  $$('[data-acc-pwd]').forEach((el) => el.addEventListener('click', () => openResetPasswordModal(Number(el.dataset.accPwd))));
+  $$('[data-acc-toggle]').forEach((el) => el.addEventListener('click', async () => {
+    const account = state.systemAccounts.find((a) => a.account_id === Number(el.dataset.accToggle));
+    if (!account) return;
+    if (!confirm(`确认${account.active ? '停用' : '启用'}账号「${account.display_name}」？`)) return;
+    try {
+      await api(`/api/system/accounts/${account.account_id}/toggle`, { method: 'POST', body: {} });
+      toast('账号状态已更新', 'success');
+      await viewSystem('accounts');
+    } catch (err) { errorToast(err); }
+  }));
+  $$('[data-acc-role]').forEach((el) => el.addEventListener('click', async () => {
+    const account = state.systemAccounts.find((a) => a.account_id === Number(el.dataset.accRole));
+    if (!account) return;
+    const next = el.dataset.nextRole || null;
+    if (!confirm(next ? `确认把「${account.display_name}」设为子管理员？` : `确认取消「${account.display_name}」的子管理员身份？`)) return;
+    try {
+      await api(`/api/system/accounts/${account.account_id}`, { method: 'PUT', body: { system_role: next } });
+      toast('系统角色已更新', 'success');
+      await viewSystem('accounts');
+    } catch (err) { errorToast(err); }
+  }));
+  $$('[data-acc-delete]').forEach((el) => el.addEventListener('click',
+    () => openDeleteAccount(Number(el.dataset.accDelete))));
+}
+
+async function openDeleteAccount(accountId) {
+  let impact;
+  try {
+    impact = await api(`/api/system/accounts/${accountId}/deletion-impact`);
+  } catch (err) { return errorToast(err); }
+  const agents = impact.agents || [];
+  const leadProjects = impact.lead_projects || [];
+  const memberships = impact.memberships || [];
+  const running = impact.agent_active_iterations || [];
+  openModal({
+    title: `删除账号 · ${impact.account.display_name}`,
+    sub: '账号将从系统中彻底删除，不可恢复；历史数据保留但不再关联到该账号',
+    wide: true,
+    body: `<div class="notice error" style="border-left:4px solid var(--red)">
+        <strong>此操作不可恢复。</strong>账号的登录凭据、会话与成员关联将立即失效；历史反馈、需求/BUG、迭代、审计记录不会被清空，仍会显示为「原名称（已删除）」。
+      </div>
+      <dl class="kv" style="margin-top:14px">
+        <dt>账号</dt><dd>${esc(impact.account.display_name)}<span class="hint mono" style="margin-left:6px">${esc(impact.account.username)}</span></dd>
+        <dt>所属项目</dt><dd>${memberships.length ? esc(memberships.map((m) => m.project_name).join('、')) : '—'}</dd>
+        <dt>名下 Agent</dt><dd>${agents.length ? esc(agents.map((a) => a.name).join('、')) + `<span class="hint">（共 ${agents.length} 个，将一并删除，不转交）</span>` : '无'}</dd>
+        <dt>需超管接管</dt><dd>${leadProjects.length ? esc(leadProjects.map((p) => p.project_name).join('、')) + '<span class="hint">（负责人转为超管）</span>' : '无'}</dd>
+      </dl>
+      ${running.length ? `<div class="notice warn" style="margin-top:12px">
+        <strong>${running.length} 个迭代正在由该账号的 Agent 执行</strong>，删除后会被标记为「执行主理已缺失」，在指派新主理或中止前仍占用项目执行名额：
+        <ul style="margin:6px 0 0 18px">${running.map((it) => `<li class="mono">${esc(it.iteration_no)}<span class="hint" style="margin-left:6px">${esc(it.project_key)}</span></li>`).join('')}</ul>
+      </div>` : ''}`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn danger" id="acc-delete-confirm">我已了解，彻底删除</button>',
+    onMount: (root) => {
+      $('#acc-delete-confirm', root).addEventListener('click', async () => {
+        if (!confirm(`再次确认：彻底删除账号「${impact.account.display_name}」及其名下 ${agents.length} 个 Agent？此操作不可恢复。`)) return;
+        const btn = $('#acc-delete-confirm', root);
+        btn.disabled = true;
+        try {
+          const result = await api(`/api/system/accounts/${accountId}`, { method: 'DELETE' });
+          closeModal();
+          const notes = [`已删除账号，移除 ${result.memberships_removed} 个成员关系`];
+          if (result.agent_count) notes.push(`删除 Agent ${result.agent_count} 个`);
+          if (result.projects_taken_over.length) notes.push(`接管项目 ${result.projects_taken_over.length} 个`);
+          if (result.executor_missing_iterations.length) notes.push(`标记执行主理缺失 ${result.executor_missing_iterations.length} 个迭代`);
+          toast(notes.join('，'), 'success');
+          await viewSystem('accounts');
+        } catch (err) {
+          btn.disabled = false;
+          errorToast(err);
+        }
+      });
+    },
+  });
+}
+
+function openSystemAccountModal(orgs, account = null) {
+  const editing = Boolean(account);
+  const roleField = isSuperAdmin() && (!editing || account.system_role !== 'super_admin')
+    ? `<div class="form-row"><label>系统角色</label><select id="sa-role">
+        <option value="">普通账号</option>
+        <option value="sub_admin" ${editing && account.system_role === 'sub_admin' ? 'selected' : ''}>子管理员</option>
+      </select><div class="hint">系统内只有一个超级管理员；子管理员只能由超管分配。</div></div>`
+    : '';
+  openModal({
+    title: editing ? '编辑账号' : '新建账号',
+    sub: editing ? account.username : '账号全局唯一，可加入多个项目',
+    body: `<form class="form" id="sa-form">
+      <div class="form-row two">
+        <div class="form-row"><label>姓名<span class="req">*</span></label><input type="text" id="sa-name" value="${esc(editing ? account.display_name : '')}"></div>
+        <div class="form-row"><label>登录账号<span class="req">*</span></label><input type="text" class="mono" id="sa-username" ${editing ? 'disabled' : ''} value="${esc(editing ? account.username : '')}"></div>
+      </div>
+      ${editing ? '' : '<div class="form-row"><label>初始密码<span class="req">*</span></label><input type="password" id="sa-password" placeholder="至少 6 位"></div>'}
+      <div class="form-row"><label>所属组织</label><select id="sa-org">${orgOptionsHtml(orgs, editing ? account.org_unit_id : null)}</select></div>
+      ${roleField}
+      <div class="form-error" id="sa-error" style="display:none"></div>
+    </form>`,
+    footer: `<button class="btn ghost" data-close>取消</button><button class="btn primary" id="sa-save">${editing ? '保存' : '创建'}</button>`,
+    onMount: (root) => {
+      $('#sa-save', root).addEventListener('click', async () => {
+        const errorBox = $('#sa-error', root);
+        errorBox.style.display = 'none';
+        const body = {
+          display_name: $('#sa-name', root).value.trim(),
+          org_unit_id: Number($('#sa-org', root).value) || null,
+        };
+        const roleEl = $('#sa-role', root);
+        if (roleEl) body.system_role = roleEl.value || null;
+        if (!editing) {
+          body.username = $('#sa-username', root).value.trim();
+          body.password = $('#sa-password', root).value;
+          if (!body.username || body.password.length < 6) return toast('账号必填，密码至少 6 位', 'error');
+        }
+        try {
+          if (editing) await api(`/api/system/accounts/${account.account_id}`, { method: 'PUT', body });
+          else await api('/api/system/accounts', { method: 'POST', body });
+          closeModal();
+          toast(editing ? '账号已更新' : '账号已创建', 'success');
+          await viewSystem('accounts');
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
+      });
+    },
+  });
+}
+
+function openResetPasswordModal(accountId) {
+  openModal({
+    title: '重置密码',
+    sub: '重置后该账号的现有会话立即失效',
+    body: `<form class="form" id="rp-form">
+      <div class="form-row"><label>新密码<span class="req">*</span></label><input type="password" id="rp-password" placeholder="至少 6 位"></div>
+      <div class="form-error" id="rp-error" style="display:none"></div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rp-save">重置密码</button>',
+    onMount: (root) => {
+      $('#rp-save', root).addEventListener('click', async () => {
+        const password = $('#rp-password', root).value;
+        if (password.length < 6) return toast('密码至少 6 位', 'error');
+        try {
+          await api(`/api/system/accounts/${accountId}/reset-password`, { method: 'POST', body: { password } });
+          closeModal();
+          toast('密码已重置', 'success');
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+function openSystemOrgModal(org, orgs) {
+  openModal({
+    title: '编辑组织',
+    sub: '可重命名或调整上级组织',
+    body: `<form class="form" id="so-form">
+      <div class="form-row"><label>组织名称<span class="req">*</span></label><input type="text" id="so-name" maxlength="40" value="${esc(org.name)}"></div>
+      <div class="form-row"><label>上级组织</label><select id="so-parent">${orgOptionsHtml(orgs, org.parent_id, org.org_unit_id)}</select></div>
+      <div class="form-error" id="so-error" style="display:none"></div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="so-save">保存</button>',
+    onMount: (root) => {
+      $('#so-save', root).addEventListener('click', async () => {
+        const name = $('#so-name', root).value.trim();
+        if (!name) return toast('组织名称必填', 'error');
+        try {
+          await api(`/api/system/org-units/${org.org_unit_id}`, {
+            method: 'PUT',
+            body: { name, parent_id: Number($('#so-parent', root).value) || null },
+          });
+          closeModal();
+          toast('组织已更新', 'success');
+          await viewSystem('org');
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
 }
 
 /* ============================== 通知 ============================== */

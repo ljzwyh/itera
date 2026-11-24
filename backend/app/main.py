@@ -13,11 +13,40 @@ from starlette.routing import Route
 
 from .common import ApiError, utcnow
 from .config import APP_VERSION, FRONTEND_DIR, PUBLIC_URL, PUBLIC_URL_ISSUE
-from .database import init_db
+from .database import init_db, session
 from .mcp_remote import MCP_PATH, mcp_asgi_app, mcp_lifespan
-from .routers import commands, core, images, iterations, memory, pools, public
+from .routers import commands, core, images, iterations, memory, pools, public, system
+from .services.system import bootstrap_super_admin, has_migration_report, run_account_model_migration
 
 init_db()
+
+
+def _bootstrap_system() -> None:
+    """启动时承接超管并完成一次存量账号迁移；均幂等，失败不阻断服务启动。"""
+    logger = logging.getLogger("itera")
+    try:
+        with session() as conn:
+            result = bootstrap_super_admin(conn)
+            if result["status"] == "missing_config":
+                logger.warning("系统超管未配置：%s", result["message"])
+            elif result["status"] == "invalid_password":
+                logger.warning("系统超管初始化失败：%s", result["message"])
+            else:
+                logger.info("系统超管已就绪：%s（%s）", result["username"], result["status"])
+                if result.get("password_synced"):
+                    logger.info("系统超管密码已按环境变量同步")
+                if result.get("username_conflict"):
+                    logger.warning("环境变量中的超管用户名已被其他账号占用，本次保留原用户名")
+            if not has_migration_report(conn):
+                report = run_account_model_migration(conn)
+                logger.info("存量账号迁移完成：状态 %s，项目 %s 个，例外 %s 条",
+                            report["status"], report["summary"]["projects_total"],
+                            len(report["summary"]["exceptions"]))
+    except Exception:  # noqa: BLE001 - 初始化失败不阻断服务，错误留日志排查
+        logger.exception("系统初始化失败，请检查数据库与环境变量")
+
+
+_bootstrap_system()
 
 if PUBLIC_URL_ISSUE:
     logging.getLogger("itera").warning("对外基址（ITERA_PUBLIC_URL=%s）：%s", PUBLIC_URL, PUBLIC_URL_ISSUE)
@@ -56,6 +85,7 @@ def health():
 
 
 app.include_router(core.router)
+app.include_router(system.router)
 app.include_router(pools.router)
 app.include_router(iterations.router)
 app.include_router(memory.router)

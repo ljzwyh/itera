@@ -8,9 +8,12 @@ from fastapi import APIRouter, Depends
 
 from ..auth import (
     Principal,
+    Submitter,
     can_evaluate,
     can_promote,
     current_principal,
+    current_submitter,
+    observer_only,
     require_not_observer,
     require_project,
     require_role,
@@ -27,6 +30,7 @@ from ..constants import (
 from ..database import get_db
 from ..presenters import feedback_row, work_item_row
 from ..services import pools
+from ..services import versions as version_service
 from ..store import get_feedback, get_work_item
 
 router = APIRouter()
@@ -70,12 +74,21 @@ def list_feedback(project_key: str, status: str | None = None, q: str | None = N
 
 
 @router.post("/api/projects/{project_key}/feedback")
-def create_feedback(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
+def create_feedback(project_key: str, payload: dict, principal: Submitter = Depends(current_submitter),
                     conn: sqlite3.Connection = Depends(get_db)):
-    require_project(principal, project_key)
-    require_not_observer(principal)
-    fb = pools.create_feedback(conn, principal.project, payload, source="MEMBER",
-                               actor_member_id=principal.member_id)
+    """开放项目允许已登录的非成员账号提交；内容记录提交人账号。"""
+    if principal.is_agent:
+        raise ApiError("FORBIDDEN", "Agent 请使用命令通道提交", 403)
+    if principal.member and observer_only(principal.roles):
+        raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
+    source = "MEMBER" if principal.member else "ACCOUNT"
+    extra = {"submitter_account_id": principal.account_id}
+    if principal.account:
+        extra["submitter_account"] = principal.account["username"]
+    fb = pools.create_feedback(conn, principal.project, payload, source=source,
+                               actor_member_id=principal.member_id,
+                               submitter_account_id=principal.account_id,
+                               audit_extra=extra)
     return _ok(feedback_row(conn, fb))
 
 
@@ -91,6 +104,7 @@ def feedback_detail(feedback_no: str, principal: Principal = Depends(current_pri
             (principal.project_id, feedback_no, f'%"{feedback_no}"%')
         ).fetchall()
     ]
+    data["can_edit"] = version_service.can_edit(conn, principal, version_service.TARGET_FEEDBACK, fb)
     return _ok(data)
 
 
@@ -183,11 +197,16 @@ def list_work_items(project_key: str, status: str | None = None, type: str | Non
 
 @router.post("/api/projects/{project_key}/work-items")
 def create_work_item(project_key: str, payload: dict,
-                     principal: Principal = Depends(current_principal),
+                     principal: Submitter = Depends(current_submitter),
                      conn: sqlite3.Connection = Depends(get_db)):
-    require_project(principal, project_key)
-    require_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
-    item = pools.create_work_item(conn, principal.project, principal, payload, source="MEMBER")
+    """零角色成员与非成员（开放项目）都可提交需求/BUG；提交权不等于管理权。"""
+    if principal.is_agent:
+        raise ApiError("FORBIDDEN", "Agent 请使用命令通道提交", 403)
+    if principal.member and observer_only(principal.roles):
+        raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
+    source = "MEMBER" if principal.member else "ACCOUNT"
+    item = pools.create_work_item(conn, principal.project, principal, payload, source=source,
+                                  submitter_account_id=principal.account_id)
     return _ok(work_item_row(conn, item))
 
 
@@ -196,18 +215,88 @@ def work_item_detail(item_no: str, principal: Principal = Depends(current_princi
                      conn: sqlite3.Connection = Depends(get_db)):
     item = get_work_item(conn, principal.project_id, item_no)
     _check_object_project(principal, item["project_id"])
-    return _ok(work_item_row(conn, item))
+    data = work_item_row(conn, item)
+    data["can_edit"] = version_service.can_edit(conn, principal, version_service.TARGET_WORK_ITEM, item)
+    return _ok(data)
+
+
+def _assert_can_edit(conn: sqlite3.Connection, principal: Principal, target_type: str, row: sqlite3.Row) -> None:
+    if not version_service.can_edit(conn, principal, target_type, row):
+        raise ApiError("FORBIDDEN", "只能修改自己创建的内容；管理角色可修改本项目全部内容", 403,
+                       {"required": "创建人或需求管理员/项目负责人"})
 
 
 @router.patch("/api/work-items/{item_no}")
 def update_work_item(item_no: str, payload: dict,
                      principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
-    require_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
     item = get_work_item(conn, principal.project_id, item_no)
     _check_object_project(principal, item["project_id"])
-    item = pools.update_work_item(conn, principal, item, payload)
-    return _ok(work_item_row(conn, item))
+    _assert_can_edit(conn, principal, version_service.TARGET_WORK_ITEM, item)
+    item, version_no, changed = version_service.apply_update(
+        conn, principal, version_service.TARGET_WORK_ITEM, item, payload)
+    data = work_item_row(conn, item)
+    data["version_no"] = version_no
+    data["changed_fields"] = changed
+    return _ok(data)
+
+
+@router.get("/api/work-items/{item_no}/versions")
+def work_item_versions(item_no: str, principal: Principal = Depends(current_principal),
+                       conn: sqlite3.Connection = Depends(get_db)):
+    item = get_work_item(conn, principal.project_id, item_no)
+    return _ok(version_service.list_versions(conn, item["project_id"], version_service.TARGET_WORK_ITEM, item_no))
+
+
+@router.post("/api/work-items/{item_no}/versions/{version_no}/restore")
+def restore_work_item(item_no: str, version_no: int, principal: Principal = Depends(current_principal),
+                      conn: sqlite3.Connection = Depends(get_db)):
+    item = get_work_item(conn, principal.project_id, item_no)
+    _assert_can_edit(conn, principal, version_service.TARGET_WORK_ITEM, item)
+    item, new_no, changed = version_service.restore_version(
+        conn, principal, version_service.TARGET_WORK_ITEM, item, version_no)
+    conn.commit()
+    data = work_item_row(conn, item)
+    data["version_no"] = new_no
+    data["changed_fields"] = changed
+    return _ok(data)
+
+
+@router.patch("/api/feedback/{feedback_no}")
+def update_feedback(feedback_no: str, payload: dict,
+                    principal: Principal = Depends(current_principal),
+                    conn: sqlite3.Connection = Depends(get_db)):
+    feedback = get_feedback(conn, principal.project_id, feedback_no)
+    _check_object_project(principal, feedback["project_id"])
+    _assert_can_edit(conn, principal, version_service.TARGET_FEEDBACK, feedback)
+    feedback, version_no, changed = version_service.apply_update(
+        conn, principal, version_service.TARGET_FEEDBACK, feedback, payload)
+    data = feedback_row(conn, feedback)
+    data["version_no"] = version_no
+    data["changed_fields"] = changed
+    return _ok(data)
+
+
+@router.get("/api/feedback/{feedback_no}/versions")
+def feedback_versions(feedback_no: str, principal: Principal = Depends(current_principal),
+                      conn: sqlite3.Connection = Depends(get_db)):
+    feedback = get_feedback(conn, principal.project_id, feedback_no)
+    return _ok(version_service.list_versions(
+        conn, feedback["project_id"], version_service.TARGET_FEEDBACK, feedback_no))
+
+
+@router.post("/api/feedback/{feedback_no}/versions/{version_no}/restore")
+def restore_feedback(feedback_no: str, version_no: int, principal: Principal = Depends(current_principal),
+                     conn: sqlite3.Connection = Depends(get_db)):
+    feedback = get_feedback(conn, principal.project_id, feedback_no)
+    _assert_can_edit(conn, principal, version_service.TARGET_FEEDBACK, feedback)
+    feedback, new_no, changed = version_service.restore_version(
+        conn, principal, version_service.TARGET_FEEDBACK, feedback, version_no)
+    conn.commit()
+    data = feedback_row(conn, feedback)
+    data["version_no"] = new_no
+    data["changed_fields"] = changed
+    return _ok(data)
 
 
 @router.post("/api/work-items/{item_no}/evaluate")

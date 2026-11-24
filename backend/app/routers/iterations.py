@@ -148,11 +148,11 @@ def update_progress(iteration_no: str, payload: dict,
 
 
 @router.post("/api/iterations/{iteration_no}/confirm-completion")
-def confirm_completion(iteration_no: str, principal: Principal = Depends(current_principal),
+def confirm_completion(iteration_no: str, payload: dict | None = None,
+                       principal: Principal = Depends(current_principal),
                        conn: sqlite3.Connection = Depends(get_db)):
-    require_human(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    iteration = iterations.confirm_completion(conn, principal, iteration)
+    iteration = iterations.confirm_completion(conn, principal, iteration, payload or {})
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     return _ok(data)

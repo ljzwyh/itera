@@ -5,6 +5,38 @@ CREATE TABLE IF NOT EXISTS accounts (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
+  system_role TEXT CHECK(system_role IN ('super_admin', 'sub_admin')),
+  org_unit_id INTEGER REFERENCES org_units(id),
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS org_units (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  parent_id INTEGER REFERENCES org_units(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_org_units_parent ON org_units(parent_id);
+
+CREATE TABLE IF NOT EXISTS system_audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_account_id INTEGER,
+  actor_name TEXT,
+  action TEXT NOT NULL,
+  object_type TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  before_value TEXT,
+  after_value TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_system_audit ON system_audit_logs(created_at);
+
+CREATE TABLE IF NOT EXISTS migration_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  summary TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 
@@ -25,6 +57,7 @@ CREATE TABLE IF NOT EXISTS projects (
   min_fill INTEGER NOT NULL DEFAULT 5,
   strategy_version INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
+  access_mode TEXT NOT NULL DEFAULT 'CLOSED' CHECK(access_mode IN ('OPEN', 'CLOSED')),
   created_at TEXT NOT NULL
 );
 
@@ -39,6 +72,8 @@ CREATE TABLE IF NOT EXISTS members (
   secret_hash TEXT,
   roles TEXT NOT NULL DEFAULT '[]',
   active INTEGER NOT NULL DEFAULT 1,
+  removed_at TEXT,
+  deleted_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_members_project ON members(project_id);
@@ -55,6 +90,8 @@ CREATE TABLE IF NOT EXISTS feedbacks (
   contact TEXT,
   environment TEXT,
   source TEXT NOT NULL DEFAULT 'PUBLIC',
+  submitter_account_id INTEGER REFERENCES accounts(id),
+  creator_member_id INTEGER REFERENCES members(id),
   status TEXT NOT NULL DEFAULT 'RECEIVED',
   close_reason TEXT,
   closed_by INTEGER REFERENCES members(id),
@@ -87,6 +124,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   status TEXT NOT NULL DEFAULT 'PENDING',
   source TEXT NOT NULL,
   source_feedback TEXT,
+  submitter_account_id INTEGER REFERENCES accounts(id),
   merged_feedback TEXT NOT NULL DEFAULT '[]',
   iteration_id INTEGER,
   creator_member_id INTEGER REFERENCES members(id),
@@ -146,6 +184,8 @@ CREATE TABLE IF NOT EXISTS iterations (
   review_at TEXT,
   executor_member_id INTEGER REFERENCES members(id),
   executor_owner_member_id INTEGER REFERENCES members(id),
+  executor_missing_at TEXT,
+  executor_missing_reason TEXT,
   started_at TEXT,
   ended_at TEXT,
   stage TEXT,
@@ -155,6 +195,10 @@ CREATE TABLE IF NOT EXISTS iterations (
   completion_report TEXT,
   completion_confirmed_by INTEGER REFERENCES members(id),
   completion_confirmed_at TEXT,
+  completion_confirm_mode TEXT,
+  completion_confirm_agent_member_id INTEGER REFERENCES members(id),
+  completion_confirm_owner_member_id INTEGER REFERENCES members(id),
+  completion_confirm_note TEXT,
   release_note TEXT,
   release_note_generated_by INTEGER REFERENCES members(id),
   release_note_generated_at TEXT,
@@ -185,6 +229,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL,
   actor_member_id INTEGER,
+  actor_account_id INTEGER,
+  actor_name TEXT,
   action TEXT NOT NULL,
   object_type TEXT NOT NULL,
   object_id TEXT NOT NULL,
@@ -217,6 +263,20 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at TEXT NOT NULL,
   UNIQUE(project_id, scope, idem_key)
 );
+
+CREATE TABLE IF NOT EXISTS content_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  target_type TEXT NOT NULL CHECK(target_type IN ('work_item', 'feedback')),
+  target_no TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  snapshot TEXT NOT NULL,
+  editor_member_id INTEGER REFERENCES members(id),
+  note TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(project_id, target_type, target_no, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_content_versions ON content_versions(project_id, target_type, target_no, version_no);
 
 CREATE TABLE IF NOT EXISTS strategy_versions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

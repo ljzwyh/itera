@@ -12,3 +12,5 @@ data
 specs
 tests
 .env
+dist
+*.tar

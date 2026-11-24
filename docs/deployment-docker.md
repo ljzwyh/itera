@@ -1,8 +1,8 @@
-# itera Docker 部署说明（正式版 1.1.0 / NAS 通用）
+# itera Docker 部署说明（正式版 1.3.0 / NAS 通用）
 
 单容器镜像，内含三部分：FastAPI 后端、原生前端静态资源、远程 MCP 端点 `/mcp`。
 宿主机端口 **8080**，容器内监听 8000，数据挂载到宿主机目录 `./data`。
-正式版镜像标签为 `itera:1.1.0`，同源别名 `itera:latest`；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
+正式版镜像标签为 `itera:1.3.0`，同源别名 `itera:latest`；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
 
 ## 1. 文件清单
 
@@ -28,13 +28,13 @@ docker compose logs -f --tail 50 # Ctrl+C 退出日志
 ```powershell
 docker compose ps
 # NAME         IMAGE        STATUS
-# itera-test   itera:1.1.0  Up (healthy)   0.0.0.0:8080->8000/tcp
+# itera-test   itera:1.3.0  Up (healthy)   0.0.0.0:8080->8000/tcp
 ```
 
-镜像按 `docker-compose.yml` 中的 `image: itera:1.1.0` 构建。若还需要 `latest` 别名：
+镜像按 `docker-compose.yml` 中的 `image: itera:1.3.0` 构建。若还需要 `latest` 别名：
 
 ```powershell
-docker tag itera:1.1.0 itera:latest
+docker tag itera:1.3.0 itera:latest
 ```
 
 访问地址（本机）：
@@ -143,6 +143,27 @@ Copy-Item .\data\itera-backup.db "D:\backup\itera-$(Get-Date -Format yyyyMMdd-HH
 
 ## 7. 升级镜像
 
+### 从 1.2.0 升到 1.3.0
+
+```powershell
+# 1. 保留旧镜像，便于回滚
+docker tag itera:1.2.0 itera:backup-20261124
+
+# 2. 导入新归档（或在本机执行 docker compose build）
+docker load -i dist\itera-1.3.0_2026-11-24.tar
+docker tag itera:1.3.0 itera:latest
+
+# 3. 重建容器（数据卷 ./data 原样保留）
+docker compose up -d --force-recreate
+docker compose logs --tail 30
+docker compose ps
+```
+
+- 1.3.0 新增：成员移出与账号删除（`members` 增加 `removed_at` / `deleted_at`）、执行主理缺失处置（`iterations` 增加 `executor_missing_at` / `executor_missing_reason`）、系统与项目日志操作人快照（`system_audit_logs.actor_name`，`audit_logs.actor_account_id` / `actor_name`）。
+- 启动迁移只做 `ALTER TABLE ADD COLUMN` 与索引补齐，不删列、不改列类型；项目日志会尝试按历史 payload 与系统日志回填操作人，可回填的写入名称，回填不了的展示为「系统管理员（账号不可考）」。迁移可重复执行，历史数据不受影响。
+- 升级后建议打开管理端确认版本为 `1.3.0`，调用一次 `c8_usage_guide` 确认教程版本为 `1.9.0`、工具数为 13。
+- 回滚：把 `docker-compose.yml` 的 `image` 改回 `itera:1.2.0` 后重建容器；新增列对旧版本无影响。
+
 ### 从 1.0.0 升到 1.1.0
 
 ```powershell
@@ -222,7 +243,7 @@ Invoke-RestMethod http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c12 十二个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c13 十三个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

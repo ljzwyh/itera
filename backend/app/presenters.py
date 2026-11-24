@@ -40,6 +40,24 @@ def evaluations_for(conn: sqlite3.Connection, project_id: int, target_type: str,
     return [evaluation_row(conn, r) for r in rows]
 
 
+def submitter_summary(conn: sqlite3.Connection, account_id: int | None,
+                      creator_member_id: int | None = None) -> dict | None:
+    if account_id:
+        row = conn.execute(
+            "SELECT id, username, display_name FROM accounts WHERE id = ?", (account_id,)
+        ).fetchone()
+        if row:
+            return {"account_id": int(row["id"]), "username": row["username"],
+                    "display_name": row["display_name"], "deleted": False}
+    # 账号已删除：回落到当时的创建人成员快照，显示「原名称（已删除）」。
+    if creator_member_id:
+        member = member_summary(conn, creator_member_id)
+        if member:
+            return {"account_id": None, "username": None, "display_name": member["name"],
+                    "deleted": True}
+    return None
+
+
 def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: bool = True) -> dict:
     data = {
         "feedback_no": row["feedback_no"],
@@ -51,6 +69,7 @@ def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: b
         "environment": row["environment"],
         "source": row["source"],
         "source_label": SOURCE_LABELS.get(row["source"], row["source"]),
+        "submitter": submitter_summary(conn, row["submitter_account_id"], row["creator_member_id"]),
         "status": row["status"],
         "status_label": FEEDBACK_STATUS_LABELS.get(row["status"], row["status"]),
         "close_reason": row["close_reason"],
@@ -96,6 +115,7 @@ def work_item_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: 
         "source": row["source"],
         "source_label": SOURCE_LABELS.get(row["source"], row["source"]),
         "source_feedback": row["source_feedback"],
+        "submitter": submitter_summary(conn, row["submitter_account_id"], row["creator_member_id"]),
         "merged_feedback": load_json(row["merged_feedback"], []),
         "merged_into": row["merged_into"],
         "iteration_no": iteration_no,
@@ -175,6 +195,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         },
         "executor": executor,
         "executor_owner": owner,
+        "executor_missing": bool(row["executor_missing_at"]),
+        "executor_missing_at": row["executor_missing_at"],
+        "executor_missing_reason": row["executor_missing_reason"],
         "started_at": row["started_at"],
         "ended_at": row["ended_at"],
         "stage": row["stage"],
@@ -188,6 +211,14 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "report": completion_report,
             "confirmed_by": member_summary(conn, row["completion_confirmed_by"]),
             "confirmed_at": row["completion_confirmed_at"],
+            "confirm_mode": (row["completion_confirm_mode"]
+                             or ("HUMAN" if row["completion_confirmed_by"] else None)),
+            "is_agent_proxy": row["completion_confirm_mode"] == "AGENT_PROXY",
+            "confirmed_agent": member_summary(conn, row["completion_confirm_agent_member_id"]),
+            "confirmed_owner": member_summary(
+                conn, row["completion_confirm_owner_member_id"] or row["executor_owner_member_id"]
+            ),
+            "confirm_note": row["completion_confirm_note"],
         },
         "has_report": bool(completion_report),
         "report_meta": {
@@ -236,6 +267,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "min_fill": row["min_fill"],
         "strategy_version": row["strategy_version"],
         "status": row["status"],
+        "access_mode": row["access_mode"],
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }
@@ -254,6 +286,9 @@ def member_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
 def available_actions(principal: Principal, iteration: dict) -> list[str]:
     status = iteration["status"]
     actions: list[str] = []
+    if iteration.get("executor_missing"):
+        # 执行主理缺失期间只允许超管通过系统接口指派新主理或中止，项目内写命令全部关闭。
+        return actions
     is_executor = iteration.get("executor") and iteration["executor"]["member_id"] == principal.member_id
     is_owner = iteration.get("executor_owner") and iteration["executor_owner"]["member_id"] == principal.member_id
     if status == "DRAFT":

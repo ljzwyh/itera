@@ -37,6 +37,7 @@ def create_feedback(
     screenshots: list[dict] | None = None,
     fingerprint: str | None = None,
     actor_member_id: int | None = None,
+    submitter_account_id: int | None = None,
     audit_extra: dict | None = None,
 ) -> sqlite3.Row:
     title = str(payload.get("title") or "").strip()
@@ -49,11 +50,12 @@ def create_feedback(
     now = utcnow()
     conn.execute(
         "INSERT INTO feedbacks(project_id, feedback_no, seq, title, description, screenshots, contact, environment, "
-        "source, status, fingerprint, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "source, submitter_account_id, creator_member_id, status, fingerprint, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             project["id"], feedback_no, seq, title, description,
             dump_json(screenshots or []), payload.get("contact"), payload.get("environment"),
-            source, "RECEIVED", fingerprint, now, now,
+            source, submitter_account_id, actor_member_id, "RECEIVED", fingerprint, now, now,
         ),
     )
     event = {"source": source, "title": title}
@@ -64,7 +66,10 @@ def create_feedback(
         conn, project["id"], ROLE_REQUIREMENT_ADMIN, "feedback_new",
         f"新反馈 {feedback_no}：{title}", "feedback", feedback_no,
     )
-    return get_feedback(conn, project["id"], feedback_no)
+    row = get_feedback(conn, project["id"], feedback_no)
+    from . import versions
+    versions.ensure_initial_version(conn, row, versions.TARGET_FEEDBACK)
+    return row
 
 
 def transition_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, target_status: str) -> sqlite3.Row:
@@ -125,6 +130,7 @@ def create_work_item(
     iteration_id: int | None = None,
     source_feedback: str | None = None,
     owner_member_id: int | None = None,
+    submitter_account_id: int | None = None,
 ) -> sqlite3.Row:
     item_type = str(payload.get("type") or "").upper()
     if item_type == "需求":
@@ -144,18 +150,22 @@ def create_work_item(
     now = utcnow()
     conn.execute(
         "INSERT INTO work_items(project_id, item_no, seq, type, title, description, domain, impact, severity, "
-        "importance, urgency, acceptance, prereq_note, agent_summary, status, source, source_feedback, iteration_id, "
-        "creator_member_id, owner_member_id, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "importance, urgency, acceptance, prereq_note, agent_summary, status, source, source_feedback, "
+        "submitter_account_id, iteration_id, creator_member_id, owner_member_id, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             project["id"], item_no, seq, item_type, title, description, domain,
             payload.get("impact") or "SOME", payload.get("severity") or "MEDIUM",
             1 if payload.get("importance") else 0, 1 if payload.get("urgency") else 0,
             acceptance, payload.get("prereq_note"), payload.get("agent_summary"), status, source,
-            source_feedback, iteration_id, principal.member_id, owner_member_id, now, now,
+            source_feedback, submitter_account_id, iteration_id,
+            getattr(principal, "member_id", None), owner_member_id, now, now,
         ),
     )
-    return get_work_item(conn, project["id"], item_no)
+    item = get_work_item(conn, project["id"], item_no)
+    from . import versions
+    versions.ensure_initial_version(conn, item, versions.TARGET_WORK_ITEM)
+    return item
 
 
 def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, payload: dict) -> sqlite3.Row:
@@ -185,40 +195,6 @@ def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row,
     audit(conn, feedback["project_id"], principal.member_id, "work_item_create", "work_item",
           item["item_no"], None, {"source": "FEEDBACK", "source_feedback": feedback["feedback_no"]})
     return item
-
-
-def update_work_item(conn: sqlite3.Connection, principal, item: sqlite3.Row, payload: dict) -> sqlite3.Row:
-    allowed = ["title", "description", "type", "domain", "impact", "severity", "acceptance",
-               "prereq_note", "importance", "urgency"]
-    sets: list[str] = []
-    values: list[Any] = []
-    before: dict[str, Any] = {}
-    after: dict[str, Any] = {}
-    for key in allowed:
-        if key not in payload:
-            continue
-        value = payload[key]
-        if key == "type":
-            value = str(value).upper()
-            if value not in ("REQ", "BUG"):
-                raise ApiError("INVALID_ITEM_TYPE", "类型只能是 REQ 或 BUG", 400)
-        if key in ("importance", "urgency"):
-            value = 1 if value else 0
-        if key in ("title", "description", "domain", "acceptance") and not str(value or "").strip():
-            raise ApiError("MISSING_FIELDS", f"{key} 不能为空", 400)
-        before[key] = item[key]
-        after[key] = value
-        sets.append(f"{key} = ?")
-        values.append(value)
-    if not sets:
-        return item
-    sets.append("updated_at = ?")
-    values.append(utcnow())
-    values.append(item["id"])
-    conn.execute(f"UPDATE work_items SET {', '.join(sets)} WHERE id = ?", values)
-    audit(conn, item["project_id"], principal.member_id, "work_item_update", "work_item",
-          item["item_no"], before, after)
-    return get_work_item(conn, item["project_id"], item["item_no"])
 
 
 def close_work_item(conn: sqlite3.Connection, principal, item: sqlite3.Row, reason: str | None) -> sqlite3.Row:

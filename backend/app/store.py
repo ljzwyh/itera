@@ -94,13 +94,24 @@ def audit(
     object_id: str,
     before: dict | None = None,
     after: dict | None = None,
+    actor_account_id: int | None = None,
 ) -> None:
+    """写项目审计。系统管理员在项目内执行动作时没有成员身份，用账号快照记录操作人。"""
+    actor_name = None
+    if actor_account_id:
+        row = conn.execute(
+            "SELECT COALESCE(NULLIF(display_name, ''), username) AS name FROM accounts WHERE id = ?",
+            (actor_account_id,),
+        ).fetchone()
+        actor_name = row["name"] if row else None
     conn.execute(
-        "INSERT INTO audit_logs(project_id, actor_member_id, action, object_type, object_id, "
-        "before_value, after_value, created_at) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO audit_logs(project_id, actor_member_id, actor_account_id, actor_name, action, "
+        "object_type, object_id, before_value, after_value, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             project_id,
             actor_member_id,
+            actor_account_id,
+            actor_name,
             action,
             object_type,
             object_id,

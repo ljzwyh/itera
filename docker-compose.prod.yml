@@ -1,0 +1,59 @@
+# itera 生产部署（飞牛 fnOS / NAS 通用）
+# 用法：把本文件拷到 NAS 的部署目录（如 /vol1/docker/itera/docker-compose.prod.yml），
+#      改好下面标注 CHANGE_ME 与卷路径后执行：docker compose -f docker-compose.prod.yml up -d
+# 镜像来自离线归档 itera-1.3.0_2026-11-24.tar，先 docker load 或 Docker 应用「导入」后再启动。
+# 本文件不启用演示数据（ITERA_SEED_DEMO=0），首次启动前必须填好系统超管账号。
+
+name: itera
+
+services:
+  itera:
+    image: itera:1.3.0
+    container_name: itera
+    restart: unless-stopped
+    ports:
+      # 宿主机 8080 → 容器 8000；8080 被占用时改左边端口，并同步 ITERA_PUBLIC_URL
+      - "8080:8000"
+    environment:
+      # ---- 数据目录（容器内固定，不要改）----
+      ITERA_DATA_DIR: /data
+      ITERA_DB_PATH: /data/itera.db
+      ITERA_UPLOAD_DIR: /data/uploads
+      ITERA_IMAGE_SIGNING_KEY_PATH: /data/.image-signing-key
+
+      # ---- 监听地址（容器内固定，不要改）----
+      ITERA_HOST: 0.0.0.0
+      ITERA_PORT: "8000"
+      ITERA_INTERNAL_URL: http://127.0.0.1:8000
+
+      # ---- 对外访问基址（必填）----
+      # 填浏览器实际访问的地址，带协议和端口，结尾不带斜杠：
+      #   内网直连：http://192.168.1.10:8080（NAS 局域网 IP + 映射端口）
+      #   域名/反代：https://itera.example.com（与反向代理保持一致）
+      # 填错会出现「页面能开、图片 403、Agent 连不上」。
+      ITERA_PUBLIC_URL: "http://CHANGE_ME:8080"
+
+      # ---- 首次启动的系统超管（必填）----
+      # 系统内唯一的超级管理员，密码不会回显；创建后请妥善保管。
+      ITERA_SUPER_ADMIN_USERNAME: "CHANGE_ME_ADMIN"
+      ITERA_SUPER_ADMIN_PASSWORD: "CHANGE_ME_STRONG_PASSWORD"
+
+      # ---- 生产环境关闭演示数据（必填，保持 0）----
+      ITERA_SEED_DEMO: "0"
+
+      # ---- 可选项（不填则用镜像默认值）----
+      ITERA_SESSION_TTL_HOURS: "12"   # 登录会话有效期（小时）
+      ITERA_MAX_IMAGES: "6"           # 条目/反馈单次最多图片数
+      ITERA_IMAGE_THUMB_EDGE: "1600"  # 缩略图长边像素
+    volumes:
+      # 数据卷指向 NAS 实际目录，按机型调整：
+      #   飞牛 fnOS 常见为 /vol1、/vol2；以「存储管理」里显示的挂载路径为准
+      #   群晖 /volume1/docker/itera/data，威联通 /share/Container/itera/data
+      # 不要放在会休眠或会被同步客户端改写的共享目录；升级前请整目录备份（含 .image-signing-key 与 uploads）
+      - /vol1/docker/itera/data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

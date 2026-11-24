@@ -1,6 +1,7 @@
-"""Agent 十二条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
+"""Agent 十三条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
 C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 记忆提案、C8 使用教程、
-C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交。
+C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
+C13 代改条目正文。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -40,6 +41,7 @@ from ..services import images as image_service
 from ..services import pools
 from ..services import iterations as iteration_service
 from ..services import memory as memory_service
+from ..services import versions as version_service
 from ..store import get_feedback, get_iteration_by_no, get_work_item
 
 router = APIRouter()
@@ -64,8 +66,7 @@ def _require_agent_role(principal: Principal, *roles: str) -> None:
 
 
 def _reject_observer_agent(principal: Principal) -> None:
-    # 观察者判定按角色集合包含关系，而不是“恰好只有 observer”：Agent 角色会带上 agent_member，
-    # 还可能叠加所属自然人的角色（见 auth.is_observer）。
+    # 只有纯观察者（含 observer 且无任何功能角色）会被拒绝；显式执行/管理角色优先。
     if is_observer(principal):
         raise ApiError("FORBIDDEN", "观察者只读，不能执行该命令", 403, {"required_role": "非观察者"})
 
@@ -301,6 +302,24 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_complete", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/confirm")
+async def c4_confirm(payload: dict, principal: Principal = Depends(current_principal),
+                     conn: sqlite3.Connection = Depends(get_db)):
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_EXECUTOR)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.confirm_completion(conn, principal, iteration, payload)
+        data = iteration_row(conn, updated)
+        return {"command": "C4", "command_name": "执行迭代", "action": "CONFIRM",
+                "iteration": data, "completion": data["completion"]}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_confirm", payload.get("idempotency_key"), run)
     return _ok(data, replayed)
 
 
@@ -555,13 +574,7 @@ async def c12(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
     _require_agent(principal)
     _reject_observer_agent(principal)
-    # 提交需求/BUG 的权限按 Agent 所属自然人的角色判定，而不是 Agent 自身被授予的角色。
-    if not ({ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN} & set(principal.owner_roles)):
-        raise ApiError(
-            "FORBIDDEN",
-            "只有需求管理员或项目管理员可以经 Agent 新增需求/BUG；普通成员可先提交反馈，由负责人评估后转正",
-            403, {"required_role": [ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN]},
-        )
+    # 提交需求/BUG 属于成员的基础提交权：零角色成员同样可以提交，不再按管理角色设限。
 
     def run():
         item, owner = pools.agent_submit_work_item(conn, principal.project, principal, payload)
@@ -589,6 +602,58 @@ async def c12(payload: dict, principal: Principal = Depends(current_principal),
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c12", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c13")
+async def c13(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C13 修改能力：代自然人修改需求/BUG/反馈正文，按白名单字段生成版本并留痕。"""
+    _require_agent(principal)
+    _reject_observer_agent(principal)
+
+    def run():
+        kind = str(payload.get("kind") or payload.get("target") or "").strip().upper()
+        if kind in ("需求", "缺陷"):
+            kind = "REQ" if kind == "需求" else "BUG"
+        if kind not in ("REQ", "BUG", "FEEDBACK"):
+            raise ApiError("INVALID_KIND", "kind 只能是 REQ / BUG / FEEDBACK", 400,
+                           {"allowed": ["REQ", "BUG", "FEEDBACK"]})
+        target_no = str(payload.get("target_no") or payload.get("item_no") or payload.get("feedback_no") or "").strip()
+        if not target_no:
+            raise ApiError("MISSING_FIELDS", "必须提供 target_no", 400, {"missing": ["target_no"]})
+        changes = payload.get("changes")
+        if not isinstance(changes, dict) or not changes:
+            raise ApiError("MISSING_FIELDS", "changes 不能为空", 400, {"missing": ["changes"]})
+        target_type = version_service.TARGET_FEEDBACK if kind == "FEEDBACK" else version_service.TARGET_WORK_ITEM
+        row = version_service.load_target(conn, principal.project_id, target_type, target_no)
+        if kind != "FEEDBACK" and row["type"] != kind:
+            raise ApiError("ITEM_NOT_FOUND", f"{target_no} 不是 {kind} 类型条目", 404,
+                           {"target_no": target_no, "actual_type": row["type"]})
+        if not version_service.can_edit(conn, principal, target_type, row):
+            raise ApiError("FORBIDDEN", "只能修改自己创建的内容；管理角色可修改本项目全部内容", 403,
+                           {"target_no": target_no})
+        row, version_no, changed = version_service.apply_update(
+            conn, principal, target_type, row, changes, note="C13 代改")
+        owner = None
+        if principal.owner_member_id:
+            owner_row = conn.execute("SELECT id, name FROM members WHERE id = ?",
+                                     (principal.owner_member_id,)).fetchone()
+            if owner_row:
+                owner = {"member_id": int(owner_row["id"]), "name": owner_row["name"]}
+        return {
+            "command": "C13", "command_name": "修改条目内容",
+            "kind": kind, "target_no": target_no, "version_no": version_no,
+            "changed_fields": changed,
+            "content": version_service.snapshot_of(row, target_type),
+            "agent": {"member_id": principal.member_id, "name": principal.display_name},
+            "owner": owner,
+            "brief": f"已代为修改 {target_no} 的 {len(changed)} 个字段，生成版本 v{version_no}。",
+        }
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c13", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -675,7 +740,17 @@ def command_help(principal: Principal = Depends(current_principal)):
             "LIST": "GET /commands/c4/iterations",
             "TAKE": "POST /commands/c4/take",
             "PACK": "POST /commands/c4/pack",
+            "CONFIRM": "POST /commands/c4/confirm",
             "COMPLETE": "POST /commands/c4/complete"}},
+        "C4_CONFIRM_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "owner_confirmed": True,
+            "owner_confirmation_note": "所属自然人在会话中的明确确认表述",
+            "idempotency_key": "...",
+            "说明": ("仅本迭代执行主理的 Agent 可代其所属自然人确认；"
+                     "owner_confirmed 必须为 true 且确认表述非空，否则返回 OWNER_CONFIRMATION_REQUIRED。"
+                     "审计记为 AGENT_PROXY，含 Agent、所属自然人与确认时间。"),
+        },
         "C4_COMPLETE_BODY": {
             "iteration_no": "IT-XXX-0001",
             "completion_report": {"markdown": "# 迭代概述\n...\n# 范围与条目清单\n..."},
@@ -720,4 +795,13 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "images": [{"filename": "x.png", "content_base64": "..."}],
                          "idempotency_key": "..."},
                 "说明": "仅需求管理员或项目管理员；图片规则与 C5 一致。"},
+        "C13": {"name": "代改条目正文", "method": "POST", "path": "/commands/c13",
+                "body": {"kind": "REQ|BUG|FEEDBACK", "target_no": "REQ-XXX-0001",
+                         "changes": {"title": "可选", "description": "可选", "acceptance": "可选",
+                                     "domain": "可选", "impact": "可选", "severity": "可选",
+                                     "importance": True, "urgency": False,
+                                     "contact": "仅反馈", "environment": "仅反馈"},
+                         "idempotency_key": "..."},
+                "说明": ("非管理员只能改自己创建（含自己 Agent 代提）的内容；"
+                         "每次修改生成版本并保留初始版本与最近 5 次历史；可回退。")},
     })

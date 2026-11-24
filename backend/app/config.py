@@ -19,11 +19,17 @@ HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
 # 服务版本、Agent 文档版本与对外工具数：C8 身份回显与工具描述共用。
-APP_VERSION = "1.1.0"
-AGENT_DOC_VERSION = "1.2.0"
-AGENT_TOOL_COUNT = 12
+APP_VERSION = "1.3.0"
+AGENT_DOC_VERSION = "1.9.0"
+AGENT_TOOL_COUNT = 13
 
 SESSION_TTL_HOURS = int(os.environ.get("ITERA_SESSION_TTL_HOURS", "12"))
+
+# 系统超管：每次启动按环境变量同步账号与密码，系统内唯一；缺失时启动给出明确提示。
+SUPER_ADMIN_USERNAME = os.environ.get("ITERA_SUPER_ADMIN_USERNAME", "").strip()
+SUPER_ADMIN_PASSWORD = os.environ.get("ITERA_SUPER_ADMIN_PASSWORD", "")
+# 超管显示名统一为「超管」，不使用具体人名，也不受环境变量覆盖。
+SUPER_ADMIN_DISPLAY_NAME = "超管"
 
 # 图片附件：单条最多 6 张、单张不超过 10MB；仅接受常见位图格式。
 MAX_IMAGES_PER_OWNER = int(os.environ.get("ITERA_MAX_IMAGES", "6"))

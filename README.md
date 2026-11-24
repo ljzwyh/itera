@@ -4,7 +4,7 @@
 
 产品依据：`2026-11-15/intelligent-iteration-system/outputs/智能迭代系统-产品方案（PRD）-v3.5.html`（含 7.9 节 MCP 薄适配层边界）。
 
-当前正式版本：**1.1.0**（Docker 镜像 `itera:1.1.0`，同源别名 `itera:latest`）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前正式版本：**1.3.0**（Docker 镜像 `itera:1.3.0`，同源别名 `itera:latest`；新增成员移出与账号删除、执行主理缺失处置、子管理员权限口径收紧、观察者叠加不降权、系统日志通俗化与分页筛选、项目日志操作人快照）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -40,20 +40,20 @@
 │       ├── pools.py            # 反馈与需求/BUG 池接口
 │       ├── iterations.py       # 迭代接口
 │       ├── memory.py           # 项目记忆与进度概览接口
-│       ├── commands.py         # C1–C12 Agent 命令
+│       ├── commands.py         # C1–C13 Agent 命令
 │       └── public.py           # 公开反馈页与提交接口
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（十二个工具，本地 stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（十三个工具，本地 stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
 │   └── requirements.txt
 ├── docs/
-│   ├── deployment-docker.md                    # Docker 部署（正式版 1.1.0 / NAS 通用）
+│   ├── deployment-docker.md                    # Docker 部署（正式版 1.3.0 / NAS 通用）
 │   ├── fnos-deploy.md                          # 飞牛 fnOS 部署（导入、反代、备份升级）
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
 │   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
@@ -104,6 +104,8 @@ python run.py
 | `ITERA_DB_PATH` | `<数据目录>/itera.db` | SQLite 文件 |
 | `ITERA_UPLOAD_DIR` | `<数据目录>/uploads` | 反馈截图 |
 | `ITERA_SESSION_TTL_HOURS` | `12` | 登录会话有效期 |
+| `ITERA_SUPER_ADMIN_USERNAME` | 空 | 系统超管登录账号；每次启动按环境变量同步（同账号升级，不重复建号） |
+| `ITERA_SUPER_ADMIN_PASSWORD` | 空 | 超管密码；每次启动按环境变量同步到既有超管账号（至少 6 位） |
 
 所有路径都由代码位置推导，仓库整体改名或迁移目录后无需修改配置。
 
@@ -159,7 +161,7 @@ python demo_flow.py
 9. Agent `C4` 接取迭代，取得任务包、生效记忆与进度概览
 10. Agent `C5` 登记迭代内新增条目
 11. Agent `C6` 更新一句话进展
-12. 执行主理所属人确认研发完成
+12. 所属自然人在会话中明确确认研发验收完成，Agent `C4 CONFIRM` 代其确认（审计记为 `AGENT_PROXY`，含 Agent、所属人与确认时间）；也可由所属自然人在界面本人确认（记为 `HUMAN`）
 13. Agent `C4` 上报研发完成，随完成操作提交完整 Markdown 报告与更新说明
 14. 项目管理员发布，迭代闭环
 15. 项目管理员追加一次报告修订（原文保留，追加修订记录）
@@ -210,7 +212,8 @@ python demo_flow.py
 
 - 一个自然人负责人可绑定多个 Agent，每个 Agent 有独立身份、独立凭证和独立执行记录。
 - `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
-- 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C5`、`C6`、`C4 COMPLETE` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
+- 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C4 CONFIRM`、`C5`、`C6`、`C4 COMPLETE` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
+- `C4 CONFIRM` 只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。
 - 权限判定仍以负责人是否为本项目成员为准；「成员与设置」页可查看名下 Agent 正在执行的迭代。
 
 MCP 配置获取：
@@ -233,7 +236,7 @@ Content-Type: application/json
 | C1 | 反馈池评估 | `POST /commands/c1` | 对问题反馈池条目写评估结论 |
 | C2 | 需求池评估 | `POST /commands/c2` | 对需求/BUG 池条目写评估结论（该池同含需求与 BUG） |
 | C3 | 创建迭代 | `POST /commands/c3` | 从池内组成草案，返回条目与未入选理由 |
-| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/complete` | 列出/接取/任务包/上报完成 |
+| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/confirm`、`POST /commands/c4/complete` | 列出/接取/任务包/代确认研发完成/上报完成 |
 | C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目；仅执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人 |
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
 | C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
@@ -256,11 +259,22 @@ Content-Type: application/json
 }
 ```
 
+`C4 CONFIRM` 的代确认字段（仅本迭代执行主理的 Agent 可用）：
+
+```json
+{
+  "iteration_no": "IT-DEMO-0001",
+  "owner_confirmed": true,
+  "owner_confirmation_note": "所属自然人在会话中的明确确认表述原文",
+  "idempotency_key": "..."
+}
+```
+
 `report_markdown` 也可传 `{ "markdown": "..." }` 对象；旧字段 `completion_report` 仍兼容。报告为空或格式非法返回 `INVALID_REPORT`，迭代不在执行中返回 `ITERATION_CLOSED`。返回中给出 `has_report`、`report_chars`、`missing_sections` / `warnings`（所缺节名数组）、`report_url` 与 `report_download_url`。
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：十二条命令原样映射成十二个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：十三条命令原样映射成十三个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
 #### 云端接入（推荐）
 
@@ -307,14 +321,14 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-十二个工具：
+十三个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
 | `c1_feedback_evaluate` | C1 反馈池评估 |
 | `c2_workitem_evaluate` | C2 需求池评估 |
 | `c3_iteration_create` | C3 创建迭代 |
-| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `TAKE` / `PACK` / `COMPLETE`） |
+| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `TAKE` / `PACK` / `CONFIRM` / `COMPLETE`） |
 | `c5_iteration_item_submit` | C5 迭代条目登记 |
 | `c6_iteration_progress_update` | C6 更新进展说明 |
 | `c7_memory_propose` | C7 记忆提案 |
@@ -323,6 +337,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c10_workitem_list` | C10 需求/BUG 清单查询（只读） |
 | `c11_feedback_submit` | C11 反馈代提交 |
 | `c12_workitem_submit` | C12 需求/BUG 代提交（支持 `images`） |
+| `c13_content_update` | C13 代改需求/BUG/反馈正文（生成版本，可回退） |
 
 自测（需后端已启动）：
 

@@ -112,7 +112,8 @@
 | `ITERATION_NOT_APPROVED` | 迭代还没评审通过，不能接取或取任务包 | 草案或待评审状态就调用 `TAKE`/`PACK` | `C4 LIST` 看状态与 `takeable`；先在界面完成评审 |
 | `ITERATION_CLOSED` | 迭代已研发完成、已发布或已中止 | 对已收口迭代继续执行或登记 | 换一个未闭环迭代；`C4 LIST` 只返回未闭环项 |
 | `PROJECT_HAS_OPEN_ITERATION` | 项目已有未闭环迭代 | 想接取新迭代，但上一轮还没闭环 | 先闭环当前迭代，或继续在当前迭代上工作 |
-| `OWNER_NOT_CONFIRMED` | 缺少所属人的研发完成确认 | 负责人还没在界面确认完成 | 请负责人在迭代详情确认研发完成后重试 |
+| `OWNER_NOT_CONFIRMED` | 缺少所属人的研发完成确认 | 所属自然人还没确认；Agent 也还没代确认 | 先向所属自然人报告研发完成并等候验收，其明确确认后用 `C4 CONFIRM` 代确认，再 `C4 COMPLETE` |
+| `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `STALE_PROGRESS` | 进展已被更新，提交内容过期 | 并发写进展，或本地缓存的 `expected_updated_at` 过旧 | 重新 `C4 PACK`/读取最新进展，拿新的 `updated_at` 后重试 |
 | `INVALID_ITERATION_STATUS` | 当前状态不允许该操作 | 对非草案提交评审、对非研发完成迭代发布 | 按返回的 `status` 对照迭代状态机，换到允许的阶段再操作 |
 | `ITEM_NOT_AVAILABLE` | 条目已不在池内待处理状态 | 条目被其他迭代占用、已关闭或已转正 | 重新拉取池内条目，去掉 `blocked` 中的编号再建草案 |

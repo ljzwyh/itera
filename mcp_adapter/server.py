@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把十二条 Agent 命令映射成十二个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把十三条 Agent 命令映射成十三个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.5.0"
+__version__ = "1.7.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的十二条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的十三条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册十二个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册十三个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -183,18 +183,21 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         name="c4_iteration_execute",
         description=(
             "C4 执行迭代：action=LIST 列出未闭环迭代；TAKE 接取指定迭代；PACK 重新获取任务包（可带 since 增量）；"
+            "CONFIRM 代所属自然人确认研发验收完成（须传 owner_confirmed=true 与 owner_confirmation_note）；"
             "COMPLETE 上报研发完成并提交完整 Markdown 完成报告与更新说明；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片。"
         ),
     )
     async def c4_iteration_execute(
-        action: Literal["LIST", "TAKE", "PACK", "COMPLETE"],
+        action: Literal["LIST", "TAKE", "PACK", "CONFIRM", "COMPLETE"],
         iteration_no: str | None = None,
         since: str | None = None,
         report_markdown: str | None = None,
         completion_report: dict[str, Any] | str | None = None,
         release_note: dict[str, Any] | str | None = None,
+        owner_confirmed: bool = False,
+        owner_confirmation_note: str | None = None,
         images: list[dict[str, Any]] | None = None,
         idempotency_key: str = "",
     ) -> list[str | Image]:
@@ -202,12 +205,16 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             return await with_images(await request("GET", "/commands/c4/iterations", None))
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
-                                        "message": "action 为 TAKE/PACK/COMPLETE 时必须提供 iteration_no"},
+                                        "message": "action 为 TAKE/PACK/CONFIRM/COMPLETE 时必须提供 iteration_no"},
                                        ensure_ascii=False))
         payload: dict[str, Any] = {"iteration_no": iteration_no, "idempotency_key": idempotency_key}
-        path = {"TAKE": "/commands/c4/take", "PACK": "/commands/c4/pack", "COMPLETE": "/commands/c4/complete"}[action]
+        path = {"TAKE": "/commands/c4/take", "PACK": "/commands/c4/pack",
+                "CONFIRM": "/commands/c4/confirm", "COMPLETE": "/commands/c4/complete"}[action]
         if action == "PACK":
             payload["since"] = since
+        if action == "CONFIRM":
+            payload["owner_confirmed"] = owner_confirmed
+            payload["owner_confirmation_note"] = owner_confirmation_note
         if action == "COMPLETE":
             if report_markdown is not None:
                 payload["report_markdown"] = report_markdown
@@ -404,6 +411,28 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "importance": importance,
             "urgency": urgency,
             "images": images,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c13_content_update",
+        description=(
+            "C13 代改条目正文：以所属自然人身份修改需求、BUG 或反馈的标题、描述、验收等字段。"
+            "非管理员只能改自己创建（含自己 Agent 代提）的内容；管理角色可改本项目全部内容。"
+            "每次修改生成版本，保留初始版本与最近 5 次历史，可回退。"
+            "kind 取 REQ / BUG / FEEDBACK；FEEDBACK 支持 contact / environment 字段。"
+        ),
+    )
+    async def c13_content_update(
+        kind: Literal["REQ", "BUG", "FEEDBACK"],
+        target_no: str,
+        changes: dict[str, Any],
+        idempotency_key: str,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c13", {
+            "kind": kind,
+            "target_no": target_no,
+            "changes": changes,
             "idempotency_key": idempotency_key,
         }))
 

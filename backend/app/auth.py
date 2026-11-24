@@ -78,15 +78,25 @@ class Principal:
         return int(self.project["id"])
 
     @property
-    def roles(self) -> list[str]:
+    def stored_roles(self) -> list[str]:
+        """成员记录上保存的角色（Agent 为签发与授权得到的角色集合）。"""
         return load_json(self.member["roles"], [])
+
+    @property
+    def roles(self) -> list[str]:
+        """Agent 的有效角色是自身角色与所属自然人当前角色的交集，自然人失权后即时收敛。"""
+        stored = load_json(self.member["roles"], [])
+        if not self.is_agent:
+            return stored
+        owned = set(self.owner_roles)
+        return [r for r in stored if r == ROLE_AGENT or r in owned]
 
     @property
     def is_admin(self) -> bool:
         return self.has_authority(ROLE_ADMIN)
 
     def has_authority(self, role: str) -> bool:
-        """管理类角色需与所属自然人角色取交集；执行类角色仍以 Agent 自身角色为准。"""
+        """管理类角色需与所属自然人角色取交集；执行类角色同样受交集约束。"""
         if role not in self.roles:
             return False
         if self.is_agent and role in MANAGEMENT_ROLES:
@@ -95,7 +105,7 @@ class Principal:
 
     @property
     def effective_roles(self) -> list[str]:
-        """本人角色与所属自然人角色的并集，去重且保持稳定顺序。"""
+        """本人角色与所属自然人角色的并集，用于展示与提交场景的兼容判断。"""
         seen: dict[str, None] = {}
         for role in (*self.roles, *self.owner_roles):
             seen.setdefault(role, None)
@@ -134,14 +144,26 @@ def resolve_principal(conn: sqlite3.Connection, token: str, project_key: str | N
             raise ApiError("NOT_MEMBER_OF_PROJECT", "Agent 不属于该项目", 403)
         owner_roles: tuple[str, ...] = ()
         if row["owner_member_id"]:
-            owner = conn.execute("SELECT roles FROM members WHERE id = ?", (row["owner_member_id"],)).fetchone()
-            if owner:
-                owner_roles = tuple(load_json(owner["roles"], []))
+            owner = conn.execute(
+                "SELECT m.*, a.active AS account_active FROM members m "
+                "LEFT JOIN accounts a ON a.id = m.account_id WHERE m.id = ?",
+                (row["owner_member_id"],),
+            ).fetchone()
+            # 所属自然人被停用或移出项目时，其 Agent 凭据同步失效。
+            if not owner or not owner["active"] or (owner["account_id"] and not owner["account_active"]):
+                raise ApiError("AGENT_OWNER_INACTIVE", "所属自然人已停用或移出项目，Agent 凭据同步失效", 403)
+            owner_roles = tuple(load_json(owner["roles"], []))
         return Principal(member=row, project=project, is_agent=True, owner_roles=owner_roles)
 
-    row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
+    row = conn.execute(
+        "SELECT s.token, s.expires_at, s.account_id, a.active AS account_active "
+        "FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token = ?",
+        (token,),
+    ).fetchone()
     if not row or row["expires_at"] < utcnow():
         raise ApiError("UNAUTHENTICATED", "会话已失效，请重新登录", 401)
+    if not row["account_active"]:
+        raise ApiError("ACCOUNT_DISABLED", "账号已停用，请联系系统管理员", 403)
     if not project_key:
         raise ApiError("PROJECT_REQUIRED", "缺少 X-Project-Key 请求头", 400)
     project = conn.execute("SELECT * FROM projects WHERE project_key = ?", (project_key,)).fetchone()
@@ -180,12 +202,143 @@ def current_principal(
     return principal
 
 
-def is_observer(p: Principal) -> bool:
-    """观察者只读：角色集合包含 observer 即成立，不要求恰好只有 observer。
+@dataclass
+class SystemPrincipal:
+    """系统级管理员身份：只承载账号与人事/项目分配权，不带任何项目内角色。"""
 
-    Agent 的角色还会与所属自然人的角色叠加：负责人是观察者时，其 Agent 同样只读。
+    account: sqlite3.Row
+
+    @property
+    def account_id(self) -> int:
+        return int(self.account["id"])
+
+    @property
+    def system_role(self) -> str | None:
+        return self.account["system_role"]
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.account["system_role"] == "super_admin"
+
+    @property
+    def display_name(self) -> str:
+        return self.account["display_name"]
+
+
+def current_system_principal(
+    authorization: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> SystemPrincipal:
+    """系统管理接口的鉴权：必须是已启用的超管或子管理员。"""
+    token = _parse_bearer(authorization)
+    row = conn.execute(
+        "SELECT a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token = ?",
+        (token,),
+    ).fetchone()
+    if not row:
+        raise ApiError("UNAUTHENTICATED", "会话已失效，请重新登录", 401)
+    session = conn.execute("SELECT expires_at FROM sessions WHERE token = ?", (token,)).fetchone()
+    if not session or session["expires_at"] < utcnow():
+        raise ApiError("UNAUTHENTICATED", "会话已失效，请重新登录", 401)
+    if not row["active"]:
+        raise ApiError("ACCOUNT_DISABLED", "账号已停用，请联系系统管理员", 403)
+    if row["system_role"] not in ("super_admin", "sub_admin"):
+        raise ApiError("FORBIDDEN", "需要系统管理员权限", 403, {"required_role": ["super_admin", "sub_admin"]})
+    return SystemPrincipal(account=row)
+
+
+def require_super_admin(p: SystemPrincipal) -> None:
+    if not p.is_super_admin:
+        raise ApiError("FORBIDDEN", "该操作仅限超级管理员", 403, {"required_role": "super_admin"})
+
+
+FUNCTIONAL_ROLES = frozenset({ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR})
+
+
+def observer_only(roles) -> bool:
+    """纯观察者：角色集合含 observer 且没有任何功能/管理角色。
+
+    叠加 observer 不剥夺既有的负责人、需求管理员、评审人、执行成员能力。
     """
-    return ROLE_OBSERVER in p.effective_roles
+    values = set(roles)
+    return ROLE_OBSERVER in values and not (values & FUNCTIONAL_ROLES)
+
+
+def is_observer(p: Principal) -> bool:
+    """纯观察者只读；任一显式功能角色优先于 observer。
+
+    Agent 以自身获授角色（已与所属自然人交集）为准；当所属自然人被设为纯观察者时，
+    Agent 同样只读，避免通过负责人身份绕过观察者限制。
+    """
+    if observer_only(p.roles):
+        return True
+    return p.is_agent and observer_only(p.owner_roles)
+
+
+@dataclass
+class Submitter:
+    """提交场景的主体：项目成员、开放项目下的非成员账号，或 Agent。"""
+
+    account: sqlite3.Row | None
+    project: sqlite3.Row
+    member: sqlite3.Row | None
+    is_agent: bool = False
+    effective_roles: tuple[str, ...] | None = None
+
+    @property
+    def project_id(self) -> int:
+        return int(self.project["id"])
+
+    @property
+    def account_id(self) -> int | None:
+        return int(self.account["id"]) if self.account else None
+
+    @property
+    def member_id(self) -> int | None:
+        return int(self.member["id"]) if self.member else None
+
+    @property
+    def roles(self) -> list[str]:
+        if self.effective_roles is not None:
+            return list(self.effective_roles)
+        return load_json(self.member["roles"], []) if self.member else []
+
+
+def current_submitter(
+    request: Request,
+    project_key: str,
+    authorization: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> Submitter:
+    """提交入口鉴权：成员可用；开放项目下任意已启用账号可用；封闭项目拒绝非成员。"""
+    token = _parse_bearer(authorization)
+    if "." in token and not token.startswith("sess_"):
+        principal = resolve_principal(conn, token, project_key)
+        enforce_project_status(principal, request)
+        return Submitter(account=None, project=principal.project, member=principal.member,
+                         is_agent=True, effective_roles=tuple(principal.effective_roles))
+
+    row = conn.execute(
+        "SELECT s.expires_at, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token = ?",
+        (token,),
+    ).fetchone()
+    if not row or row["expires_at"] < utcnow():
+        raise ApiError("UNAUTHENTICATED", "会话已失效，请重新登录", 401)
+    if not row["active"]:
+        raise ApiError("ACCOUNT_DISABLED", "账号已停用，请联系系统管理员", 403)
+    project = conn.execute("SELECT * FROM projects WHERE project_key = ?", (project_key,)).fetchone()
+    if not project:
+        raise ApiError("PROJECT_NOT_FOUND", "项目不存在", 404)
+    member = conn.execute(
+        "SELECT * FROM members WHERE project_id = ? AND account_id = ? AND kind = 'human' AND active = 1",
+        (project["id"], row["id"]),
+    ).fetchone()
+    if not member and project["access_mode"] != "OPEN":
+        raise ApiError("NOT_MEMBER_OF_PROJECT", "该项目未开放，仅项目成员可以提交", 403,
+                       {"project_key": project_key, "access_mode": project["access_mode"]})
+    if project["status"] == "ARCHIVED":
+        raise ApiError("PROJECT_ARCHIVED", "项目已归档，不能提交", 403)
+    return Submitter(account=row, project=project, member=member)
 
 
 def require_project(p: Principal, project_key: str) -> None:
@@ -222,7 +375,8 @@ def require_human_role(p: Principal, *roles: str) -> None:
 
 
 def can_promote(p: Principal) -> bool:
-    return (not p.is_agent) and not is_observer(p)
+    """反馈转正属于管理动作：仅负责人或需求管理员可以执行，零角色成员不可。"""
+    return (not p.is_agent) and not is_observer(p) and (p.is_admin or p.has_authority(ROLE_REQUIREMENT_ADMIN))
 
 
 def can_create_iteration(p: Principal) -> bool:
@@ -240,7 +394,8 @@ def can_take(p: Principal) -> bool:
 
 
 def can_manage_project(p: Principal) -> bool:
-    return (not is_observer(p)) and p.is_admin
+    """项目负责人拥有本项目最大管理权；角色集合里叠加 observer 不削弱其管理权。"""
+    return p.is_admin
 
 
 def can_submit_iteration_item(p: Principal) -> bool:
@@ -254,15 +409,27 @@ def member_summary(conn: sqlite3.Connection, member_id: int | None) -> dict | No
     if not row:
         return None
     owner = None
+    owner_deleted = False
     if row["owner_member_id"]:
-        owner_row = conn.execute("SELECT name FROM members WHERE id = ?", (row["owner_member_id"],)).fetchone()
+        owner_row = conn.execute("SELECT name, deleted_at FROM members WHERE id = ?",
+                                 (row["owner_member_id"],)).fetchone()
         owner = owner_row["name"] if owner_row else None
+        owner_deleted = bool(owner_row["deleted_at"]) if owner_row else False
+    account_username = None
+    if row["account_id"]:
+        account_row = conn.execute("SELECT username FROM accounts WHERE id = ?", (row["account_id"],)).fetchone()
+        account_username = account_row["username"] if account_row else None
+    # 账号已彻底删除：历史位置显示「原名称（已删除）」，不再关联账号或成员。
+    deleted = bool(row["deleted_at"])
     return {
         "member_id": int(row["id"]),
-        "name": row["name"],
+        "name": f"{row['name']}（已删除）" if deleted else row["name"],
         "kind": row["kind"],
+        "deleted": deleted,
+        "account_id": int(row["account_id"]) if row["account_id"] else None,
+        "account_username": account_username,
         "owner_member_id": int(row["owner_member_id"]) if row["owner_member_id"] else None,
-        "owner_name": owner,
+        "owner_name": f"{owner}（已删除）" if owner and owner_deleted else owner,
         "roles": load_json(row["roles"], []),
     }
 
