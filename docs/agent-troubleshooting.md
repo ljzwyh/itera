@@ -142,6 +142,18 @@
 | `INVALID_RELEASE_NOTE` | 更新说明格式不对 | `release_note` 既不是分组对象也不是文本 | 传 `{ "add": [], "fix": [], "adjust": [] }` 或纯文本 |
 | `INVALID_TOPIC` | `C8` 的主题不在支持范围 | 传了未定义的主题词 | 只用 `接入` / `命令` / `流程` / `排查`，或省略 `topic` 取全文 |
 
+### 记忆类
+
+| 拒绝码 | 含义 | 常见原因 | 怎么自查 |
+| --- | --- | --- | --- |
+| `MEMORY_DUPLICATE` | 已存在完全相同内容的记忆 | 每轮重复提交同一条经验 | 直接复用 `details.memory_no`；旧口径被替代时用 `supersedes` |
+| `MEMORY_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请提案 Agent 的所属自然人在会话中明确确认，再补上原话重试；不得推断或编造 |
+| `MEMORY_NOT_PENDING` | 该记忆已不是待确认状态 | 已被确认、驳回或取代 | 用 `C7 action=LIST status=pending` 查看当前待确认项 |
+| `MEMORY_REVIEW_NOT_AVAILABLE` | 迭代状态不满足记忆评估 | 迭代还在草案、待评审或执行中 | 等研发完成（`DEV_DONE`）或发布后再用 `C7 EVALUATE` |
+| `MEMORY_REVIEW_REASON_REQUIRED` | 决定不更新记忆但没写原因 | `decision=SKIPPED` 时 `reason` 为空 | 用一句话说明本轮为何没有产生新记忆，便于回溯 |
+| `MEMORY_REVIEW_EMPTY` | 决定更新记忆但没列出记忆编号 | `decision=UPDATED` 时 `memory_nos` 为空或重复 | 先 `C7 PROPOSE`，再把本轮新增/更新的 `memory_no` 填进 `memory_nos` |
+| `MEMORY_REVIEW_INVALID_MEMORY` | 列出的记忆不属于本轮或本 Agent | 把无关的旧记忆算作本轮产出 | 只填本轮迭代来源、本 Agent 或本 Agent 所属自然人的记忆 |
+
 ### 归档类
 
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |

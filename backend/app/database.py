@@ -126,6 +126,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "status" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
 
+    # 记忆确认留痕：区分负责人本人确认与 Agent 代所属自然人确认，并记录 Agent、自然人与原话。
+    memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(project_memories)")}
+    if "confirm_mode" not in memory_columns:
+        conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_mode TEXT")
+    if "confirm_agent_member_id" not in memory_columns:
+        conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_agent_member_id INTEGER REFERENCES members(id)")
+    if "confirm_owner_member_id" not in memory_columns:
+        conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_owner_member_id INTEGER REFERENCES members(id)")
+    if "confirm_note" not in memory_columns:
+        conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_note TEXT")
+
 
 # 项目审计动作码 → 系统日志动作码：历史回填时按动作与对象匹配操作人。
 AUDIT_SYSTEM_ACTION_ALIASES = {

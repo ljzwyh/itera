@@ -1,5 +1,5 @@
 """Agent 十三条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
-C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 记忆提案、C8 使用教程、
+C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 项目记忆、C8 使用教程、
 C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
 C13 代改条目正文。
 
@@ -307,6 +307,7 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
                 "report_download_url": f"/api/iterations/{updated['iteration_no']}/report/raw",
                 "memories": memories,
                 "memory_meta": memory_meta,
+                "memory_review": memory_service.build_completion_memory_review(conn, updated, "COMPLETE"),
                 "progress_overview": memory_service.overview_payload(conn, principal.project_id)}
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
@@ -325,7 +326,8 @@ async def c4_confirm(payload: dict, principal: Principal = Depends(current_princ
         updated = iteration_service.confirm_completion(conn, principal, iteration, payload)
         data = iteration_row(conn, updated)
         return {"command": "C4", "command_name": "执行迭代", "action": "CONFIRM",
-                "iteration": data, "completion": data["completion"]}
+                "iteration": data, "completion": data["completion"],
+                "memory_review": memory_service.build_completion_memory_review(conn, updated, "CONFIRM")}
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_confirm", payload.get("idempotency_key"), run)
@@ -449,15 +451,51 @@ async def c6(payload: dict, principal: Principal = Depends(current_principal),
 @router.post("/commands/c7")
 async def c7(payload: dict, principal: Principal = Depends(current_principal),
              conn: sqlite3.Connection = Depends(get_db)):
+    """C7 项目记忆：LIST 查询 / PROPOSE 提案 / EVALUATE 完成评估 / CONFIRM 代所属自然人确认。"""
     _require_agent(principal)
+    action = str(payload.get("action") or "PROPOSE").upper()
+    if action == "LIST":
+        kind = str(payload.get("kind") or "").strip() or None
+        status = str(payload.get("status") or "").strip() or None
+        result = memory_service.list_memories(conn, principal.project_id, kind, status)
+        return _ok({"command": "C7", "command_name": "项目记忆", "action": "LIST",
+                    "memories": result["items"], "counts": result["counts"],
+                    "pending_count": result["pending_count"], "total": result["total"]})
     _reject_observer_agent(principal)
 
-    def run():
-        result = memory_service.propose(conn, principal, payload)
-        return {"command": "C7", "command_name": "记忆提案", **result}
+    if action == "PROPOSE":
+        def run():
+            result = memory_service.propose(conn, principal, payload)
+            return {"command": "C7", "command_name": "项目记忆", "action": "PROPOSE", **result}
+    elif action == "EVALUATE":
+        def run():
+            iteration_no = str(payload.get("iteration_no") or "").strip()
+            if not iteration_no:
+                raise ApiError("ITERATION_REQUIRED", "记忆评估须指明迭代编号", 400)
+            iteration = _iteration_for_agent(conn, principal, iteration_no)
+            summary = memory_service.record_iteration_review(
+                conn, principal, iteration,
+                str(payload.get("decision") or ""),
+                str(payload.get("reason") or ""),
+                payload.get("memory_nos") or [],
+            )
+            return {"command": "C7", "command_name": "项目记忆", "action": "EVALUATE",
+                    "iteration_no": iteration_no, "memory_review": summary,
+                    "detail": memory_service.build_completion_memory_review(conn, iteration, "EVALUATE")}
+    elif action == "CONFIRM":
+        def run():
+            memory_no = str(payload.get("memory_no") or "").strip()
+            if not memory_no:
+                raise ApiError("MEMORY_NO_REQUIRED", "代确认须指明记忆编号", 400)
+            memory = memory_service.get_memory(conn, principal.project_id, memory_no)
+            result = memory_service.confirm_via_agent(conn, principal, memory, payload)
+            return {"command": "C7", "command_name": "项目记忆", "action": "CONFIRM", **result}
+    else:
+        raise ApiError("INVALID_ACTION", "C7 只支持 LIST / PROPOSE / EVALUATE / CONFIRM", 400,
+                       {"allowed": ["LIST", "PROPOSE", "EVALUATE", "CONFIRM"]})
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
-        data, replayed = _idem(conn, principal, "c7", payload.get("idempotency_key"), run)
+        data, replayed = _idem(conn, principal, f"c7_{action.lower()}", payload.get("idempotency_key"), run)
     return _ok(data, replayed)
 
 
@@ -847,14 +885,17 @@ def command_help(principal: Principal = Depends(current_principal)):
             "idempotency_key": "...",
             "说明": ("仅本迭代执行主理的 Agent 可代其所属自然人确认；"
                      "owner_confirmed 必须为 true 且确认表述非空，否则返回 OWNER_CONFIRMATION_REQUIRED。"
-                     "审计记为 AGENT_PROXY，含 Agent、所属自然人与确认时间。"),
+                     "审计记为 AGENT_PROXY，含 Agent、所属自然人与确认时间。"
+                     "响应含 memory_review 指令与依据，确认后须继续评估共享记忆。"),
         },
         "C4_COMPLETE_BODY": {
             "iteration_no": "IT-XXX-0001",
             "completion_report": {"markdown": "# 迭代概述\n...\n# 范围与条目清单\n..."},
             "release_note": {"add": [], "fix": [], "adjust": []},
             "idempotency_key": "...",
-            "说明": "completion_report 为完整 Markdown 文档；六节骨架缺节只提示、不拦截完成。",
+            "说明": ("completion_report 为完整 Markdown 文档；六节骨架缺节只提示、不拦截完成。"
+                     "响应含 memory_review 指令与依据，完成后必须用 C7 EVALUATE 记录结论"
+                     "（UPDATED 列出本轮记忆，或 SKIPPED 写明不更新原因）。"),
         },
         "C5": {"name": "迭代条目登记", "method": "POST", "path": "/commands/c5",
                "body": {"iteration_no": "IT-XXX-0001", "type": "BUG", "title": "...",
@@ -862,11 +903,42 @@ def command_help(principal: Principal = Depends(current_principal)):
         "C6": {"name": "更新进展说明", "method": "POST", "path": "/commands/c6",
                "body": {"iteration_no": "IT-XXX-0001", "progress": "...",
                         "expected_updated_at": "...", "idempotency_key": "..."}},
-        "C7": {"name": "记忆提案", "method": "POST", "path": "/commands/c7",
-               "body": {"kind": "constraint|rule|lesson|context", "content": "一句话正文",
-                        "tags": ["标签"], "source_iteration": "IT-XXX-0001",
-                        "source_item": "REQ-XXX-0001", "supersedes": "MEM-XXX-0001",
-                        "idempotency_key": "..."}},
+        "C7": {"name": "项目记忆", "method": "POST", "path": "/commands/c7", "actions": {
+            "LIST": "action=LIST，可选 kind / status，只读",
+            "PROPOSE": "action=PROPOSE，提案一条记忆",
+            "EVALUATE": "action=EVALUATE，记录完成迭代后的记忆评估结论",
+            "CONFIRM": "action=CONFIRM，代所属自然人确认待确认记忆"}},
+        "C7_PROPOSE_BODY": {
+            "action": "PROPOSE",
+            "kind": "constraint|rule|lesson|context",
+            "content": "一句话正文",
+            "tags": ["标签"],
+            "source_iteration": "IT-XXX-0001",
+            "source_item": "REQ-XXX-0001",
+            "supersedes": "MEM-XXX-0001",
+            "idempotency_key": "...",
+            "说明": ("lesson/context 提交即生效；constraint/rule 进入待确认。"
+                     "已有完全相同内容的生效中或待确认记忆时返回 MEMORY_DUPLICATE。"),
+        },
+        "C7_EVALUATE_BODY": {
+            "action": "EVALUATE",
+            "iteration_no": "IT-XXX-0001",
+            "decision": "UPDATED|SKIPPED",
+            "reason": "不更新时必填，说明本轮为何没有产生记忆",
+            "memory_nos": ["MEM-XXX-0001"],
+            "idempotency_key": "...",
+            "说明": ("迭代研发完成或已发布后记录一次评估结论；UPDATED 须列出本轮新增或更新的记忆编号，"
+                     "SKIPPED 须写明原因。未记录时完成动作返回的 memory_review.required 为 true。"),
+        },
+        "C7_CONFIRM_BODY": {
+            "action": "CONFIRM",
+            "memory_no": "MEM-XXX-0001",
+            "owner_confirmed": True,
+            "owner_confirmation_note": "所属自然人在会话中的明确确认表述",
+            "idempotency_key": "...",
+            "说明": ("只能由提案 Agent 代其所属自然人确认；缺 owner_confirmed=true 或原话时返回 "
+                     "MEMORY_CONFIRMATION_REQUIRED，审计记为 AGENT_PROXY。"),
+        },
         "C8": {"name": "使用教程", "method": "GET", "path": "/commands/c8",
                "query": {"topic": "接入|命令|流程|排查（可选，缺省返回使用教程全文）"},
                "说明": "只读，无副作用；返回教程内容与身份、环境回显，兼作接入连通性验证。"},

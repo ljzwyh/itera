@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -301,26 +301,48 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     @mcp.tool(
         name="c7_memory_propose",
         description=(
-            "C7 记忆提案：沉淀项目记忆。kind=lesson/context 提交后立即生效；"
-            "kind=constraint/rule 进入待确认，由项目负责人确认后生效。可用 supersedes 取代旧记忆。"
+            "C7 项目记忆（工具名沿用 c7_memory_propose，按 action 分派）："
+            "PROPOSE 提案，kind=lesson/context 提交即生效，constraint/rule 进入待确认；"
+            "LIST 查询生效/待确认记忆；EVALUATE 记录迭代完成后的记忆评估结论"
+            "（UPDATED 列出本轮记忆，或 SKIPPED 写明不更新原因）；"
+            "CONFIRM 代所属自然人确认待确认记忆，须 owner_confirmed=true 且带确认原话。"
+            "C4 CONFIRM / COMPLETE 的响应含 memory_review 指令与依据，完成收尾时必须执行并留痕。"
         ),
     )
     async def c7_memory_propose(
-        kind: Literal["constraint", "rule", "lesson", "context"],
-        content: str,
-        idempotency_key: str,
+        action: Literal["LIST", "PROPOSE", "EVALUATE", "CONFIRM"] = "PROPOSE",
+        kind: Literal["constraint", "rule", "lesson", "context"] | None = None,
+        content: str | None = None,
+        idempotency_key: str | None = None,
         tags: list[str] | None = None,
         source_iteration: str | None = None,
         source_item: str | None = None,
         supersedes: str | None = None,
+        status: str | None = None,
+        iteration_no: str | None = None,
+        decision: Literal["UPDATED", "SKIPPED"] | None = None,
+        reason: str | None = None,
+        memory_nos: list[str] | None = None,
+        memory_no: str | None = None,
+        owner_confirmed: bool | None = None,
+        owner_confirmation_note: str | None = None,
     ) -> list[str | Image]:
         return await with_images(await request("POST", "/commands/c7", {
+            "action": action,
             "kind": kind,
             "content": content,
             "tags": tags,
             "source_iteration": source_iteration,
             "source_item": source_item,
             "supersedes": supersedes,
+            "status": status,
+            "iteration_no": iteration_no,
+            "decision": decision,
+            "reason": reason,
+            "memory_nos": memory_nos,
+            "memory_no": memory_no,
+            "owner_confirmed": owner_confirmed,
+            "owner_confirmation_note": owner_confirmation_note,
             "idempotency_key": idempotency_key,
         }))
 

@@ -9,6 +9,8 @@ from ..constants import (
     MEMORY_AUTO_ACTIVE_KINDS,
     MEMORY_KIND_LABELS,
     MEMORY_KINDS,
+    MEMORY_REVIEW_DECISIONS,
+    MEMORY_REVIEW_STATUS_LABELS,
     MEMORY_STATUS_LABELS,
     OPEN_ITERATION_STATUSES,
     STAGE_LABELS,
@@ -36,6 +38,11 @@ def get_memory(conn: sqlite3.Connection, project_id: int, memory_no: str) -> sql
     if not row:
         raise ApiError("MEMORY_NOT_FOUND", "记忆条目不存在", 404)
     return row
+
+
+def _normalize_content(text: str) -> str:
+    """忽略大小写与连续空白后比较，用于拦截完全重复的记忆正文。"""
+    return " ".join(str(text or "").split()).casefold()
 
 
 def _normalize_tags(tags) -> list[str]:
@@ -108,6 +115,12 @@ def memory_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "superseded_by_no": superseded_by_no,
         "confirmed_by": member_summary(conn, row["confirmed_by_member_id"]),
         "confirmed_at": row["confirmed_at"],
+        "confirm_mode": (row["confirm_mode"]
+                         or ("HUMAN" if row["confirmed_by_member_id"] else None)),
+        "is_agent_proxy": row["confirm_mode"] == "AGENT_PROXY",
+        "confirm_agent": member_summary(conn, row["confirm_agent_member_id"]),
+        "confirm_owner": member_summary(conn, row["confirm_owner_member_id"]),
+        "confirm_note": row["confirm_note"],
         "reject_reason": row["reject_reason"],
     }
 
@@ -118,6 +131,15 @@ def pending_count(conn: sqlite3.Connection, project_id: int) -> int:
         (project_id,),
     ).fetchone()
     return int(row["n"])
+
+
+def _pending_rows(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM project_memories WHERE project_id = ? AND status = 'pending' "
+        "ORDER BY created_at ASC, id ASC",
+        (project_id,),
+    ).fetchall()
+    return [memory_row(conn, row) for row in rows]
 
 
 def _apply_supersede(conn: sqlite3.Connection, row: sqlite3.Row) -> str | None:
@@ -159,6 +181,21 @@ def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
                        {"field": "content", "max": MAX_CONTENT})
     tags = _normalize_tags(payload.get("tags"))
     source_iteration_id, source_item_id = _resolve_sources(conn, principal.project_id, payload)
+
+    # 去重：同项目里内容完全一致的生效中/待确认记忆不重复入库，避免每轮迭代堆积同义条目。
+    normalized = _normalize_content(content)
+    for existing in conn.execute(
+        "SELECT memory_no, content FROM project_memories "
+        "WHERE project_id = ? AND status IN ('active', 'pending')",
+        (principal.project_id,),
+    ):
+        if _normalize_content(existing["content"]) == normalized:
+            raise ApiError(
+                "MEMORY_DUPLICATE",
+                f"已存在相同内容的记忆 {existing['memory_no']}，请直接复用；如需替换旧口径请用 supersedes",
+                409,
+                {"memory_no": existing["memory_no"]},
+            )
 
     supersedes_id = None
     supersedes_old = None
@@ -219,20 +256,28 @@ def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
     }
 
 
-def confirm(conn: sqlite3.Connection, principal, memory: sqlite3.Row) -> dict:
+def confirm(conn: sqlite3.Connection, principal, memory: sqlite3.Row, *,
+            mode: str = "HUMAN", confirmed_by_member_id: int | None = None,
+            agent_member_id: int | None = None, owner_member_id: int | None = None,
+            note: str | None = None) -> dict:
     if memory["status"] != "pending":
         raise ApiError("MEMORY_NOT_PENDING", "只有待确认的记忆可以确认", 409,
                        {"status": memory["status"]})
     now = utcnow()
+    confirmed_by = confirmed_by_member_id or principal.member_id
     conn.execute(
         "UPDATE project_memories SET status = 'active', confirmed_by_member_id = ?, confirmed_at = ?, "
+        "confirm_mode = ?, confirm_agent_member_id = ?, confirm_owner_member_id = ?, confirm_note = ?, "
         "updated_at = ? WHERE id = ?",
-        (principal.member_id, now, now, memory["id"]),
+        (confirmed_by, now, mode, agent_member_id, owner_member_id, note, now, memory["id"]),
     )
     row = get_memory(conn, memory["project_id"], memory["memory_no"])
     superseded = _apply_supersede(conn, row)
     audit(conn, memory["project_id"], principal.member_id, "memory_confirm", "project_memory",
-          memory["memory_no"], {"status": "pending"}, {"status": "active", "superseded": superseded})
+          memory["memory_no"], {"status": "pending"},
+          {"status": "active", "superseded": superseded, "mode": mode,
+           "confirmed_by": confirmed_by, "agent_member_id": agent_member_id,
+           "owner_member_id": owner_member_id, "note": note})
     notify(conn, memory["project_id"], [memory["author_member_id"], memory["author_owner_member_id"]],
            "memory_confirmed", f"记忆 {memory['memory_no']} 已确认生效", "project_memory", memory["memory_no"])
     return {
@@ -240,6 +285,32 @@ def confirm(conn: sqlite3.Connection, principal, memory: sqlite3.Row) -> dict:
         "pending_count": pending_count(conn, memory["project_id"]),
         "superseded": superseded,
     }
+
+
+def confirm_via_agent(conn: sqlite3.Connection, principal, memory: sqlite3.Row,
+                      payload: dict) -> dict:
+    """Agent 代所属自然人确认待确认记忆：必须带明确确认证据，审计记为 AGENT_PROXY。"""
+    if not principal.is_agent or not principal.owner_member_id:
+        raise ApiError("FORBIDDEN", "只有 Agent 可代其所属自然人确认记忆", 403)
+    if memory["author_owner_member_id"] != principal.owner_member_id:
+        raise ApiError("FORBIDDEN", "只能代本 Agent 所属自然人确认其名下的记忆提案", 403,
+                       {"memory_no": memory["memory_no"]})
+    if payload.get("owner_confirmed") is not True:
+        raise ApiError("MEMORY_CONFIRMATION_REQUIRED",
+                       "须所属自然人在会话中明确表示确认后，Agent 才能代为确认", 409)
+    note = str(payload.get("owner_confirmation_note") or "").strip()
+    if not note:
+        raise ApiError("MEMORY_CONFIRMATION_REQUIRED", "代确认须记录所属自然人的明确确认表述", 400)
+    result = confirm(
+        conn, principal, memory,
+        mode="AGENT_PROXY",
+        confirmed_by_member_id=principal.owner_member_id,
+        agent_member_id=principal.member_id,
+        owner_member_id=principal.owner_member_id,
+        note=note,
+    )
+    result["pending_memories"] = _pending_rows(conn, principal.project_id)
+    return result
 
 
 def reject(conn: sqlite3.Connection, principal, memory: sqlite3.Row, reason: str) -> dict:
@@ -293,6 +364,195 @@ def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = 
         "counts": counts,
         "pending_count": counts.get("pending", 0),
         "total": sum(counts.values()),
+    }
+
+
+def get_iteration_review(conn: sqlite3.Connection, iteration_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM iteration_memory_reviews WHERE iteration_id = ?", (iteration_id,)
+    ).fetchone()
+
+
+def _review_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    from ..auth import member_summary
+
+    return {
+        "decision": row["decision"],
+        "decision_label": MEMORY_REVIEW_STATUS_LABELS.get(row["decision"], row["decision"]),
+        "reason": row["reason"],
+        "memory_nos": load_json(row["memory_nos"], []),
+        "actor": member_summary(conn, row["actor_member_id"]),
+        "actor_owner": member_summary(conn, row["actor_owner_member_id"]),
+        "at": row["updated_at"],
+    }
+
+
+def iteration_review_summary(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
+    """迭代维度的记忆评估状态：没有留痕记录即视为待评估。"""
+    row = get_iteration_review(conn, iteration["id"])
+    decision = row["decision"] if row else "PENDING"
+    return {
+        "status": decision,
+        "status_label": MEMORY_REVIEW_STATUS_LABELS.get(decision, decision),
+        "required": row is None,
+        "last_review": _review_row(conn, row) if row else None,
+        "pending_count": pending_count(conn, iteration["project_id"]),
+    }
+
+
+def record_iteration_review(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                            decision: str, reason: str, memory_nos: list[str]) -> dict:
+    """记录完成后的共享记忆评估结论，未更新的原因也留痕。"""
+    if iteration["status"] not in ("DEV_DONE", "RELEASED"):
+        raise ApiError("MEMORY_REVIEW_NOT_AVAILABLE", "只有研发完成或已发布的迭代可以记录记忆评估", 409,
+                       {"status": iteration["status"]})
+    allowed = (
+        principal.is_admin
+        or principal.member_id in (iteration["executor_member_id"], iteration["executor_owner_member_id"])
+        or (principal.owner_member_id
+            and principal.owner_member_id == iteration["executor_owner_member_id"])
+    )
+    if not allowed:
+        raise ApiError("FORBIDDEN", "只有本迭代执行主理、其所属自然人或项目负责人可以记录记忆评估", 403)
+    decision = str(decision or "").upper()
+    if decision not in MEMORY_REVIEW_DECISIONS:
+        raise ApiError("INVALID_MEMORY_REVIEW", "评估结论只能是 UPDATED 或 SKIPPED", 400,
+                       {"allowed": list(MEMORY_REVIEW_DECISIONS)})
+    reason = str(reason or "").strip()
+    if len(reason) > 300:
+        raise ApiError("INVALID_MEMORY_REVIEW", "评估说明不能超过 300 个字符", 400)
+    memory_nos = [str(no).strip() for no in (memory_nos or []) if str(no).strip()]
+    if decision == "UPDATED":
+        if not memory_nos:
+            raise ApiError("MEMORY_REVIEW_EMPTY", "决定更新记忆时须列出本轮新增或更新的记忆编号", 400)
+        if len(set(memory_nos)) != len(memory_nos):
+            raise ApiError("MEMORY_REVIEW_EMPTY", "记忆编号不能重复", 400)
+        verified: list[str] = []
+        for no in memory_nos:
+            memory = get_memory(conn, iteration["project_id"], no)
+            if memory["status"] == "rejected":
+                raise ApiError("MEMORY_REVIEW_INVALID_MEMORY", f"记忆 {no} 已被驳回，不能计入本轮评估", 409,
+                               {"memory_no": no})
+            related = (
+                memory["source_iteration_id"] == iteration["id"]
+                or memory["author_member_id"] == principal.member_id
+                or (principal.owner_member_id
+                    and memory["author_owner_member_id"] == principal.owner_member_id)
+            )
+            if not related:
+                raise ApiError(
+                    "MEMORY_REVIEW_INVALID_MEMORY",
+                    f"记忆 {no} 与本轮迭代或本 Agent 无归属关系，不能计入本轮评估",
+                    409,
+                    {"memory_no": no},
+                )
+            verified.append(no)
+        memory_nos = verified
+        reason = reason or f"本轮新增或更新 {len(memory_nos)} 条记忆"
+    elif not reason:
+        raise ApiError(
+            "MEMORY_REVIEW_REASON_REQUIRED",
+            "决定不更新记忆时须写明原因，便于回溯本轮为何没有产生记忆",
+            400,
+        )
+    now = utcnow()
+    existing = get_iteration_review(conn, iteration["id"])
+    before = None
+    if existing:
+        before = {"decision": existing["decision"], "reason": existing["reason"],
+                  "memory_nos": load_json(existing["memory_nos"], [])}
+        conn.execute(
+            "UPDATE iteration_memory_reviews SET decision = ?, reason = ?, memory_nos = ?, "
+            "actor_member_id = ?, actor_owner_member_id = ?, updated_at = ? WHERE id = ?",
+            (decision, reason, dump_json(memory_nos), principal.member_id,
+             principal.owner_member_id, now, existing["id"]),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO iteration_memory_reviews(project_id, iteration_id, decision, reason, memory_nos, "
+            "actor_member_id, actor_owner_member_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (iteration["project_id"], iteration["id"], decision, reason, dump_json(memory_nos),
+             principal.member_id, principal.owner_member_id, now, now),
+        )
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_memory_review", "iteration",
+          iteration["iteration_no"], before,
+          {"decision": decision, "reason": reason, "memory_nos": memory_nos,
+           "actor_owner_member_id": principal.owner_member_id})
+    return iteration_review_summary(conn, iteration)
+
+
+def build_completion_memory_review(conn: sqlite3.Connection, iteration: sqlite3.Row,
+                                   stage: str = "COMPLETE") -> dict:
+    """完成动作返回的记忆评估指令与依据，避免 Agent 凭自觉决定是否沉淀。"""
+    summary = iteration_review_summary(conn, iteration)
+    active, meta = active_memories_for_iteration(conn, iteration)
+    pending = _pending_rows(conn, iteration["project_id"])
+    item_rows = conn.execute(
+        "SELECT w.item_no, w.type, w.title, w.domain, i.is_extra FROM iteration_items i "
+        "JOIN work_items w ON w.item_no = i.item_no AND w.iteration_id = i.iteration_id "
+        "WHERE i.iteration_id = ? ORDER BY i.position ASC, i.id ASC",
+        (iteration["id"],),
+    ).fetchall()
+    total = len(item_rows)
+    extra = sum(1 for row in item_rows if row["is_extra"])
+    signals = [f"本轮共 {total} 条条目（计划内 {total - extra}、迭代内新增 {extra}）"]
+    if extra:
+        signals.append("存在迭代内新增条目：回看是否有需求拆分、验收口径或协作约束值得沉淀")
+    changes = load_json(iteration["review_scope_changes"], [])
+    if changes:
+        added = sum(len(entry.get("added") or []) for entry in changes if isinstance(entry, dict))
+        signals.append(f"评审期间范围变更 {len(changes)} 次，追加 {added} 条")
+    report = load_json(iteration["completion_report"], {}) or {}
+    if isinstance(report, dict) and report.get("markdown"):
+        chars = report.get("chars") or len(report["markdown"])
+        missing = report.get("missing_sections") or []
+        signals.append(f"完成报告 {chars} 字" + (f"，缺少小节：{'、'.join(missing)}" if missing else ""))
+    if iteration["review_comment"]:
+        signals.append(f"评审意见：{str(iteration['review_comment'])[:100]}")
+    if iteration["progress_text"]:
+        signals.append(f"最后进展：{str(iteration['progress_text'])[:100]}")
+    signals.append(f"现有生效记忆 {meta['active_total']} 条，待确认 {len(pending)} 条")
+    instruction = (
+        f"迭代 {iteration['iteration_no']} 已完成。请在提交完成报告后评估是否更新项目共享记忆："
+        "先读 basis 中现有生效记忆、待确认项与本轮条目/报告/评审线索；"
+        "新的教训(lesson)或背景(context)可直接 C7 PROPOSE 生效；"
+        "新的约束(constraint)或规则(rule)提案后，须请所属自然人在会话中明确确认，"
+        "再用 C7 CONFIRM 落库（owner_confirmed=true 且填写原话）；"
+        "旧口径被替代时用 supersedes 取代，重复内容不要重复写入；"
+        "若确认无需更新，必须用 C7 EVALUATE decision=SKIPPED 写明原因留痕。"
+    )
+    return {
+        "required": summary["required"],
+        "stage": stage,
+        "status": summary["status"],
+        "status_label": summary["status_label"],
+        "instruction": instruction,
+        "basis": {
+            "active_memories": active[:15],
+            "active_total": meta["active_total"],
+            "pending_memories": pending,
+            "iteration_items": [
+                {"item_no": row["item_no"], "type": row["type"], "title": row["title"],
+                 "domain": row["domain"], "is_extra": bool(row["is_extra"])}
+                for row in item_rows[:20]
+            ],
+            "item_count": total,
+            "extra_count": extra,
+            "signals": signals,
+            "report": {
+                "has_report": bool(isinstance(report, dict) and report.get("markdown")),
+                "chars": (report.get("chars") or 0) if isinstance(report, dict) else 0,
+                "missing_sections": (report.get("missing_sections") or []) if isinstance(report, dict) else [],
+            },
+        },
+        "last_review": summary["last_review"],
+        "next": {
+            "evaluate": (f"C7 action=EVALUATE iteration_no={iteration['iteration_no']} "
+                         "decision=UPDATED|SKIPPED reason=... memory_nos=[...]"),
+            "propose": "C7 action=PROPOSE kind=lesson|context|constraint|rule content=...",
+            "confirm": ("C7 action=CONFIRM memory_no=... owner_confirmed=true "
+                        "owner_confirmation_note=所属自然人原话"),
+        },
     }
 
 

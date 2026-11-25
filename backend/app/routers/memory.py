@@ -47,10 +47,11 @@ def create_memory(project_key: str, payload: dict,
 def confirm_memory(memory_no: str, principal: Principal = Depends(current_principal),
                    conn: sqlite3.Connection = Depends(get_db)):
     require_human(principal)
-    if not can_manage_project(principal):
-        raise ApiError("FORBIDDEN", "只有项目负责人可以确认记忆", 403,
-                       {"required_role": "项目管理员"})
     row = memory.get_memory(conn, principal.project_id, memory_no)
+    # 约束与规则的确认权属于提案 Agent 的所属自然人；项目负责人可确认全部。
+    if not can_manage_project(principal) and row["author_owner_member_id"] != principal.member_id:
+        raise ApiError("FORBIDDEN", "只有项目负责人或该记忆提案的所属自然人本人可以确认", 403,
+                       {"required_role": "项目管理员或提案所属自然人"})
     return _ok(memory.confirm(conn, principal, row))
 
 
@@ -59,10 +60,10 @@ def reject_memory(memory_no: str, payload: dict | None = None,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_human(principal)
-    if not can_manage_project(principal):
-        raise ApiError("FORBIDDEN", "只有项目负责人可以驳回记忆", 403,
-                       {"required_role": "项目管理员"})
     row = memory.get_memory(conn, principal.project_id, memory_no)
+    if not can_manage_project(principal) and row["author_owner_member_id"] != principal.member_id:
+        raise ApiError("FORBIDDEN", "只有项目负责人或该记忆提案的所属自然人本人可以驳回", 403,
+                       {"required_role": "项目管理员或提案所属自然人"})
     return _ok(memory.reject(conn, principal, row, str((payload or {}).get("reason") or "")))
 
 

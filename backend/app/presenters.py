@@ -22,6 +22,7 @@ from .constants import (
     quadrant_of,
 )
 from .services import images as image_service
+from .services import memory as memory_service
 
 
 def evaluation_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -243,6 +244,7 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "chars": len(report_markdown or ""),
             "missing_sections": report_missing or [],
         },
+        "memory_review": memory_service.iteration_review_summary(conn, row),
         "release_note": {
             "content": release_note,
             "generated_by": member_summary(conn, row["release_note_generated_by"]),

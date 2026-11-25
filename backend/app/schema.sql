@@ -328,6 +328,10 @@ CREATE TABLE IF NOT EXISTS project_memories (
   superseded_by_id INTEGER REFERENCES project_memories(id),
   confirmed_by_member_id INTEGER REFERENCES members(id),
   confirmed_at TEXT,
+  confirm_mode TEXT,
+  confirm_agent_member_id INTEGER REFERENCES members(id),
+  confirm_owner_member_id INTEGER REFERENCES members(id),
+  confirm_note TEXT,
   reject_reason TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -335,6 +339,21 @@ CREATE TABLE IF NOT EXISTS project_memories (
 );
 CREATE INDEX IF NOT EXISTS idx_memories_project ON project_memories(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_memories_kind ON project_memories(project_id, kind);
+
+-- 迭代完成后的共享记忆评估留痕：每个迭代一条最新结论，未评估时无记录（视为 PENDING）。
+CREATE TABLE IF NOT EXISTS iteration_memory_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  iteration_id INTEGER NOT NULL REFERENCES iterations(id),
+  decision TEXT NOT NULL CHECK(decision IN ('UPDATED', 'SKIPPED')),
+  reason TEXT,
+  memory_nos TEXT NOT NULL DEFAULT '[]',
+  actor_member_id INTEGER REFERENCES members(id),
+  actor_owner_member_id INTEGER REFERENCES members(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(iteration_id)
+);
 
 CREATE TABLE IF NOT EXISTS project_overviews (
   project_id INTEGER PRIMARY KEY REFERENCES projects(id),

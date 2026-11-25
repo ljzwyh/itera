@@ -2044,6 +2044,23 @@ async function viewIterationDetail(iterationNo) {
   const releaseNote = it.release_note && it.release_note.content;
   const canReviseReport = actions.includes('REVISE_REPORT');
   const canWrite = !isArchived() && !isObserverOnly();
+  const memReview = it.memory_review || { status: 'PENDING', status_label: '待评估', last_review: null, pending_count: 0 };
+  const memReviewClass = memReview.status === 'UPDATED' ? 'green' : memReview.status === 'SKIPPED' ? 'gray' : 'amber';
+  const showMemReview = ['DEV_DONE', 'RELEASED'].includes(it.status) || !!memReview.last_review;
+  const memReviewHtml = !showMemReview ? '' : `<div class="card section-gap">
+      <div class="card-head">
+        <div><div class="card-title">共享记忆评估</div><div class="card-sub">迭代收尾时评估是否需要更新项目记忆；不更新也要留下原因</div></div>
+        ${badge(memReview.status_label || '待评估', memReviewClass)}
+      </div>
+      <div class="card-body">
+        ${memReview.last_review ? `
+          <div class="hint">结论：${esc(memReview.last_review.decision_label || memReview.last_review.decision)} · ${fmtTime(memReview.last_review.at)} · ${esc((memReview.last_review.actor && memReview.last_review.actor.name) || '—')}${memReview.last_review.actor_owner ? `（所属人 ${esc(memReview.last_review.actor_owner.name)}）` : ''}</div>
+          ${memReview.last_review.reason ? `<div class="hint" style="margin-top:4px;white-space:pre-wrap">说明：${esc(memReview.last_review.reason)}</div>` : ''}
+          ${(memReview.last_review.memory_nos || []).length ? `<div class="hint" style="margin-top:6px">本轮记忆：${memReview.last_review.memory_nos.map((no) => `<span class="mono">${esc(no)}</span>`).join('、')}</div>` : ''}
+        ` : `<div class="hint">本轮尚未记录记忆评估。执行 Agent 完成收尾时应通过 C7 EVALUATE 留痕：有更新列出记忆编号，无更新写明原因。</div>`}
+        <div class="hint" style="margin-top:8px">当前项目还有 ${memReview.pending_count || 0} 条待确认记忆 · <a href="#/memory">去项目记忆页查看</a></div>
+      </div>
+    </div>`;
 
   $('#view').innerHTML = `
     ${missingBanner}
@@ -2158,6 +2175,8 @@ async function viewIterationDetail(iterationNo) {
         ` : '<div class="empty"><div class="empty-title">尚未提交完成报告</div><div>由执行主理在「上报研发完成」或 C4 COMPLETE 时随完成操作提交。</div></div>'}
       </div>
     </div>
+
+    ${memReviewHtml}
 
     <div class="card section-gap">
       <div class="card-head">
@@ -2652,6 +2671,9 @@ async function viewMemory() {
   const snapshot = overview.snapshot || {};
   const canWrite = !isArchived() && !isObserverOnly();
   const canManage = isAdmin();
+  // 待确认记忆可由项目负责人或提案 Agent 的所属自然人本人确认。
+  const canConfirmMemory = (m) => m.status === 'pending'
+    && (canManage || Boolean(m.owner && state.me && m.owner.member_id === state.me.member_id));
   const kinds = [['', '全部类型'], ['constraint', '约束'], ['rule', '规则'], ['lesson', '教训'], ['context', '背景']];
   const statuses = [['', '全部状态'], ['pending', '待确认'], ['active', '生效中'], ['superseded', '已被取代'], ['rejected', '已驳回']];
 
@@ -2700,9 +2722,9 @@ async function viewMemory() {
             </td>
             <td class="nowrap">${m.source_iteration_no ? `<a href="#/iterations/${encodeURIComponent(m.source_iteration_no)}" class="mono">${esc(m.source_iteration_no)}</a>` : '<span class="hint">—</span>'}${m.source_item_no ? `<div class="cell-sub mono">${esc(m.source_item_no)}</div>` : ''}</td>
             <td>${memoryAuthor(m)}</td>
-            <td class="nowrap">${memoryStatusBadge(m)}${m.confirmed_by ? `<div class="cell-sub">${esc(m.confirmed_by.name)}</div>` : ''}</td>
+            <td class="nowrap">${memoryStatusBadge(m)}${m.confirmed_by ? `<div class="cell-sub">${esc(m.confirmed_by.name)}${m.is_agent_proxy ? '（Agent 代确认）' : ''}</div>` : ''}${m.is_agent_proxy && m.confirm_note ? `<div class="cell-sub">确认表述：${esc(m.confirm_note)}</div>` : ''}</td>
             <td class="nowrap">${fmtTime(m.updated_at)}</td>
-            <td class="nowrap">${m.status === 'pending' && canManage ? `<button class="btn sm ghost" data-memory-confirm="${esc(m.memory_no)}">确认</button><button class="btn sm ghost" data-memory-reject="${esc(m.memory_no)}">驳回</button>` : ''}</td>
+            <td class="nowrap">${canConfirmMemory(m) ? `<button class="btn sm ghost" data-memory-confirm="${esc(m.memory_no)}">确认</button><button class="btn sm ghost" data-memory-reject="${esc(m.memory_no)}">驳回</button>` : ''}</td>
           </tr>`).join('') : `<tr><td colspan="7">${empty('还没有匹配的记忆', '教训与背景提交即生效；约束与规则需负责人确认。')}</td></tr>`}</tbody>
       </table></div>
     </div>`;

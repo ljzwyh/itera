@@ -213,7 +213,7 @@
 | C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `CONFIRM` / `COMPLETE`；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成） | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 需迭代创建者 / 需求管理员 / 项目负责人且迭代为草案或待评审；`TAKE` 需执行成员；`PACK` / `COMPLETE` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代内登记需求/BUG | `iteration_no`、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
-| C7 | `c7_memory_propose` | 沉淀项目记忆 | `kind`、`content`、`tags`、`supersedes`、`idempotency_key` | 非纯观察者 |
+| C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM` | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余非纯观察者 |
 | C8 | `c8_usage_guide` | 返回本教程与身份环境 | `topic`：接入 / 命令 / 流程 / 排查 | 任意 Agent |
 | C9 | `c9_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`page`、`page_size` | 任意 Agent（含观察者） |
 | C10 | `c10_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent（含观察者） |
@@ -253,13 +253,21 @@
 - 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
 - 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述。
 
+### 完成后的共享记忆评估
+
+- `C4 CONFIRM`（代确认研发完成）与 `C4 COMPLETE`（提交完成报告）的响应都带 `memory_review`：`required=true` 表示本轮尚未记录评估，`basis` 给出本轮条目、迭代内新增数、评审期间范围变更、完成报告字数与缺节、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项。
+- 收尾时按 `instruction` 执行：新教训/背景用 `C7 action=PROPOSE kind=lesson|context` 直接生效；新约束/规则用 `PROPOSE kind=constraint|rule` 进入待确认，把待确认项在会话里展示给所属自然人，对方明确确认后由提案 Agent 用 `C7 action=CONFIRM memory_no=... owner_confirmed=true owner_confirmation_note=原话` 落库（审计记 `AGENT_PROXY`）；证据不足返回 `MEMORY_CONFIRMATION_REQUIRED`，不得推断或编造。
+- 旧口径被替代时用 `supersedes` 取代旧记忆，已有内容的完全重复会返回 `MEMORY_DUPLICATE`，不会重复入库。
+- 评估完成后必须用 `C7 action=EVALUATE iteration_no=... decision=UPDATED memory_nos=[...]` 或 `decision=SKIPPED reason=...` 留痕。未评估的迭代在详情页显示「待评估」；决定不更新也要写原因，便于回溯为什么这轮没有产生记忆。
+- `C7 action=LIST` 可随时读取现有生效/待确认记忆，作为评估依据。
+
 ---
 
 ## 典型流程
 
 1. **反馈到需求**：公开反馈页或 C11 → C1 评估 → 需求管理员或项目负责人在界面转正 → 进入需求/BUG 池。
 2. **需求到迭代**：C2 评估 → C3 组草案 → 界面评审通过（或评审人所属自然人在会话中明确确认后 `C4 REVIEW` 代评审）→ 执行主理 C4 TAKE 接取。
-3. **执行到发布**：C5 登记迭代内新增条目 → C6 更新进展 → 向所属自然人报告研发完成并等候验收 → 所属自然人在会话中明确确认后 C4 CONFIRM 代确认 → C4 COMPLETE 提交完成报告与更新说明 → 负责人发布。
+3. **执行到发布**：C5 登记迭代内新增条目 → C6 更新进展 → 向所属自然人报告研发完成并等候验收 → 所属自然人在会话中明确确认后 C4 CONFIRM 代确认 → C4 COMPLETE 提交完成报告与更新说明 → 按响应中的 `memory_review` 用 C7 提案/确认/评估共享记忆 → 负责人发布。
 4. **随时查询**：C9 看反馈池，C10 看需求/BUG 池，按状态、类型、关键字或迭代过滤。
 
 ## 最小闭环
@@ -267,7 +275,8 @@
 ```text
 C11 提反馈 → C1 评估 → 界面转正
 → C2 评估 → C3 建迭代 → 界面评审
-→ C4 TAKE → C5 登记 → C6 报进展 → C4 CONFIRM（所属自然人明确确认后）→ C4 COMPLETE → 发布
+→ C4 TAKE → C5 登记 → C6 报进展 → C4 CONFIRM（所属自然人明确确认后）→ C4 COMPLETE
+→ C7 PROPOSE / CONFIRM / EVALUATE（共享记忆评估）→ 发布
 ```
 
 查询命令随时可插在任意环节，用于确认「现在池子里有什么、这一轮在做什么」。

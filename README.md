@@ -252,7 +252,7 @@ Content-Type: application/json
 | C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/submit-review`、`POST /commands/c4/add-items`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/review`、`POST /commands/c4/confirm`、`POST /commands/c4/complete` | 列出/提交评审/草案与待评审追加条目/接取/任务包/代评审/代确认研发完成/上报完成 |
 | C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目；仅执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人 |
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
-| C7 | 记忆提案 | `POST /commands/c7` | 沉淀项目记忆；`lesson`/`context` 立即生效，`constraint`/`rule` 待负责人确认 |
+| C7 | 项目记忆 | `POST /commands/c7` | 按 `action` 分派：`LIST` 查询、`PROPOSE` 提案（`lesson`/`context` 立即生效，`constraint`/`rule` 待所属自然人确认）、`EVALUATE` 记录迭代完成后的记忆评估、`CONFIRM` 代所属自然人确认 |
 | C8 | 使用教程 | `GET /commands/c8` | 只读返回教程（可选 `topic=接入/命令/流程/排查`），并回显身份与环境；兼作接入连通性验证 |
 | C9 | 反馈清单查询 | `GET /commands/c9/feedback` | 只读；按编号取详情，或按状态/关键字筛选并分页返回清单 |
 | C10 | 需求/BUG 清单查询 | `GET /commands/c10/workitems` | 只读；按编号取详情，或按类型/状态/关键字/迭代筛选并分页 |
@@ -358,7 +358,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `CONFIRM` / `COMPLETE`） |
 | `c5_iteration_item_submit` | C5 迭代条目登记 |
 | `c6_iteration_progress_update` | C6 更新进展说明 |
-| `c7_memory_propose` | C7 记忆提案 |
+| `c7_memory_propose` | C7 项目记忆（`action`: `LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；工具名沿用旧名） |
 | `c8_usage_guide` | C8 使用教程（只读，兼作接入连通性验证） |
 | `c9_feedback_list` | C9 反馈清单查询（只读） |
 | `c10_workitem_list` | C10 需求/BUG 清单查询（只读） |
@@ -403,8 +403,9 @@ python mcp_adapter\selftest.py
 
 `project_memories`：类型（`constraint` / `rule` / `lesson` / `context`）、一句话正文、标签、来源迭代与来源条目（可空）、写入者（Agent 及其所属自然人）、创建与更新时间、状态（`pending` / `active` / `superseded` / `rejected`）、被哪条取代。
 
-- `lesson`、`context` 提交后立即生效；`constraint`、`rule` 提交后进入待确认，负责人确认后生效。两者共用同一条提交入口。
-- 新条目可用 `supersedes` 取代旧条目：旧条目置为「已被取代」并保留可查，不做物理删除。
+- `lesson`、`context` 提交后立即生效；`constraint`、`rule` 提交后进入待确认，由项目负责人或提案 Agent 的所属自然人确认后生效。两者共用同一条提交入口。
+- 确认留痕区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代所属自然人确认），后者记录 Agent、所属自然人、时间与确认原话，证据不足时拒绝。
+- 新条目可用 `supersedes` 取代旧条目：旧条目置为「已被取代」并保留可查，不做物理删除。完全相同内容的生效中或待确认记忆不再重复入库。
 - 接取迭代（`C4 TAKE`）与上报完成（`C4 COMPLETE`）都会返回当时生效的全部记忆，最多 50 条；超过时先按标签在迭代内容中的命中数、再按更新时间截断，不做语义检索。
 
 页面接口：
@@ -413,14 +414,16 @@ python mcp_adapter\selftest.py
 | --- | --- |
 | `GET /api/projects/{project_key}/memories?kind=&status=` | 列表、状态计数与待确认数量 |
 | `POST /api/projects/{project_key}/memories` | 新建记忆（与 C7 同一服务入口） |
-| `POST /api/memories/{memory_no}/confirm` | 负责人确认待确认提案 |
-| `POST /api/memories/{memory_no}/reject` | 负责人驳回，须写原因 |
+| `POST /api/memories/{memory_no}/confirm` | 项目负责人或提案所属自然人确认待确认提案 |
+| `POST /api/memories/{memory_no}/reject` | 项目负责人或提案所属自然人驳回，须写原因 |
 | `GET /api/projects/{project_key}/progress-overview` | 读取进度概览（读取时刷新快照） |
 | `PUT /api/projects/{project_key}/progress-overview` | 维护三项人工字段 |
 
-### C7 记忆提案
+### C7 项目记忆
 
-`POST /commands/c7`
+`POST /commands/c7`，按 `action` 分派。
+
+**PROPOSE（默认）**
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
@@ -432,7 +435,24 @@ python mcp_adapter\selftest.py
 | `supersedes` | 否 | 被取代的旧记忆编号 |
 | `idempotency_key` | 是 | 幂等键 |
 
-返回：`memory`（含 `memory_no`、`kind_label`、`status_label`、`author`、`owner`、`supersedes_no`、`superseded_by_no` 等）、`effective`、`requires_confirmation`、`pending_count`、`superseded`、`will_supersede`。
+返回：`memory`（含 `memory_no`、`kind_label`、`status_label`、`author`、`owner`、`supersedes_no`、`superseded_by_no` 等）、`effective`、`requires_confirmation`、`pending_count`、`superseded`、`will_supersede`。已存在完全相同内容的生效中或待确认记忆时返回 `MEMORY_DUPLICATE`，不重复入库。
+
+**LIST**：可选 `kind`、`status`，只读返回清单与计数，用于评估前读取现有记忆。
+
+**EVALUATE**：`iteration_no`、`decision`（`UPDATED` / `SKIPPED`）、`reason`、`memory_nos`。迭代为研发完成或已发布时可用。`UPDATED` 须列出本轮新增或更新的记忆编号；`SKIPPED` 须写明不更新原因。每个迭代一条最新结论（`iteration_memory_reviews`），审计另记每次变更。
+
+**CONFIRM**：`memory_no`、`owner_confirmed=true`、`owner_confirmation_note`。只能由提案 Agent 代其所属自然人确认，审计记为 `AGENT_PROXY`，记录 Agent、所属自然人、时间与原话；证据不足返回 `MEMORY_CONFIRMATION_REQUIRED`。
+
+### 完成后的共享记忆评估
+
+`C4 CONFIRM` 与 `C4 COMPLETE` 的响应都带 `memory_review`：
+
+- `required`：为 `true` 表示该迭代尚未记录评估；
+- `basis`：本轮条目、迭代内新增数、评审期间范围变更、完成报告字数与缺节、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项；
+- `instruction` / `next`：明确要求提案、确认或留痕的具体命令；
+- `status`：`PENDING` / `UPDATED` / `SKIPPED`，迭代详情「共享记忆评估」卡片同步展示。
+
+未评估的迭代在界面显示「待评估」；决定不更新时必须在 `C7 EVALUATE` 写明原因，便于回溯本轮为何没有产生记忆。
 
 ### 进度概览
 

@@ -106,7 +106,7 @@ COMMAND_NAMES = {
     "C4": "执行迭代",
     "C5": "迭代条目登记",
     "C6": "更新进展说明",
-    "C7": "记忆提案",
+    "C7": "项目记忆",
     "C8": "使用教程",
     "C9": "反馈清单查询",
     "C10": "需求/BUG 清单查询",
@@ -130,6 +130,14 @@ MEMORY_STATUS_LABELS = {
     "active": "生效中",
     "superseded": "已被取代",
     "rejected": "已驳回",
+}
+
+# 迭代完成后的共享记忆评估结论：PENDING 表示尚未评估（无留痕记录）。
+MEMORY_REVIEW_DECISIONS = ("UPDATED", "SKIPPED")
+MEMORY_REVIEW_STATUS_LABELS = {
+    "PENDING": "待评估",
+    "UPDATED": "已评估·已更新",
+    "SKIPPED": "已评估·不更新",
 }
 
 # 迭代完成报告固定六节骨架；缺节只提示、不拦截。
