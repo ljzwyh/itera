@@ -8,7 +8,7 @@ name: itera
 
 services:
   itera:
-    image: itera:1.3.0
+    image: itera:1.3.6
     container_name: itera
     restart: unless-stopped
     ports:
