@@ -2,9 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-产品依据：`2026-11-15/intelligent-iteration-system/outputs/智能迭代系统-产品方案（PRD）-v3.5.html`（含 7.9 节 MCP 薄适配层边界）。
-
-当前正式版本：**1.3.1**（Docker 镜像 `itera:1.3.1`，同源别名 `itera:latest`；取消指定评审人，任意具备评审权限的成员可评审，草案与待评审阶段可追加池内条目，新增 `C4 SUBMIT_REVIEW` / `C4 ADD_ITEMS`，并记录实际评审人 `reviewed_by_member_id`）。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.4.0**（首个公开发布版本），镜像 `ljz89922771/itera:1.4.0`。1.4.0 包含：研发完成收口为「执行主理提交报告草稿 + 责任主理确认」的单次状态变更与逐条实现差异；`C4 RELEASE` 支持负责人明确确认后由 Agent 代发布；`C13` 内容修改与版本回退、`C14` 未读通知查询；成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -13,7 +11,7 @@
 - 前端：原生 HTML / CSS / JavaScript 单页应用，无需构建
 - Agent 接入：HTTP 内核 + MCP 薄适配层（MCP Python SDK）
 
-选择理由：部署只需 Python 环境与一个进程；SQLite 单机可跑、可直接备份；团队熟悉 Python，排障成本低。
+选择理由：部署只需一个容器或 Python 进程；SQLite 单机可跑、可直接备份；依赖少，维护与排障成本低。
 
 ## 目录结构
 
@@ -23,56 +21,89 @@
 ├── seed_demo.py                # 初始化演示数据
 ├── demo_flow.py                # 完整链路演示脚本
 ├── requirements.txt
+├── docker-compose.yml          # 单机 / 测试环境（宿主机 8080 → 容器 8000）
+├── docker-compose.prod.yml     # NAS 生产部署模板（Docker Hub 镜像、超管账号、数据卷、健康检查）
+├── Dockerfile                  # 单容器镜像：内核 + 前端 + 远程 /mcp 端点
 ├── backend/app/
 │   ├── main.py                 # FastAPI 应用、静态资源、错误处理
-│   ├── config.py               # 路径与环境变量（不含绝对路径）
+│   ├── config.py               # 路径、环境变量与版本号
 │   ├── schema.sql              # SQLite 表结构
-│   ├── auth.py                 # 会话 / Agent 凭据 / 权限
+│   ├── auth.py                 # 会话 / Agent 凭据 / 权限收口
 │   ├── constants.py            # 状态、角色、命令中文名
-│   ├── presenters.py           # 对外数据形状
+│   ├── presenters.py           # 对外数据形状与可用操作
 │   ├── store.py                # 查询、审计、通知、提醒扫描
+│   ├── mcp_remote.py           # 远程 Streamable HTTP MCP 端点
 │   ├── services/
 │   │   ├── pools.py            # 两级池、评估、转正、结案
-│   │   ├── iterations.py       # 迭代状态机、评审、执行、完成、发布
-│   │   └── memory.py           # 项目记忆分权生效、取代、概览快照派生
+│   │   ├── iterations.py       # 迭代状态机、评审、执行、确认、发布
+│   │   ├── memory.py           # 项目记忆分权生效、取代、概览快照派生
+│   │   ├── versions.py         # 需求/BUG/反馈正文版本、回退与保留策略
+│   │   ├── images.py           # 截图存储、缩略图与签名链接
+│   │   ├── projects_admin.py   # 项目、成员进出与执行主理处置
+│   │   ├── system.py           # 账号、组织单位与系统日志
+│   │   └── agent_docs.py       # Agent 文档同源生成与下载包
 │   └── routers/
 │       ├── core.py             # 登录、项目、成员、设置、审计、通知
 │       ├── pools.py            # 反馈与需求/BUG 池接口
 │       ├── iterations.py       # 迭代接口
 │       ├── memory.py           # 项目记忆与进度概览接口
+│       ├── images.py           # 图片上传、访问与缩略图
+│       ├── system.py           # 系统管理接口
 │       ├── commands.py         # C1–C14 Agent 命令
-│       └── public.py           # 公开反馈页与提交接口
+│       └── public.py           # 公开反馈页、Agent 文档与下载
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
-│   └── assets/app.{css,js}
+│   └── assets/app.{css,js}     # 页面与交互（含全站统一分页控件）
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（十三个工具，本地 stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（十四个工具，stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
-│   ├── mcp_config.local.example.json  # 本地 stdio 模式配置模板
+│   ├── mcp_config.local.example.json  # stdio 模式配置模板
 │   └── requirements.txt
 ├── docs/
-│   ├── deployment-docker.md                    # Docker 部署（正式版 1.3.1 / NAS 通用）
-│   ├── fnos-deploy.md                          # 飞牛 fnOS 部署（导入、反代、备份升级）
+│   ├── deployment-docker.md                    # Docker 部署与升级（NAS 通用）
+│   ├── fnos-deploy.md                          # 飞牛 fnOS 部署（拉取、反代、备份升级）
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
 │   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
 │   ├── agent-usage.md                          # 使用教程（按场景组织，技术细节见页尾速查表）
 │   └── agent-troubleshooting.md                # 故障排查（拒绝码按场景归类）
-└── storage/                    # 运行时生成：itera.db、uploads/、凭据文件
+└── storage/                    # 运行时生成：itera.db、uploads/、凭据与图片签名密钥
 ```
 
 ## 环境要求
 
-- Python 3.11 及以上（开发验证使用 3.13）
-- Windows / Linux / macOS 均可；命令示例以 PowerShell 为主
+- Docker 20.10 及以上（推荐），或 Python 3.11 及以上
+- Windows / Linux / macOS 均可；命令示例以 shell 为主，Windows 下使用等价命令
 
 ## 安装与启动
 
-```powershell
-# 1. 创建虚拟环境
+### 方式一：Docker（推荐）
+
+```bash
+docker run -d --name itera \
+  -p 8080:8000 \
+  -v itera-data:/data \
+  -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
+  -e ITERA_SEED_DEMO=1 \
+  ljz89922771/itera:1.4.0
+```
+
+或用仓库内的 compose 文件：
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+浏览器打开 `http://<服务器地址>:8080`。直接 `docker run` 时数据保存在 `itera-data` 卷中；仓库内 compose 默认绑定 `./data` 目录，两种方式都不会因删除容器而丢失数据。生产部署与数据卷配置见 [deployment-docker.md](docs/deployment-docker.md)。
+
+### 方式二：源码运行
+
+```bash
+# 1. 创建并激活虚拟环境
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
 
 # 2. 安装依赖
 pip install -r requirements.txt
@@ -88,10 +119,8 @@ python run.py
 
 如需让局域网或其它机器访问：
 
-```powershell
-$env:ITERA_HOST = "0.0.0.0"
-$env:ITERA_PORT = "8000"
-python run.py
+```bash
+ITERA_HOST=0.0.0.0 ITERA_PORT=8000 python run.py
 ```
 
 ### 环境变量
@@ -102,7 +131,13 @@ python run.py
 | `ITERA_PORT` | `8000` | 监听端口 |
 | `ITERA_DATA_DIR` | `<项目根>/storage` | 数据目录 |
 | `ITERA_DB_PATH` | `<数据目录>/itera.db` | SQLite 文件 |
-| `ITERA_UPLOAD_DIR` | `<数据目录>/uploads` | 反馈截图 |
+| `ITERA_UPLOAD_DIR` | `<数据目录>/uploads` | 截图存储目录 |
+| `ITERA_IMAGE_SIGNING_KEY_PATH` | `<数据目录>/.image-signing-key` | 图片签名密钥文件 |
+| `ITERA_PUBLIC_URL` | 空 | 对外访问基址，用于生成签名图片链接；生产环境必须设为实际域名，未配置或为 localhost 时启动会告警 |
+| `ITERA_INTERNAL_URL` | 空 | 远程 MCP 转发到自身内核实用的地址，容器内一般为 `http://127.0.0.1:8000` |
+| `ITERA_SEED_DEMO` | 容器默认 `1` | 容器启动时数据库不存在则自动写入演示数据；生产环境设为 `0` |
+| `ITERA_MAX_IMAGES` | `6` | 单条反馈/条目最多图片数（单张不超过 10MB） |
+| `ITERA_IMAGE_THUMB_EDGE` | `1600` | 缩略图长边像素上限，体积控制在 300KB 以内 |
 | `ITERA_SESSION_TTL_HOURS` | `12` | 登录会话有效期 |
 | `ITERA_SUPER_ADMIN_USERNAME` | 空 | 系统超管登录账号；每次启动按环境变量同步（同账号升级，不重复建号） |
 | `ITERA_SUPER_ADMIN_PASSWORD` | 空 | 超管密码；每次启动按环境变量同步到既有超管账号（至少 6 位） |
@@ -126,17 +161,17 @@ python run.py
 - 9 条需求/BUG 池条目（含 2 条信息不足）
 - 5 条项目记忆（1 条背景、2 条教训其中 1 条已被取代、1 条待确认约束、1 条待确认规则）
 - 1 份项目进度概览（人工三项已填写）
-- 1 个绑定王涛的 Agent「研发 Agent」
+- 1 个绑定演示执行成员的 Agent「研发 Agent」
 - Agent 凭据：`client_id = agt_demo001`，`token = agt_demo001.itera-demo-secret`
-  （同时写入 `storage/demo-agent-token.txt`）
+  （同时写入数据目录下的 `demo-agent-token.txt`）
 
-公开反馈入口：<http://127.0.0.1:8000/f/DEMO>（也可在「成员与设置」页复制；旧路径 `/feedback/DEMO` 仍可访问）。
+公开反馈入口：`http://<访问地址>/f/DEMO`（也可在「项目配置 → 公开反馈」页复制；旧路径 `/feedback/DEMO` 仍可访问）。
 
 ### 重置演示数据
 
-```powershell
-Remove-Item storage\itera.db -Force -ErrorAction SilentlyContinue
-Remove-Item storage\uploads -Recurse -Force -ErrorAction SilentlyContinue
+```bash
+rm -f storage/itera.db
+rm -rf storage/uploads
 python seed_demo.py
 ```
 
@@ -161,8 +196,8 @@ python demo_flow.py
 9. Agent `C4` 接取迭代，取得任务包、生效记忆与进度概览
 10. Agent `C5` 登记条目：新建条目，或传 `item_no` 把池中已有条目加入本轮（执行中加入记为临时加入）
 11. Agent `C6` 更新一句话进展
-12. 所属自然人在会话中明确确认研发验收完成，Agent `C4 CONFIRM` 代其确认（审计记为 `AGENT_PROXY`，含 Agent、所属人与确认时间）；也可由所属自然人在界面本人确认（记为 `HUMAN`）
-13. 执行主理（或其 Agent）用 `C4 SUBMIT_REPORT` 提交完整 Markdown 完成报告、逐条实现差异与更新说明草稿；随后责任主理在界面确认，或用 `C4 CONFIRM` 代确认，迭代进入待发布（唯一一次状态变更）
+12. 执行主理（或其 Agent）用 `C4 SUBMIT_REPORT` 提交完整 Markdown 完成报告、逐条实现差异与更新说明草稿（不改状态）
+13. 责任主理在界面确认研发完成，或其 Agent 在所属自然人明确确认后用 `C4 CONFIRM` 代确认——这是全流程唯一一次状态变更，报告定稿、迭代进入待发布
 14. 项目管理员发布（本人操作，或在负责人明确确认后由 Agent 代发布），迭代闭环
 15. 项目管理员追加一次报告修订（原文保留，追加修订记录）
 16. 校验项目当前无执行中迭代，概览已随发布刷新
@@ -177,25 +212,27 @@ python demo_flow.py
 - **迭代详情**：查看计划内与临时加入条目、逐条实现差异、一句话进展、Markdown 完成报告（渲染 + 下载原文 + 追加修订）、更新说明（一键复制纯文本）。迭代列表标识是否已附报告。
 - **迭代反馈页**：成员在迭代执行中手动登记条目（独立入口，不经过 C5）。
 - **项目记忆**：进度概览（自动派生 + 三项人工字段）、记忆条目列表与筛选、新建记忆、负责人确认/驳回待确认提案；侧栏徽标显示待确认数量。
-- **成员与设置**：新建项目、项目策略版本、成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、审计日志、公开反馈入口；项目设置可独立开关 Agent 代评审、代确认与创建者自评审。
-- **Agent 接入**：侧栏「Agent 接入」是统一入口，用页签切换「接入教程 / 使用教程 / 故障排查」三页；三页各自独立成文、各自可下载 Markdown。
+- **成员管理**（独立侧栏页）：自然人成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、历史成员进出流水。
+- **项目配置**（独立侧栏页）：基础配置（项目信息、访问模式、Agent 代操作与创建者自评审开关）、公开反馈（入口链接与签名密钥）、操作日志、危险操作（归档/恢复）四个子页签。
+- **系统管理**（系统管理员可见）：账号与组织单位、项目新增与归档恢复、负责人指派、成员派遣与移出、执行主理缺失处置、系统日志；账号删除与归档项目彻底删除仅超级管理员可操作。
+- **使用手册**：侧栏「使用手册」是统一入口，用页签切换「接入教程 / 使用教程 / 故障排查」三页；三页各自独立成文、各自可下载 Markdown。
 
 ### 新建项目
 
-项目管理员可在左侧「当前项目」下方或「成员与设置」页顶部点击「＋ 新建项目」：
+项目由系统管理员在「系统管理 → 项目管理」创建，并必须指定一位项目负责人；负责人默认获得项目管理员角色，参与成员派遣时不带角色，由负责人后续分配。
 
-- 填写项目名称与项目标识（2-32 位小写字母、数字或连字符，全系统唯一，创建后不可修改；格式不符返回 `INVALID_PROJECT_KEY`，重复返回 `PROJECT_KEY_TAKEN`）。
-- 系统自动生成公开反馈页 `http://<地址>/f/<项目标识>`，并写入默认设置：创建者为项目管理员、策略版本 v1。
-- 创建后可直接添加自然人成员、为成员签发 Agent 凭据，并从零走通「提交反馈 → 转正 → 建迭代」。演示项目 `DEMO` 不受影响。
+- 填写项目名称（不超过 60 字）与项目标识（2-32 位小写字母、数字或连字符，全系统唯一，创建后不可修改；重复返回 `PROJECT_KEY_TAKEN`）。
+- 系统自动生成公开反馈页 `http://<地址>/f/<项目标识>`，并写入默认设置：负责人为该项目的项目管理员、策略版本 v1、访问模式为关闭。
+- 创建后由负责人分配角色、签发 Agent 凭据，并从零走通「提交反馈 → 转正 → 建迭代」。演示项目 `DEMO` 不受影响。
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/projects` | 新建项目，`{name, project_key}`；仅任一项目的管理员可调用 |
+| `POST /api/projects` | 新建项目，`{name, project_key, owner_account_id, participant_account_ids}`；仅系统管理员可调用 |
 | `GET /api/projects/{project_key}/agent-executions` | 负责人查看名下所有 Agent 正在执行的迭代（管理员可见全部） |
 
-### 项目设置与评审
+### 项目配置与评审
 
-「成员与设置」页的项目配置包含四个相互独立的开关：
+「项目配置 → 基础配置」包含四个相互独立的开关：
 
 - `allow_iteration_review_proxy`（Agent 代评审，默认允许）：开启后，评审人所属自然人在会话中明确确认，Agent 可用 `C4 REVIEW` 代提交评审结论（`APPROVE` / `REJECT`）。当评审需要完全独立、或团队要求评审必须本人操作时关闭。
 - `allow_completion_confirm_proxy`（Agent 代确认，默认允许）：开启后，责任主理所属自然人在会话中明确确认，Agent 可用 `C4 CONFIRM` 代确认研发完成。确认前须已有六节齐全的完成报告；当验收必须本人逐项确认、或合规要求本人留痕时关闭。
@@ -206,6 +243,20 @@ python demo_flow.py
 
 评审、确认与发布都区分来源：自然人本人点击记为 `HUMAN`；Agent 代提交记为 `AGENT_PROXY`，并记录 Agent、所属自然人、时间与确认表述。实际评审人写入 `reviewed_by_member_id`（Agent 代评审记所属自然人），评审记录额外用 `self_review` 标识评审人是否为迭代创建人本人，与 `HUMAN` / `AGENT_PROXY` 并存。代评审须显式传 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，否则返回 `REVIEW_CONFIRMATION_REQUIRED`；代发布须显式传 `owner_confirmed=true` 且 `owner_confirmation_note` 非空，否则返回 `RELEASE_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。
 
+### 成员、账号与项目治理
+
+- 自然人账号由系统管理员创建；成员派遣与移出仅系统管理员可操作，项目负责人只负责本项目内的角色分配与停用/启用。
+- 角色包括项目负责人（项目管理员）、需求管理员、评审人、执行成员、观察者；Agent 只能被授予需求管理员、评审人、执行成员、观察者，且不得超过其所属自然人的角色。角色分配弹窗会为每个角色附一句话权限说明。
+- 停用与移出是两种独立操作：项目内停用后成员仍在列表中、保留角色，但无法访问该项目或执行项目命令，可随时启用；移出后成员完全退出项目、不再出现在成员列表，名下 Agent 凭据同步失效，历史署名与审计保留。账号级停用由系统管理员操作，被停用账号无法登录。
+- 每次「进入 → 退出」都会写入成员进出流水，「成员管理 → 历史成员」可查看移出时的身份、角色与名下 Agent 快照，仅项目负责人及以上可见。
+- 超管与子管理员负责系统级人事与项目分配，不参与项目内角色与内容；子管理员不能删除账号、不能分配或移除子管理员身份，超管账号对所有子管理员不可操作。
+- 删除账号不可恢复：名下 Agent 一并删除，其负责的项目由超管接管；历史字段显示为「原名称（已删除）」，不可点击。若其 Agent 正在执行迭代，迭代标记为「执行主理已缺失」，由系统管理员指派本项目内具备执行权限的新主理或中止，两种操作均写入审计。
+- 项目归档后整体只读：公开反馈页、提交接口与签名图片链接返回 410，Agent 命令与所有写操作返回 `PROJECT_ARCHIVED`；数据、成员关系与上传文件全部保留，可随时恢复。归档与恢复仅系统管理员可操作，均需二次确认并写入审计。
+
+### 列表分页
+
+所有列表视图统一服务端分页：每页默认 20 条、上限 100 条；筛选条件变化时回到第 1 页，翻页保留筛选状态。分页条固定位于表格下方，左侧计数、右侧翻页按钮。选择器类长列表只提供搜索，不做分页。
+
 ### 规模约束
 
 - 不设条目数量上下限，条目规模由人与 Agent 自行判断；系统不代裁条目。
@@ -213,10 +264,10 @@ python demo_flow.py
 
 ## Agent 接入
 
-界面「Agent 接入」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
+界面「使用手册」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
-- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C12 命令、参数与典型流程压缩在页尾速查表。
+- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C14 命令、参数与典型流程压缩在页尾速查表。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c8_usage_guide` 即可验证连通并取回教程与身份环境回显。
@@ -230,7 +281,7 @@ python demo_flow.py
 - `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，将在 1.5.0 移除。
 - `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
 - `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、时间与确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
-- 权限判定仍以负责人是否为本项目成员为准；「成员与设置」页可查看名下 Agent 正在执行的迭代。
+- 权限判定仍以负责人是否为本项目成员为准；「成员管理」页可查看名下 Agent 正在执行的迭代。
 
 MCP 配置获取：
 
@@ -261,8 +312,10 @@ Content-Type: application/json
 | C10 | 需求/BUG 清单查询 | `GET /commands/c10/workitems` | 只读；按编号取详情，或按类型/状态/关键字/迭代筛选并分页 |
 | C11 | 反馈代提交 | `POST /commands/c11/feedback` | 成员经 Agent 提反馈到问题反馈池；三要素必填，来源记为 Agent 与其所属自然人 |
 | C12 | 需求/BUG 代提交 | `POST /commands/c12/workitems` | 需求管理员/项目管理员经 Agent 提需求或 BUG；三要素必填，可带截图（规则同 C5） |
+| C13 | 内容修改与回退 | `POST /commands/c13` | 修改需求/BUG/反馈正文与属性，生成版本并留痕；只能改自己创建的内容，管理角色可改本项目全部内容 |
+| C14 | 通知查询 | `GET /commands/c14/notifications` | 只读本人未读通知，游标分页（`before_id`，单次最多 50 条），返回即标为已读，不影响所属自然人 |
 
-除 `C4 LIST`、`C8`、`C9`、`C10` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
+除 `C4 LIST`、`C8`、`C9`、`C10`、`C14` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
 `C4 SUBMIT_REPORT` 的完成报告字段（草稿，不改状态）：
 
@@ -305,6 +358,14 @@ Content-Type: application/json
 ```
 
 `report_markdown` 也可传 `{ "markdown": "..." }` 对象；旧字段 `completion_report` 仍兼容。报告为空或格式非法返回 `INVALID_REPORT`，迭代不在执行中返回 `ITERATION_CLOSED`。返回中给出 `has_report`、`report_chars`、`missing_sections` / `warnings`（所缺节名数组）、`report_url` 与 `report_download_url`。
+
+#### C13 内容修改与版本历史
+
+`POST /commands/c13`，`{kind, target_no, changes, idempotency_key}`：`kind` 为 `REQ` / `BUG` / `FEEDBACK`，`changes` 为白名单字段。只能修改自己创建的内容，需求管理员或项目负责人可修改本项目全部内容；越权返回 `FORBIDDEN`。每次修改生成新版本，保留最近 5 次历史版本并始终保留初始版本，可通过 `GET /api/work-items/{item_no}/versions`、`GET /api/feedback/{feedback_no}/versions` 查看，用对应 `.../versions/{version_no}/restore` 回退。审计记录操作人、Agent 与所属自然人。
+
+#### C14 通知查询
+
+`GET /commands/c14/notifications?before_id=&limit=`：只返回本 Agent 的未读通知，按时间倒序，单次最多 50 条；返回的条目在同一事务内标记为已读，未读数单独统计，`has_more` 与 `next_before_id` 用于继续翻页。Agent 读取不影响所属自然人的未读状态。
 
 ### 方式二：通过 MCP 薄适配层
 
@@ -357,7 +418,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-十三个工具：
+十四个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -384,15 +445,15 @@ python mcp_adapter\selftest.py
 
 也可以通过环境变量覆盖自测使用的服务地址与 token：
 
-```powershell
-$env:ITERA_SERVER_URL = "http://127.0.0.1:8000"
-$env:ITERA_AGENT_TOKEN = "agt_demo001.itera-demo-secret"
-python mcp_adapter\selftest.py
+```bash
+ITERA_SERVER_URL=http://127.0.0.1:8000 \
+ITERA_AGENT_TOKEN=agt_demo001.itera-demo-secret \
+python mcp_adapter/selftest.py
 ```
 
 ## 迭代完成报告
 
-完成报告是内部 Markdown 文档，由执行主理通过 `C4 SUBMIT_REPORT`（或界面「提交完成报告」）先提交草稿，责任主理 `C4 CONFIRM`（或界面确认）时定稿并进入待发布；系统负责接收、存储、渲染与原文下载。报告与外部短文案「更新说明」分开，字段不串用。
+完成报告是项目内的 Markdown 文档，由执行主理通过 `C4 SUBMIT_REPORT`（或界面「提交完成报告」）先提交草稿，责任主理 `C4 CONFIRM`（或界面确认）时定稿并进入待发布；系统负责接收、存储、渲染与原文下载。报告与外部短文案「更新说明」分开，字段不串用。
 
 - **固定六节骨架**：迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险。确认与发布前必须六节齐全，缺节返回 `COMPLETION_REPORT_INCOMPLETE`；正文长度不设门槛。
 - **草稿可覆盖、定稿不改写**：草稿存在 `iterations.completion_report`（`{markdown, chars, missing_sections, draft, submitted_by, submitted_at, release_note_draft}`），重复提交覆盖上一版；确认时置 `draft=false` 并写入 `confirmed_by/confirmed_at`。确需更正时追加修订记录（`iteration_report_revisions`：修订人、时间、差异说明、修订后全文），原文保持不变，状态不变。
@@ -474,9 +535,9 @@ python mcp_adapter\selftest.py
 
 ## 数据与备份
 
-- 全部业务数据在 `storage/itera.db`，截图在 `storage/uploads/`。
-- 备份时停止进程后复制 `storage/` 即可；恢复时放回原位置。
-- SQLite 已启用 WAL 与外键约束，单进程部署即可满足当前规模。
+- 全部业务数据在 `storage/itera.db`，截图在 `storage/uploads/`，图片签名密钥为数据目录下的 `.image-signing-key`。
+- 备份时停止进程后复制整个数据目录（默认 `storage/`，Docker 部署为挂载卷）即可；恢复时放回原位置。
+- SQLite 已启用 WAL 与外键约束，单进程部署即可满足当前规模；归档项目不删除任何业务数据、成员关系与上传文件。
 
 ## 说明
 
