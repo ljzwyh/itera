@@ -79,9 +79,41 @@ async def validation_handler(request: Request, exc: RequestValidationError):
     )
 
 
+# 自然人接口对 Agent 凭据的合理例外：登录、公开入口、健康检查与文档。
+AGENT_API_EXEMPT_PREFIXES = ("/api/auth/login", "/api/auth/logout", "/api/public/",
+                             "/api/health", "/api/docs", "/api/openapi.json")
+
+
+def _looks_like_agent_token(token: str) -> bool:
+    """Agent 凭据形如 client_id.secret，且不是自然人会话 token。"""
+    return "." in token and not token.startswith("sess_")
+
+
+@app.middleware("http")
+async def reject_agent_credentials_on_natural_api(request: Request, call_next):
+    """统一边界：Agent 凭据只能走命令接口与 MCP，/api 写接口一律返回专门错误码。"""
+    path = request.url.path
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and path.startswith("/api/"):
+        if not path.startswith(AGENT_API_EXEMPT_PREFIXES):
+            authorization = request.headers.get("authorization") or ""
+            if authorization.lower().startswith("bearer "):
+                token = authorization[7:].strip()
+                if _looks_like_agent_token(token):
+                    return JSONResponse(
+                        status_code=403,
+                        content={"ok": False, "error": {
+                            "code": "AGENT_CREDENTIAL_NOT_ALLOWED",
+                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C14 命令接口或 MCP",
+                            "details": {"use": ["C1–C14", "/commands/*", "/mcp"]},
+                        }},
+                    )
+    return await call_next(request)
+
+
 @app.get("/api/health")
 def health():
-    return {"ok": True, "data": {"status": "ok", "time": utcnow(), "service": "itera"}}
+    # 版本号随健康检查下发，前端据此展示，不依赖前端硬编码。
+    return {"ok": True, "data": {"status": "ok", "time": utcnow(), "service": "itera", "version": APP_VERSION}}
 
 
 app.include_router(core.router)

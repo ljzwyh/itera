@@ -54,6 +54,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # 账号被彻底删除后，成员记录保留为历史墓碑，deleted_at 用于展示「原名称（已删除）」。
     if "deleted_at" not in member_columns:
         conn.execute("ALTER TABLE members ADD COLUMN deleted_at TEXT")
+    # 本次加入时间：重新派遣时刷新，历史流水据此区分多次「进入 → 退出」。
+    if "joined_at" not in member_columns:
+        conn.execute("ALTER TABLE members ADD COLUMN joined_at TEXT")
+        conn.execute("UPDATE members SET joined_at = created_at")
 
     system_audit_columns = {row["name"] for row in conn.execute("PRAGMA table_info(system_audit_logs)")}
     # 审计操作人保存写入时的显示名快照，账号删除后仍能显示「原名称（已删除）」。
@@ -77,6 +81,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_iteration_review_proxy INTEGER NOT NULL DEFAULT 1")
     if "allow_completion_confirm_proxy" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_completion_confirm_proxy INTEGER NOT NULL DEFAULT 1")
+    # 代发布与代确认同口径：默认允许项目负责人所属 Agent 在其明确确认后发布会话。
+    if "allow_release_proxy" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_release_proxy INTEGER NOT NULL DEFAULT 1")
     # 默认禁止创建者自评审；开启后允许创建人把自己指定为评审人。
     if "allow_self_review" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_self_review INTEGER NOT NULL DEFAULT 0")
@@ -85,9 +92,45 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
     if "creator_member_id" not in feedback_columns:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN creator_member_id INTEGER REFERENCES members(id)")
+    for column in ("submit_channel", "subject_type"):
+        if column not in feedback_columns:
+            conn.execute(f"ALTER TABLE feedbacks ADD COLUMN {column} TEXT")
+    if "subject_owner_member_id" not in feedback_columns:
+        conn.execute("ALTER TABLE feedbacks ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)")
     item_columns = {row["name"] for row in conn.execute("PRAGMA table_info(work_items)")}
     if "submitter_account_id" not in item_columns:
         conn.execute("ALTER TABLE work_items ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
+    for column in ("submit_channel", "subject_type"):
+        if column not in item_columns:
+            conn.execute(f"ALTER TABLE work_items ADD COLUMN {column} TEXT")
+    if "subject_owner_member_id" not in item_columns:
+        conn.execute("ALTER TABLE work_items ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)")
+
+    iteration_item_columns = {row["name"] for row in conn.execute("PRAGMA table_info(iteration_items)")}
+    for column in ("submit_channel", "subject_type"):
+        if column not in iteration_item_columns:
+            conn.execute(f"ALTER TABLE iteration_items ADD COLUMN {column} TEXT")
+    if "subject_owner_member_id" not in iteration_item_columns:
+        conn.execute(
+            "ALTER TABLE iteration_items ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)"
+        )
+    # 实施差异：加入迭代时保存需求原样快照，提交完成报告时逐条登记「一致 / 差异」。
+    if "baseline" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN baseline TEXT")
+    if "source_changed" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN source_changed INTEGER NOT NULL DEFAULT 0")
+    if "source_change_fields" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN source_change_fields TEXT NOT NULL DEFAULT '[]'")
+    if "impl_diff" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN impl_diff TEXT")
+    if "impl_diff_note" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN impl_diff_note TEXT")
+    if "impl_diff_at" not in iteration_item_columns:
+        conn.execute("ALTER TABLE iteration_items ADD COLUMN impl_diff_at TEXT")
+    if "impl_diff_by_member_id" not in iteration_item_columns:
+        conn.execute(
+            "ALTER TABLE iteration_items ADD COLUMN impl_diff_by_member_id INTEGER REFERENCES members(id)"
+        )
 
     iteration_columns = {row["name"] for row in conn.execute("PRAGMA table_info(iterations)")}
     if "strategy_version" not in iteration_columns:
@@ -100,6 +143,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_owner_member_id INTEGER REFERENCES members(id)")
     if "completion_confirm_note" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN completion_confirm_note TEXT")
+    # 发布留痕：区分负责人本人发布与 Agent 代发布，并记录 Agent、所属自然人与确认表述。
+    if "release_mode" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN release_mode TEXT")
+    if "release_agent_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN release_agent_member_id INTEGER REFERENCES members(id)")
+    if "release_owner_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN release_owner_member_id INTEGER REFERENCES members(id)")
+    if "release_confirmation_note" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN release_confirmation_note TEXT")
     # 评审留痕：区分本人评审与 Agent 代评审，并记录 Agent、所属自然人与确认表述。
     if "review_mode" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_mode TEXT")
@@ -120,6 +172,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN executor_missing_at TEXT")
     if "executor_missing_reason" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN executor_missing_reason TEXT")
+    # 执行主理模型：责任主理是自然人，实际执行者可以是本人或名下 Agent，建议 Agent 可为空。
+    responsible_added = "responsible_member_id" not in iteration_columns
+    if responsible_added:
+        conn.execute("ALTER TABLE iterations ADD COLUMN responsible_member_id INTEGER REFERENCES members(id)")
+    if "suggested_agent_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN suggested_agent_member_id INTEGER REFERENCES members(id)")
+    # 提交通道、主体类型与 Agent 所属自然人：服务端按鉴权结果判定，历史数据留空表示通道未知。
+    if "submit_channel" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN submit_channel TEXT")
+    if "subject_type" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN subject_type TEXT")
+    if "subject_owner_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)")
+    if responsible_added:
+        _backfill_iteration_responsible(conn)
+    # 发布动作会同步终结开发阶段；历史已发布迭代遗留的 READY_RELEASE 在此回填清理，避免仍显示“待发布”。
+    conn.execute("UPDATE iterations SET stage = NULL WHERE status = 'RELEASED' AND stage IS NOT NULL")
     project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
     if "strategy_version" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1")
@@ -136,6 +205,29 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_owner_member_id INTEGER REFERENCES members(id)")
     if "confirm_note" not in memory_columns:
         conn.execute("ALTER TABLE project_memories ADD COLUMN confirm_note TEXT")
+    for column in ("submit_channel", "subject_type"):
+        if column not in memory_columns:
+            conn.execute(f"ALTER TABLE project_memories ADD COLUMN {column} TEXT")
+    if "subject_owner_member_id" not in memory_columns:
+        conn.execute(
+            "ALTER TABLE project_memories ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)"
+        )
+
+
+def _backfill_iteration_responsible(conn: sqlite3.Connection) -> None:
+    """按现有执行主理回填责任主理与建议 Agent，只在新增字段时执行一次。
+
+    历史执行主理为 Agent 的，责任主理取其所属人、建议 Agent 为该 Agent；
+    为自然人的，责任主理与实际执行者都是本人；未接取的迭代保持为空。
+    """
+    conn.execute(
+        "UPDATE iterations SET responsible_member_id = COALESCE("
+        "  (SELECT m.owner_member_id FROM members m WHERE m.id = iterations.executor_member_id),"
+        "  executor_owner_member_id, executor_member_id),"
+        "  suggested_agent_member_id = CASE WHEN executor_member_id IN "
+        "    (SELECT id FROM members WHERE kind = 'agent') THEN executor_member_id ELSE NULL END"
+        " WHERE executor_member_id IS NOT NULL"
+    )
 
 
 # 项目审计动作码 → 系统日志动作码：历史回填时按动作与对象匹配操作人。

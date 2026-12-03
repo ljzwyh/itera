@@ -130,6 +130,15 @@ def _parse_bearer(authorization: str | None) -> str:
     return authorization[7:].strip()
 
 
+def entry_channel(request: Request, principal) -> str:
+    """按入口判定提交通道：Agent 命令固定 MCP，内置页面按固定标记记为网页，其余自然人接口记为接口。"""
+    if getattr(principal, "is_agent", False):
+        return "MCP"
+    if str(request.headers.get("x-itera-client") or "").strip().lower() == "web":
+        return "WEB"
+    return "NATURAL_API"
+
+
 def resolve_principal(conn: sqlite3.Connection, token: str, project_key: str | None) -> Principal:
     if "." in token and not token.startswith("sess_"):
         client_id, secret = token.split(".", 1)

@@ -9,6 +9,12 @@ ROLE_EXECUTOR = "executor"
 ROLE_AGENT = "agent_member"
 ROLE_OBSERVER = "observer"
 
+# 项目角色全集、可授予 Agent 的角色（项目负责人身份固定给自然人，不授予 Agent）与系统级角色。
+ALL_PROJECT_ROLES = (ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR,
+                     ROLE_AGENT, ROLE_OBSERVER)
+AGENT_GRANTABLE_ROLES = (ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER)
+SYSTEM_ROLES = ("super_admin", "sub_admin")
+
 ROLE_LABELS = {
     ROLE_ADMIN: "项目负责人",
     ROLE_REQUIREMENT_ADMIN: "需求管理员",
@@ -42,6 +48,7 @@ ITEM_STATUS_LABELS = {
     "SCHEDULED": "已排期",
     "DONE": "已完成",
     "CLOSED": "已关闭",
+    "VOIDED": "已作废",
 }
 
 ITERATION_STATUS_LABELS = {
@@ -67,11 +74,31 @@ SOURCE_LABELS = {
     "ACCOUNT": "账号提交（非成员）",
     "FEEDBACK": "反馈转正",
     "AGENT": "Agent 代提交",
+    # 历史数据兼容：迭代内提交不再写入来源字段，计划内/临时加入改由迭代条目侧标记。
     "ITERATION_MEMBER": "迭代内提交（成员）",
     "ITERATION_AGENT": "迭代内提交（Agent 代提交）",
 }
 
+# 实施差异：完成报告里逐条比对「最终实现」与「需求原文」。
+IMPL_DIFF_LABELS = {"CONSISTENT": "一致", "DIFF": "差异"}
+IMPL_DIFF_PENDING_LABEL = "未填写"
+
 ITEM_TYPE_LABELS = {"REQ": "需求", "BUG": "缺陷"}
+
+# 提交通道与主体类型：服务端按鉴权结果判定，历史数据为空时显示「历史数据（通道未知）」。
+CHANNEL_LABELS = {
+    "WEB": "网页",
+    "NATURAL_API": "自然人接口",
+    "MCP": "MCP",
+    "PUBLIC": "公开入口",
+    "SYSTEM": "系统内部",
+}
+SUBJECT_TYPE_LABELS = {
+    "HUMAN": "自然人",
+    "AGENT": "Agent",
+    "PUBLIC": "公开访客",
+}
+CHANNEL_UNKNOWN_LABEL = "历史数据（通道未知）"
 
 QUADRANT_LABELS = {
     "Q1": "Q1 重要且紧急",
@@ -86,7 +113,9 @@ REASON_LABELS = {
     "NOT_SELECTED": "未入选",
     "PENDING_INFO": "信息不足",
     "DEFERRED": "推迟",
+    "DRAFT_ADDED": "草案追加",
     "SCOPE_ADJUSTED": "评审期间范围调整",
+    "PLAN_OUT": "临时加入",
 }
 
 REJECT_TYPES = [
@@ -112,6 +141,8 @@ COMMAND_NAMES = {
     "C10": "需求/BUG 清单查询",
     "C11": "反馈代提交",
     "C12": "需求/BUG 代提交",
+    "C13": "修改条目内容",
+    "C14": "通知查询",
 }
 
 MEMORY_KINDS = ("constraint", "rule", "lesson", "context")
@@ -140,7 +171,7 @@ MEMORY_REVIEW_STATUS_LABELS = {
     "SKIPPED": "已评估·不更新",
 }
 
-# 迭代完成报告固定六节骨架；缺节只提示、不拦截。
+# 迭代完成报告固定六节骨架；确认与发布前必须齐全。
 REPORT_SECTIONS = (
     ("overview", "迭代概述"),
     ("scope", "范围与条目清单"),

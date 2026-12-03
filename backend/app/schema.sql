@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS projects (
   access_mode TEXT NOT NULL DEFAULT 'CLOSED' CHECK(access_mode IN ('OPEN', 'CLOSED')),
   allow_iteration_review_proxy INTEGER NOT NULL DEFAULT 1,
   allow_completion_confirm_proxy INTEGER NOT NULL DEFAULT 1,
+  allow_release_proxy INTEGER NOT NULL DEFAULT 1,
   allow_self_review INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS members (
   active INTEGER NOT NULL DEFAULT 1,
   removed_at TEXT,
   deleted_at TEXT,
+  joined_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_members_project ON members(project_id);
@@ -95,6 +97,9 @@ CREATE TABLE IF NOT EXISTS feedbacks (
   source TEXT NOT NULL DEFAULT 'PUBLIC',
   submitter_account_id INTEGER REFERENCES accounts(id),
   creator_member_id INTEGER REFERENCES members(id),
+  submit_channel TEXT,
+  subject_type TEXT,
+  subject_owner_member_id INTEGER REFERENCES members(id),
   status TEXT NOT NULL DEFAULT 'RECEIVED',
   close_reason TEXT,
   closed_by INTEGER REFERENCES members(id),
@@ -132,6 +137,9 @@ CREATE TABLE IF NOT EXISTS work_items (
   iteration_id INTEGER,
   creator_member_id INTEGER REFERENCES members(id),
   owner_member_id INTEGER REFERENCES members(id),
+  submit_channel TEXT,
+  subject_type TEXT,
+  subject_owner_member_id INTEGER REFERENCES members(id),
   merged_into TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -193,6 +201,8 @@ CREATE TABLE IF NOT EXISTS iterations (
   review_scope_changes TEXT,
   executor_member_id INTEGER REFERENCES members(id),
   executor_owner_member_id INTEGER REFERENCES members(id),
+  responsible_member_id INTEGER REFERENCES members(id),
+  suggested_agent_member_id INTEGER REFERENCES members(id),
   executor_missing_at TEXT,
   executor_missing_reason TEXT,
   started_at TEXT,
@@ -212,11 +222,18 @@ CREATE TABLE IF NOT EXISTS iterations (
   release_note_generated_by INTEGER REFERENCES members(id),
   release_note_generated_at TEXT,
   release_note_adopted INTEGER NOT NULL DEFAULT 0,
+  release_mode TEXT,
+  release_agent_member_id INTEGER REFERENCES members(id),
+  release_owner_member_id INTEGER REFERENCES members(id),
+  release_confirmation_note TEXT,
   released_by INTEGER REFERENCES members(id),
   released_at TEXT,
   abort_reason TEXT,
   aborted_by INTEGER REFERENCES members(id),
   aborted_at TEXT,
+  submit_channel TEXT,
+  subject_type TEXT,
+  subject_owner_member_id INTEGER REFERENCES members(id),
   created_by INTEGER REFERENCES members(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -230,6 +247,16 @@ CREATE TABLE IF NOT EXISTS iteration_items (
   reason_code TEXT,
   position INTEGER NOT NULL DEFAULT 0,
   is_extra INTEGER NOT NULL DEFAULT 0,
+  baseline TEXT,
+  source_changed INTEGER NOT NULL DEFAULT 0,
+  source_change_fields TEXT NOT NULL DEFAULT '[]',
+  impl_diff TEXT CHECK(impl_diff IN ('CONSISTENT', 'DIFF')),
+  impl_diff_note TEXT,
+  impl_diff_at TEXT,
+  impl_diff_by_member_id INTEGER REFERENCES members(id),
+  submit_channel TEXT,
+  subject_type TEXT,
+  subject_owner_member_id INTEGER REFERENCES members(id),
   added_at TEXT NOT NULL,
   UNIQUE(iteration_id, item_no)
 );
@@ -322,6 +349,9 @@ CREATE TABLE IF NOT EXISTS project_memories (
   source_item_id INTEGER REFERENCES work_items(id),
   author_member_id INTEGER NOT NULL REFERENCES members(id),
   author_owner_member_id INTEGER REFERENCES members(id),
+  submit_channel TEXT,
+  subject_type TEXT,
+  subject_owner_member_id INTEGER REFERENCES members(id),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK(status IN ('pending', 'active', 'superseded', 'rejected')),
   supersedes_id INTEGER REFERENCES project_memories(id),
@@ -370,3 +400,23 @@ CREATE TABLE IF NOT EXISTS project_overviews (
   snapshot_at TEXT,
   updated_at TEXT NOT NULL
 );
+
+-- 成员与 Agent 进出流水：一次「进入 → 退出」记一条，重新加入再退出另记一条。
+CREATE TABLE IF NOT EXISTS member_exit_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  member_id INTEGER,
+  account_id INTEGER,
+  account_username TEXT,
+  name TEXT NOT NULL,
+  roles TEXT NOT NULL DEFAULT '[]',
+  agents TEXT NOT NULL DEFAULT '[]',
+  iterations TEXT NOT NULL DEFAULT '[]',
+  exit_mode TEXT NOT NULL CHECK(exit_mode IN ('REMOVED', 'ACCOUNT_DELETED')),
+  joined_at TEXT,
+  left_at TEXT NOT NULL,
+  operator_account_id INTEGER,
+  operator_name TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_member_exits_project ON member_exit_records(project_id, left_at);
