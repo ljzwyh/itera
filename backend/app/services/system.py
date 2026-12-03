@@ -13,6 +13,7 @@ from ..auth import hash_password, verify_password
 from ..common import ApiError, dump_json, load_json, utcnow
 from ..config import SUPER_ADMIN_DISPLAY_NAME, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME
 from ..constants import ROLE_ADMIN
+from ..store import record_member_exit
 
 SYSTEM_ROLES = ("super_admin", "sub_admin")
 
@@ -262,6 +263,14 @@ def delete_account(conn: sqlite3.Connection, actor_account_id: int, account_id: 
 
     # 成员关系退化为历史墓碑：从成员列表隐藏、角色清空、解除账号关联，历史记录仍可追溯。
     for member_id in human_ids:
+        member_row = conn.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
+        project_row = conn.execute(
+            "SELECT * FROM projects WHERE id = ?", (member_row["project_id"],)
+        ).fetchone() if member_row else None
+        if member_row and project_row:
+            # 账号删除同样记为一次完整「进入 → 退出」，含名下 Agent 与受影响迭代快照。
+            record_member_exit(conn, project_row, member_row, "ACCOUNT_DELETED",
+                               actor_account_id, now, target["username"])
         conn.execute(
             "UPDATE members SET account_id = NULL, active = 0, roles = '[]', removed_at = ?, deleted_at = ? "
             "WHERE id = ?",

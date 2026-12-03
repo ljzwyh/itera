@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from ..auth import (
     Principal,
@@ -13,12 +13,13 @@ from ..auth import (
     can_promote,
     current_principal,
     current_submitter,
+    entry_channel,
     observer_only,
     require_not_observer,
     require_project,
     require_role,
 )
-from ..common import ApiError
+from ..common import PAGE_SIZE_DEFAULT, ApiError, page_meta, page_params
 from ..constants import (
     CLOSE_REASONS,
     FEEDBACK_STATUS_LABELS,
@@ -31,7 +32,7 @@ from ..database import get_db
 from ..presenters import feedback_row, work_item_row
 from ..services import pools
 from ..services import versions as version_service
-from ..store import get_feedback, get_work_item
+from ..store import get_feedback, get_work_item, submit_identity
 
 router = APIRouter()
 
@@ -47,20 +48,27 @@ def _check_object_project(principal: Principal, project_id: int) -> None:
 
 @router.get("/api/projects/{project_key}/feedback")
 def list_feedback(project_key: str, status: str | None = None, q: str | None = None,
+                  page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
-    sql = "SELECT * FROM feedbacks WHERE project_id = ?"
+    clauses = ["project_id = ?"]
     params: list = [principal.project_id]
     if status:
-        sql += " AND status = ?"
+        clauses.append("status = ?")
         params.append(status)
     if q:
-        sql += " AND (title LIKE ? OR description LIKE ? OR feedback_no LIKE ?)"
+        clauses.append("(title LIKE ? OR description LIKE ? OR feedback_no LIKE ?)")
         like = f"%{q}%"
         params.extend([like, like, like])
-    sql += " ORDER BY id DESC LIMIT 300"
-    rows = conn.execute(sql, params).fetchall()
+    where = " AND ".join(clauses)
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(
+        f"SELECT COUNT(*) FROM feedbacks WHERE {where}", params).fetchone()[0])
+    rows = conn.execute(
+        f"SELECT * FROM feedbacks WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*params, size, (page - 1) * size),
+    ).fetchall()
     counts = {r["status"]: r["n"] for r in conn.execute(
         "SELECT status, COUNT(*) AS n FROM feedbacks WHERE project_id = ? GROUP BY status",
         (principal.project_id,)
@@ -70,25 +78,29 @@ def list_feedback(project_key: str, status: str | None = None, q: str | None = N
         "counts": counts,
         "statuses": FEEDBACK_STATUS_LABELS,
         "close_reasons": CLOSE_REASONS,
+        **page_meta(total, page, size),
     })
 
 
 @router.post("/api/projects/{project_key}/feedback")
-def create_feedback(project_key: str, payload: dict, principal: Submitter = Depends(current_submitter),
+def create_feedback(project_key: str, payload: dict, request: Request,
+                    principal: Submitter = Depends(current_submitter),
                     conn: sqlite3.Connection = Depends(get_db)):
     """开放项目允许已登录的非成员账号提交；内容记录提交人账号。"""
     if principal.is_agent:
-        raise ApiError("FORBIDDEN", "Agent 请使用命令通道提交", 403)
+        raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
+                       {"use": ["C1–C14", "/commands/*", "/mcp"]})
     if principal.member and observer_only(principal.roles):
         raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
     source = "MEMBER" if principal.member else "ACCOUNT"
     extra = {"submitter_account_id": principal.account_id}
     if principal.account:
         extra["submitter_account"] = principal.account["username"]
+    identity = submit_identity(principal, entry_channel(request, principal))
     fb = pools.create_feedback(conn, principal.project, payload, source=source,
                                actor_member_id=principal.member_id,
                                submitter_account_id=principal.account_id,
-                               audit_extra=extra)
+                               audit_extra=extra, identity=identity)
     return _ok(feedback_row(conn, fb))
 
 
@@ -130,14 +142,15 @@ def evaluate_feedback(feedback_no: str, payload: dict,
 
 
 @router.post("/api/feedback/{feedback_no}/promote")
-def promote_feedback(feedback_no: str, payload: dict,
+def promote_feedback(feedback_no: str, payload: dict, request: Request,
                      principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
     if not can_promote(principal):
         raise ApiError("FORBIDDEN", "该成员无权转正反馈", 403)
     fb = get_feedback(conn, principal.project_id, feedback_no)
     _check_object_project(principal, fb["project_id"])
-    item = pools.promote_feedback(conn, principal, fb, payload)
+    identity = submit_identity(principal, entry_channel(request, principal))
+    item = pools.promote_feedback(conn, principal, fb, payload, identity=identity)
     return _ok({"feedback": feedback_row(conn, get_feedback(conn, principal.project_id, feedback_no)),
                 "work_item": work_item_row(conn, item)})
 
@@ -160,19 +173,20 @@ def close_feedback(feedback_no: str, payload: dict,
 @router.get("/api/projects/{project_key}/work-items")
 def list_work_items(project_key: str, status: str | None = None, type: str | None = None,
                     q: str | None = None, iteration_no: str | None = None,
+                    page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
                     principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
-    sql = "SELECT * FROM work_items WHERE project_id = ?"
+    clauses = ["project_id = ?"]
     params: list = [principal.project_id]
     if status:
-        sql += " AND status = ?"
+        clauses.append("status = ?")
         params.append(status)
     if type:
-        sql += " AND type = ?"
+        clauses.append("type = ?")
         params.append(type)
     if q:
-        sql += " AND (title LIKE ? OR description LIKE ? OR item_no LIKE ?)"
+        clauses.append("(title LIKE ? OR description LIKE ? OR item_no LIKE ?)")
         like = f"%{q}%"
         params.extend([like, like, like])
     if iteration_no:
@@ -180,10 +194,18 @@ def list_work_items(project_key: str, status: str | None = None, type: str | Non
                           (principal.project_id, iteration_no)).fetchone()
         if not it:
             raise ApiError("ITERATION_NOT_FOUND", "迭代不存在", 404)
-        sql += " AND iteration_id = ?"
+        clauses.append("iteration_id = ?")
         params.append(it["id"])
-    sql += " ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SCHEDULED' THEN 1 ELSE 2 END, id DESC LIMIT 300"
-    rows = conn.execute(sql, params).fetchall()
+    where = " AND ".join(clauses)
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(
+        f"SELECT COUNT(*) FROM work_items WHERE {where}", params).fetchone()[0])
+    rows = conn.execute(
+        f"SELECT * FROM work_items WHERE {where} "
+        "ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SCHEDULED' THEN 1 ELSE 2 END, id DESC "
+        "LIMIT ? OFFSET ?",
+        (*params, size, (page - 1) * size),
+    ).fetchall()
     counts = {r["status"]: r["n"] for r in conn.execute(
         "SELECT status, COUNT(*) AS n FROM work_items WHERE project_id = ? GROUP BY status",
         (principal.project_id,)
@@ -192,21 +214,24 @@ def list_work_items(project_key: str, status: str | None = None, type: str | Non
         "items": [work_item_row(conn, r) for r in rows],
         "counts": counts,
         "statuses": ITEM_STATUS_LABELS,
+        **page_meta(total, page, size),
     })
 
 
 @router.post("/api/projects/{project_key}/work-items")
-def create_work_item(project_key: str, payload: dict,
+def create_work_item(project_key: str, payload: dict, request: Request,
                      principal: Submitter = Depends(current_submitter),
                      conn: sqlite3.Connection = Depends(get_db)):
     """零角色成员与非成员（开放项目）都可提交需求/BUG；提交权不等于管理权。"""
     if principal.is_agent:
-        raise ApiError("FORBIDDEN", "Agent 请使用命令通道提交", 403)
+        raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
+                       {"use": ["C1–C14", "/commands/*", "/mcp"]})
     if principal.member and observer_only(principal.roles):
         raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
     source = "MEMBER" if principal.member else "ACCOUNT"
+    identity = submit_identity(principal, entry_channel(request, principal))
     item = pools.create_work_item(conn, principal.project, principal, payload, source=source,
-                                  submitter_account_id=principal.account_id)
+                                  submitter_account_id=principal.account_id, identity=identity)
     return _ok(work_item_row(conn, item))
 
 

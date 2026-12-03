@@ -16,7 +16,7 @@ from ..auth import (
     hash_password,
     require_super_admin,
 )
-from ..common import ApiError, load_json, utcnow
+from ..common import PAGE_SIZE_DEFAULT, ApiError, load_json, page_meta, page_params, utcnow
 from ..database import get_db
 from ..presenters import iteration_row
 from ..services import iterations as iterations_service
@@ -128,6 +128,7 @@ def _ensure_can_manage_sensitive(principal: SystemPrincipal, target: sqlite3.Row
 
 @router.get("/api/system/accounts")
 def list_accounts(q: str | None = None, org_unit_id: int | None = None, role: str | None = None,
+                  page: int | None = None, page_size: int | None = None,
                   principal: SystemPrincipal = Depends(current_system_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     clauses: list[str] = []
@@ -148,10 +149,18 @@ def list_accounts(q: str | None = None, org_unit_id: int | None = None, role: st
     elif role == "normal":
         clauses.append("system_role IS NULL")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order = "ORDER BY system_role IS NULL, system_role, id"
+    # 不带分页参数时返回全量，供项目管理里的派遣、改派负责人等选择器复用。
+    if page is None and page_size is None:
+        rows = conn.execute(f"SELECT * FROM accounts {where} {order}", params).fetchall()
+        return _ok([_account_dict(conn, r) for r in rows])
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(f"SELECT COUNT(*) FROM accounts {where}", params).fetchone()[0])
     rows = conn.execute(
-        f"SELECT * FROM accounts {where} ORDER BY system_role IS NULL, system_role, id", params
+        f"SELECT * FROM accounts {where} {order} LIMIT ? OFFSET ?",
+        (*params, size, (page - 1) * size),
     ).fetchall()
-    return _ok([_account_dict(conn, r) for r in rows])
+    return _ok({"items": [_account_dict(conn, r) for r in rows], **page_meta(total, page, size)})
 
 
 @router.post("/api/system/accounts")
@@ -406,10 +415,16 @@ def delete_org_unit(org_unit_id: int, principal: SystemPrincipal = Depends(curre
 # ============================== 项目分配 ==============================
 
 @router.get("/api/system/projects")
-def list_all_projects(principal: SystemPrincipal = Depends(current_system_principal),
+def list_all_projects(page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                      principal: SystemPrincipal = Depends(current_system_principal),
                       conn: sqlite3.Connection = Depends(get_db)):
-    rows = conn.execute("SELECT * FROM projects ORDER BY status, id").fetchall()
-    return _ok([project_summary(conn, r) for r in rows])
+    page, size = page_params(page, page_size)
+    total = int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
+    rows = conn.execute(
+        "SELECT * FROM projects ORDER BY status, id LIMIT ? OFFSET ?",
+        (size, (page - 1) * size),
+    ).fetchall()
+    return _ok({"items": [project_summary(conn, r) for r in rows], **page_meta(total, page, size)})
 
 
 @router.post("/api/system/projects")
@@ -500,10 +515,14 @@ def delete_project_endpoint(project_key: str,
 
 
 @router.get("/api/system/executor-missing")
-def executor_missing_iterations(principal: SystemPrincipal = Depends(current_system_principal),
+def executor_missing_iterations(page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                                principal: SystemPrincipal = Depends(current_system_principal),
                                 conn: sqlite3.Connection = Depends(get_db)):
     """全系统执行主理缺失的迭代列表，供系统管理员指派新主理或中止。"""
-    return _ok(iterations_service.missing_executor_iterations(conn))
+    items = iterations_service.missing_executor_iterations(conn)
+    page, size = page_params(page, page_size)
+    total = len(items)
+    return _ok({"items": items[(page - 1) * size:page * size], **page_meta(total, page, size)})
 
 
 @router.get("/api/system/projects/{project_key}/executor-candidates")

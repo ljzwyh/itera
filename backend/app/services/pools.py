@@ -17,10 +17,21 @@ from ..constants import (
 from ..database import next_seq
 from ..store import (
     audit,
+    audit_create,
     get_feedback,
     get_work_item,
     notify_role,
+    submit_identity,
 )
+
+
+def _default_identity(source: str) -> dict:
+    """未显式传入身份时按来源回退，保证所有创建路径都落通道与主体类型。"""
+    if source == "AGENT":
+        return {"channel": "MCP", "subject_type": "AGENT", "subject_owner_member_id": None}
+    if source == "PUBLIC":
+        return {"channel": "PUBLIC", "subject_type": "PUBLIC", "subject_owner_member_id": None}
+    return {"channel": "WEB", "subject_type": "HUMAN", "subject_owner_member_id": None}
 
 
 def _require(payload: dict, *fields: str) -> None:
@@ -39,29 +50,32 @@ def create_feedback(
     actor_member_id: int | None = None,
     submitter_account_id: int | None = None,
     audit_extra: dict | None = None,
+    identity: dict | None = None,
 ) -> sqlite3.Row:
     title = str(payload.get("title") or "").strip()
     description = str(payload.get("description") or "").strip()
     if not title or not description:
         missing = [name for name, value in (("标题", title), ("描述", description)) if not value]
         raise ApiError("MISSING_FIELDS", "标题与描述必填", 400, {"missing": missing})
+    identity = identity or _default_identity(source)
     seq = next_seq(conn, "feedbacks", project["id"])
     feedback_no = f"FB-{project['project_key']}-{seq:04d}"
     now = utcnow()
     conn.execute(
         "INSERT INTO feedbacks(project_id, feedback_no, seq, title, description, screenshots, contact, environment, "
-        "source, submitter_account_id, creator_member_id, status, fingerprint, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "source, submitter_account_id, creator_member_id, submit_channel, subject_type, subject_owner_member_id, "
+        "status, fingerprint, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             project["id"], feedback_no, seq, title, description,
             dump_json(screenshots or []), payload.get("contact"), payload.get("environment"),
-            source, submitter_account_id, actor_member_id, "RECEIVED", fingerprint, now, now,
+            source, submitter_account_id, actor_member_id,
+            identity["channel"], identity["subject_type"], identity["subject_owner_member_id"],
+            "RECEIVED", fingerprint, now, now,
         ),
     )
-    event = {"source": source, "title": title}
-    if audit_extra:
-        event.update(audit_extra)
-    audit(conn, project["id"], actor_member_id, "feedback_create", "feedback", feedback_no, None, event)
+    audit_create(conn, project["id"], actor_member_id, "feedback_create", "feedback", feedback_no,
+                 identity, source=source, extra={"title": title, **(audit_extra or {})})
     notify_role(
         conn, project["id"], ROLE_REQUIREMENT_ADMIN, "feedback_new",
         f"新反馈 {feedback_no}：{title}", "feedback", feedback_no,
@@ -131,6 +145,8 @@ def create_work_item(
     source_feedback: str | None = None,
     owner_member_id: int | None = None,
     submitter_account_id: int | None = None,
+    identity: dict | None = None,
+    audit_extra: dict | None = None,
 ) -> sqlite3.Row:
     item_type = str(payload.get("type") or "").upper()
     if item_type == "需求":
@@ -147,28 +163,39 @@ def create_work_item(
     if source == "FEEDBACK":
         if not domain or not acceptance:
             raise ApiError("MISSING_FIELDS", "转正需确定功能域与验收口径", 400)
+    identity = identity or _default_identity(source)
+    owner_for_identity = identity.get("subject_owner_member_id")
+    if identity["subject_type"] == "AGENT" and not owner_for_identity:
+        owner_for_identity = owner_member_id
     now = utcnow()
     conn.execute(
         "INSERT INTO work_items(project_id, item_no, seq, type, title, description, domain, impact, severity, "
         "importance, urgency, acceptance, prereq_note, agent_summary, status, source, source_feedback, "
-        "submitter_account_id, iteration_id, creator_member_id, owner_member_id, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "submitter_account_id, iteration_id, creator_member_id, owner_member_id, submit_channel, subject_type, "
+        "subject_owner_member_id, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             project["id"], item_no, seq, item_type, title, description, domain,
             payload.get("impact") or "SOME", payload.get("severity") or "MEDIUM",
             1 if payload.get("importance") else 0, 1 if payload.get("urgency") else 0,
             acceptance, payload.get("prereq_note"), payload.get("agent_summary"), status, source,
             source_feedback, submitter_account_id, iteration_id,
-            getattr(principal, "member_id", None), owner_member_id, now, now,
+            getattr(principal, "member_id", None), owner_member_id,
+            identity["channel"], identity["subject_type"], owner_for_identity, now, now,
         ),
     )
     item = get_work_item(conn, project["id"], item_no)
+    audit_create(conn, project["id"], getattr(principal, "member_id", None), "work_item_create",
+                 "work_item", item_no,
+                 {**identity, "subject_owner_member_id": owner_for_identity},
+                 source=source, extra={"title": title, **(audit_extra or {})})
     from . import versions
     versions.ensure_initial_version(conn, item, versions.TARGET_WORK_ITEM)
     return item
 
 
-def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, payload: dict) -> sqlite3.Row:
+def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, payload: dict,
+                     identity: dict | None = None) -> sqlite3.Row:
     if feedback["status"] == "PROMOTED":
         raise ApiError("FEEDBACK_ALREADY_PROMOTED", "该反馈已转正", 409,
                        {"promoted_to": feedback["promoted_to"]})
@@ -181,7 +208,7 @@ def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row,
     merged.setdefault("description", feedback["description"])
     item = create_work_item(
         conn, project, principal, merged, source="FEEDBACK",
-        source_feedback=feedback["feedback_no"],
+        source_feedback=feedback["feedback_no"], identity=identity,
     )
     now = utcnow()
     before = {"status": feedback["status"]}
@@ -192,8 +219,6 @@ def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row,
     )
     audit(conn, feedback["project_id"], principal.member_id, "feedback_promote", "feedback",
           feedback["feedback_no"], before, {"status": "PROMOTED", "promoted_to": item["item_no"]})
-    audit(conn, feedback["project_id"], principal.member_id, "work_item_create", "work_item",
-          item["item_no"], None, {"source": "FEEDBACK", "source_feedback": feedback["feedback_no"]})
     return item
 
 
@@ -327,10 +352,12 @@ def agent_submit_feedback(conn: sqlite3.Connection, project: sqlite3.Row, princi
     if missing:
         raise _intake_required_error(missing)
     owner = _owner_of(conn, principal)
+    identity = submit_identity(principal, "MCP")
     data = dict(payload)
     data["description"] = _with_intake(payload)
     row = create_feedback(
         conn, project, data, source="AGENT", actor_member_id=principal.member_id,
+        identity=identity,
         audit_extra={"agent": principal.display_name, "owner": (owner or {}).get("name"),
                      "intake": _intake_values(payload)},
     )
@@ -352,9 +379,8 @@ def agent_submit_work_item(conn: sqlite3.Connection, project: sqlite3.Row, princ
     data["agent_summary"] = (
         f"用户：{intake['user_role']}；场景：{intake['scenario']}；期望：{intake['expectation']}"
     )
-    item = create_work_item(conn, project, principal, data, source="AGENT")
-    audit(conn, project["id"], principal.member_id, "work_item_create", "work_item",
-          item["item_no"], None,
-          {"source": "AGENT", "agent": principal.display_name, "owner": (owner or {}).get("name"),
-           "intake": intake})
+    identity = submit_identity(principal, "MCP")
+    item = create_work_item(conn, project, principal, data, source="AGENT", identity=identity,
+                            audit_extra={"agent": principal.display_name,
+                                         "owner": (owner or {}).get("name"), "intake": intake})
     return item, owner

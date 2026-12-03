@@ -14,6 +14,7 @@ from ..auth import (
     Principal,
     can_manage_project,
     current_principal,
+    entry_channel,
     hash_password,
     hash_secret,
     is_observer,
@@ -22,7 +23,7 @@ from ..auth import (
     require_human,
     verify_password,
 )
-from ..common import ApiError, dump_json, load_json, utcnow
+from ..common import PAGE_SIZE_DEFAULT, ApiError, dump_json, load_json, page_meta, page_params, utcnow
 from ..config import PUBLIC_URL, PUBLIC_URL_ENV, SESSION_TTL_HOURS, public_url_issue
 from ..constants import (
     ROLE_ADMIN,
@@ -35,15 +36,23 @@ from ..constants import (
 )
 from ..database import get_db
 from ..presenters import iteration_row, member_row, project_row, work_item_row, feedback_row
-from ..store import get_member, scan_reminders, audit, open_iteration
+from ..store import (
+    audit,
+    audit_create,
+    get_member,
+    notify,
+    open_iteration,
+    scan_reminders,
+    submit_identity,
+)
 from ..services.projects_admin import create_project as admin_create_project
 from ..services.projects_admin import set_project_status as admin_set_project_status
 
 router = APIRouter()
 
 VALID_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_AGENT, ROLE_OBSERVER}
-# 自然人可以授予名下 Agent 的项目角色；系统级超管/子管理员不在此列。
-AGENT_GRANTABLE_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER}
+# 自然人可以授予名下 Agent 的项目角色；项目负责人身份固定给自然人，系统级超管/子管理员不在此列。
+AGENT_GRANTABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER}
 SYSTEM_ROLES = {"super_admin", "sub_admin"}
 PROJECT_KEY_PATTERN = re.compile(r"^[a-z0-9-]{2,32}$")
 DEFAULT_ITEM_LIMIT = 16
@@ -374,13 +383,63 @@ def restore_project(project_key: str, principal: Principal = Depends(current_pri
 
 
 @router.get("/api/projects/{project_key}/members")
-def list_members(project_key: str, principal: Principal = Depends(current_principal),
+def list_members(project_key: str, page: int | None = None, page_size: int | None = None,
+                 principal: Principal = Depends(current_principal),
                  conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
     # 已移出的成员不再出现在项目成员列表；停用成员仍需展示，便于后续启用或移出。
-    rows = conn.execute("SELECT * FROM members WHERE project_id = ? AND removed_at IS NULL ORDER BY kind, id",
-                        (principal.project_id,)).fetchall()
-    return _ok([member_row(conn, r) for r in rows])
+    # 不带分页参数时返回全量花名册，供角色分配、主理下拉等选择器复用；成员管理页显式带 page 分页。
+    base = "FROM members WHERE project_id = ? AND removed_at IS NULL"
+    if page is None and page_size is None:
+        rows = conn.execute(f"SELECT * {base} ORDER BY kind, id",
+                            (principal.project_id,)).fetchall()
+        return _ok([member_row(conn, r) for r in rows])
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(f"SELECT COUNT(*) {base}", (principal.project_id,)).fetchone()[0])
+    rows = conn.execute(
+        f"SELECT * {base} ORDER BY kind, id LIMIT ? OFFSET ?",
+        (principal.project_id, size, (page - 1) * size),
+    ).fetchall()
+    return _ok({"items": [member_row(conn, r) for r in rows], **page_meta(total, page, size)})
+
+
+@router.get("/api/projects/{project_key}/member-exits")
+def list_member_exits(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                      principal: Principal = Depends(current_principal),
+                      conn: sqlite3.Connection = Depends(get_db)):
+    """历史成员：一次进入→退出一条流水，仅项目负责人及以上可只读查看。"""
+    require_project(principal, project_key)
+    if not can_manage_project(principal):
+        raise ApiError("FORBIDDEN", "只有项目负责人可以查看历史成员", 403)
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(
+        "SELECT COUNT(*) FROM member_exit_records WHERE project_id = ?",
+        (principal.project_id,),
+    ).fetchone()[0])
+    rows = conn.execute(
+        "SELECT * FROM member_exit_records WHERE project_id = ? "
+        "ORDER BY left_at DESC, id DESC LIMIT ? OFFSET ?",
+        (principal.project_id, size, (page - 1) * size),
+    ).fetchall()
+    items = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "account_id": r["account_id"],
+            "account_username": r["account_username"],
+            "roles": load_json(r["roles"], []),
+            "role_labels": [ROLE_LABELS.get(x, x) for x in load_json(r["roles"], [])],
+            "agents": load_json(r["agents"], []),
+            "iterations": load_json(r["iterations"], []),
+            "exit_mode": r["exit_mode"],
+            "exit_mode_label": "移出项目" if r["exit_mode"] == "REMOVED" else "账号删除",
+            "joined_at": r["joined_at"],
+            "left_at": r["left_at"],
+            "operator_name": r["operator_name"],
+        }
+        for r in rows
+    ]
+    return _ok({"items": items, **page_meta(total, page, size)})
 
 
 @router.post("/api/projects/{project_key}/members/human")
@@ -409,8 +468,8 @@ def add_human_member(project_key: str, payload: dict, principal: Principal = Dep
     if existing:
         # 停用或已移出的记录可重新派遣：恢复启用、清空角色并撤销移出标记。
         conn.execute(
-            "UPDATE members SET active = 1, roles = ?, name = ?, removed_at = NULL WHERE id = ?",
-            (dump_json([]), account["display_name"] or account["username"], existing["id"]),
+            "UPDATE members SET active = 1, roles = ?, name = ?, removed_at = NULL, joined_at = ? WHERE id = ?",
+            (dump_json([]), account["display_name"] or account["username"], now, existing["id"]),
         )
         member_id = int(existing["id"])
     else:
@@ -431,30 +490,46 @@ def add_human_member(project_key: str, payload: dict, principal: Principal = Dep
 def add_agent_member(project_key: str, payload: dict, request: Request,
                      principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
-    if not can_manage_project(principal):
-        raise ApiError("FORBIDDEN", "只有项目管理员可以签发 Agent 凭据", 403)
+    """Agent 只归所属自然人管理：本人只能为自己签发，授予角色须是本人角色的子集。"""
+    if principal.is_agent:
+        raise ApiError("FORBIDDEN", "Agent 不能签发 Agent", 403)
+    if is_observer(principal):
+        raise ApiError("FORBIDDEN", "观察者只读，不能签发 Agent", 403, {"required_role": "非观察者"})
     require_project(principal, project_key)
     name = str(payload.get("name") or "").strip()
-    owner_id = payload.get("owner_member_id")
-    roles = [r for r in (payload.get("roles") or []) if r in VALID_ROLES]
     if not name:
         raise ApiError("MISSING_FIELDS", "Agent 名称必填", 400)
-    owner = conn.execute("SELECT * FROM members WHERE id = ? AND project_id = ? AND kind = 'human' AND active = 1",
-                         (owner_id, principal.project_id)).fetchone()
-    if not owner:
-        raise ApiError("INVALID_OWNER", "Agent 必须绑定本项目的自然人负责人", 400)
-    roles = sorted(set(roles) | {ROLE_AGENT})
+    owned = set(principal.roles)
+    granted: list[str] = []
+    for role in payload.get("roles") or []:
+        if role in SYSTEM_ROLES:
+            raise ApiError("SYSTEM_ROLE_NOT_GRANTABLE", "系统级管理员身份不可授予 Agent", 403,
+                           {"role": role})
+        if role == ROLE_AGENT:
+            continue
+        if role not in AGENT_GRANTABLE_ROLES:
+            raise ApiError("INVALID_ROLE", f"不可授予的项目角色：{role}", 400,
+                           {"allowed_roles": sorted(AGENT_GRANTABLE_ROLES)})
+        if role not in owned:
+            raise ApiError("ROLE_NOT_OWNED", f"你当前没有「{ROLE_LABELS.get(role, role)}」权限，不能授予 Agent",
+                           403, {"role": role, "owned_roles": sorted(owned)})
+        if role not in granted:
+            granted.append(role)
+    roles = sorted(set(granted) | {ROLE_AGENT})
     client_id = "agt_" + secrets.token_hex(8)
     secret = secrets.token_urlsafe(24)
     now = utcnow()
     cur = conn.execute(
         "INSERT INTO members(project_id, kind, name, owner_member_id, client_id, secret_hash, roles, active, created_at) "
         "VALUES(?,?,?,?,?,?,?,1,?)",
-        (principal.project_id, "agent", name, owner_id, client_id, hash_secret(secret),
+        (principal.project_id, "agent", name, principal.member_id, client_id, hash_secret(secret),
          dump_json(roles), now),
     )
-    audit(conn, principal.project_id, principal.member_id, "agent_credential_issue", "member",
-          str(cur.lastrowid), None, {"name": name, "owner_member_id": owner_id, "client_id": client_id})
+    audit_create(conn, principal.project_id, principal.member_id, "agent_credential_issue", "member",
+                 str(cur.lastrowid),
+                 submit_identity(principal, entry_channel(request, principal)),
+                 extra={"name": name, "owner_member_id": principal.member_id, "client_id": client_id,
+                        "roles": roles})
     data = member_row(conn, get_member(conn, cur.lastrowid))
     credential = f"{client_id}.{secret}"
     data["credential"] = credential
@@ -469,12 +544,12 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
 def rotate_secret(project_key: str, member_id: int, request: Request,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
-    if not can_manage_project(principal):
-        raise ApiError("FORBIDDEN", "只有项目管理员可以轮换凭据", 403)
     require_project(principal, project_key)
     member = get_member(conn, member_id)
     if member["project_id"] != principal.project_id or member["kind"] != "agent":
         raise ApiError("MEMBER_NOT_FOUND", "Agent 成员不存在", 404)
+    if principal.is_agent or member["owner_member_id"] != principal.member_id:
+        raise ApiError("NOT_AGENT_OWNER", "只能轮换自己名下 Agent 的密钥", 403)
     secret = secrets.token_urlsafe(24)
     conn.execute("UPDATE members SET secret_hash = ? WHERE id = ?", (hash_secret(secret), member_id))
     audit(conn, principal.project_id, principal.member_id, "agent_credential_rotate", "member",
@@ -491,14 +566,18 @@ def rotate_secret(project_key: str, member_id: int, request: Request,
 @router.post("/api/projects/{project_key}/members/{member_id}/toggle")
 def toggle_member(project_key: str, member_id: int, principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
-    if not can_manage_project(principal):
-        raise ApiError("FORBIDDEN", "只有项目负责人可以禁用或恢复成员", 403)
     require_project(principal, project_key)
     member = get_member(conn, member_id)
     if member["project_id"] != principal.project_id:
         raise ApiError("MEMBER_NOT_FOUND", "成员不存在", 404)
     if member["removed_at"]:
         raise ApiError("MEMBER_NOT_FOUND", "该成员已移出项目", 404)
+    if member["kind"] == "agent":
+        # 停用/启用自己名下 Agent 是本人权利，项目负责人不代管他人 Agent。
+        if principal.is_agent or member["owner_member_id"] != principal.member_id:
+            raise ApiError("NOT_AGENT_OWNER", "只能停用或启用自己名下的 Agent", 403)
+    elif not can_manage_project(principal):
+        raise ApiError("FORBIDDEN", "只有项目负责人可以禁用或恢复成员", 403)
     if member["kind"] == "human" and ROLE_ADMIN in load_json(member["roles"], []):
         raise ApiError("LEAD_PROTECTED", "项目负责人不能禁用自己，请先在系统管理中改派负责人", 409)
     if member["account_id"] and member["account_id"] == principal.account_id:
@@ -590,8 +669,27 @@ def set_member_roles(project_key: str, member_id: int, payload: dict,
     conn.execute("UPDATE members SET roles = ? WHERE id = ?", (dump_json(roles), member_id))
     audit(conn, principal.project_id, principal.member_id, "member_roles_update", "member", str(member_id),
           {"roles": before}, {"roles": roles})
+    removed = [r for r in before if r not in roles]
+    if removed:
+        _notify_role_removed(conn, principal, member, removed)
     conn.commit()
     return _ok(member_row(conn, get_member(conn, member_id)))
+
+
+def _notify_role_removed(conn: sqlite3.Connection, principal: Principal, member: sqlite3.Row,
+                         removed: list[str]) -> None:
+    """角色被收回时通知本人：角色、时间、操作人与名下受影响 Agent 名称。"""
+    agents = conn.execute(
+        "SELECT name FROM members WHERE project_id = ? AND kind = 'agent' AND owner_member_id = ? "
+        "AND removed_at IS NULL ORDER BY id",
+        (principal.project_id, member["id"]),
+    ).fetchall()
+    role_names = "、".join(ROLE_LABELS.get(r, r) for r in removed)
+    agent_names = "、".join(a["name"] for a in agents) if agents else "无"
+    notify(conn, principal.project_id, [int(member["id"])], "role_removed",
+           f"你的「{role_names}」角色已于 {utcnow()[:16].replace('T', ' ')} 被 {principal.display_name} 收回；"
+           f"名下受影响 Agent：{agent_names}",
+           "member", str(member["id"]))
 
 
 def _proxy_flag(value, default) -> int:
@@ -617,6 +715,8 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
                                principal.project["allow_iteration_review_proxy"])
     confirm_proxy = _proxy_flag(payload.get("allow_completion_confirm_proxy"),
                                 principal.project["allow_completion_confirm_proxy"])
+    release_proxy = _proxy_flag(payload.get("allow_release_proxy"),
+                                principal.project["allow_release_proxy"])
     self_review = _proxy_flag(payload.get("allow_self_review"),
                               principal.project["allow_self_review"])
     next_version = int(principal.project["strategy_version"]) + 1
@@ -624,9 +724,9 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
     conn.execute(
         "UPDATE projects SET feedback_secret = ?, strategy_version = ?, "
         "access_mode = ?, allow_iteration_review_proxy = ?, allow_completion_confirm_proxy = ?, "
-        "allow_self_review = ? WHERE id = ?",
-        (feedback_secret, next_version, access_mode, review_proxy, confirm_proxy, self_review,
-         principal.project_id),
+        "allow_release_proxy = ?, allow_self_review = ? WHERE id = ?",
+        (feedback_secret, next_version, access_mode, review_proxy, confirm_proxy, release_proxy,
+         self_review, principal.project_id),
     )
     conn.execute(
         "INSERT INTO strategy_versions(project_id, version, item_limit, min_fill, changed_by, created_at) "
@@ -641,11 +741,13 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
            "access_mode": principal.project["access_mode"],
            "allow_iteration_review_proxy": bool(principal.project["allow_iteration_review_proxy"]),
            "allow_completion_confirm_proxy": bool(principal.project["allow_completion_confirm_proxy"]),
+           "allow_release_proxy": bool(principal.project["allow_release_proxy"]),
            "allow_self_review": bool(principal.project["allow_self_review"])},
           {"strategy_version": next_version,
            "access_mode": access_mode,
            "allow_iteration_review_proxy": bool(review_proxy),
            "allow_completion_confirm_proxy": bool(confirm_proxy),
+           "allow_release_proxy": bool(release_proxy),
            "allow_self_review": bool(self_review)})
     conn.commit()
     return _ok(project_row(project))
@@ -764,20 +866,79 @@ def audit_list(project_key: str, page: int = 1, page_size: int = 20,
 
 
 @router.get("/api/notifications")
-def notifications(principal: Principal = Depends(current_principal), conn: sqlite3.Connection = Depends(get_db)):
+def notifications(before_id: int | None = None, limit: int = 20,
+                  principal: Principal = Depends(current_principal),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    """游标分页：按 id 向前翻页；未读数独立统计，不受列表条数限制。"""
     scan_reminders(conn)
+    size = max(1, min(50, int(limit or 20)))
+    clauses = ["project_id = ?", "member_id = ?"]
+    params: list = [principal.project_id, principal.member_id]
+    if before_id:
+        clauses.append("id < ?")
+        params.append(int(before_id))
+    where = " AND ".join(clauses)
     rows = conn.execute(
-        "SELECT * FROM notifications WHERE project_id = ? AND member_id = ? ORDER BY id DESC LIMIT 50",
-        (principal.project_id, principal.member_id),
+        f"SELECT * FROM notifications WHERE {where} ORDER BY id DESC LIMIT ?",
+        (*params, size + 1),
     ).fetchall()
-    return _ok([
-        {
-            "id": r["id"], "type": r["type"], "message": r["message"],
-            "object_type": r["object_type"], "object_id": r["object_id"],
-            "created_at": r["created_at"], "read": bool(r["read_at"]),
-        }
-        for r in rows
-    ])
+    has_more = len(rows) > size
+    rows = rows[:size]
+    unread = conn.execute(
+        "SELECT COUNT(*) AS n FROM notifications WHERE project_id = ? AND member_id = ? AND read_at IS NULL",
+        (principal.project_id, principal.member_id),
+    ).fetchone()["n"]
+    return _ok({
+        "items": [
+            {
+                "id": r["id"], "type": r["type"], "message": r["message"],
+                "object_type": r["object_type"], "object_id": r["object_id"],
+                "created_at": r["created_at"], "read": bool(r["read_at"]),
+            }
+            for r in rows
+        ],
+        "unread_count": int(unread),
+        "has_more": has_more,
+        "next_before_id": rows[-1]["id"] if rows and has_more else None,
+    })
+
+
+@router.delete("/api/notifications/{notification_id}")
+def delete_notification(notification_id: int, principal: Principal = Depends(current_principal),
+                        conn: sqlite3.Connection = Depends(get_db)):
+    row = conn.execute(
+        "SELECT * FROM notifications WHERE id = ? AND project_id = ? AND member_id = ?",
+        (notification_id, principal.project_id, principal.member_id),
+    ).fetchone()
+    if not row:
+        raise ApiError("NOTIFICATION_NOT_FOUND", "通知不存在", 404)
+    conn.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+    audit(conn, principal.project_id, principal.member_id, "notification_delete", "notification",
+          str(notification_id), {"type": row["type"], "object_id": row["object_id"]},
+          {"deleted": True, "scope": "single"})
+    return _ok({"deleted": True, "id": notification_id})
+
+
+@router.post("/api/notifications/clear-read")
+def clear_read_notifications(principal: Principal = Depends(current_principal),
+                             conn: sqlite3.Connection = Depends(get_db)):
+    row = conn.execute(
+        "SELECT COUNT(*) AS n, MIN(id) AS first_id, MAX(id) AS last_id FROM notifications "
+        "WHERE project_id = ? AND member_id = ? AND read_at IS NOT NULL",
+        (principal.project_id, principal.member_id),
+    ).fetchone()
+    count = int(row["n"] or 0)
+    if count:
+        conn.execute(
+            "DELETE FROM notifications WHERE project_id = ? AND member_id = ? AND read_at IS NOT NULL",
+            (principal.project_id, principal.member_id),
+        )
+    audit(conn, principal.project_id, principal.member_id, "notification_clear_read", "notification",
+          str(principal.member_id),
+          {"count": count},
+          {"deleted_count": count, "scope": "read", "first_id": row["first_id"],
+           "last_id": row["last_id"]})
+    return _ok({"deleted_count": count})
 
 
 @router.post("/api/notifications/read")

@@ -27,10 +27,11 @@ def _ok(data):
 
 @router.get("/api/projects/{project_key}/memories")
 def list_memories(project_key: str, kind: str | None = None, status: str | None = None,
+                  page: int = 1, page_size: int = 20,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
-    return _ok(memory.list_memories(conn, principal.project_id, kind, status))
+    return _ok(memory.list_memories(conn, principal.project_id, kind, status, page, page_size))
 
 
 @router.post("/api/projects/{project_key}/memories")

@@ -12,7 +12,7 @@ from ..common import ApiError, dump_json, load_json, utcnow
 from ..config import UPLOAD_DIR
 from ..constants import ROLE_ADMIN
 from ..presenters import member_row, project_row
-from ..store import audit
+from ..store import audit, audit_create, record_member_exit
 from .system import system_audit
 
 DEFAULT_ITEM_LIMIT = 16
@@ -62,7 +62,7 @@ def delete_archived_project(conn: sqlite3.Connection, actor_account_id: int, pro
                 f"DELETE FROM {table} WHERE {column} IN ({marks})", iteration_ids).rowcount
 
     for table in ("iterations", "feedbacks", "work_items", "evaluations", "images", "content_versions",
-                  "notifications", "idempotency_keys", "project_overviews",
+                  "notifications", "idempotency_keys", "project_overviews", "member_exit_records",
                   "audit_logs", "strategy_versions", "members"):
         counts[table] = conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (project_id,)).rowcount
 
@@ -170,11 +170,13 @@ def create_project(conn: sqlite3.Connection, actor_account_id: int, payload: dic
         added.append(int(account["id"]))
 
     project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-    audit(conn, project_id, None, "project_create", "project", project_key, None, {
-        "name": name, "project_key": project_key, "owner_account_id": int(owner["id"]),
-        "owner_member_id": owner_member_id, "participant_account_ids": added,
-        "by_system_account_id": actor_account_id,
-    }, actor_account_id=actor_account_id)
+    audit_create(conn, project_id, None, "project_create", "project", project_key,
+                 {"channel": "SYSTEM", "subject_type": "HUMAN", "subject_owner_member_id": None},
+                 extra={
+                     "name": name, "project_key": project_key, "owner_account_id": int(owner["id"]),
+                     "owner_member_id": owner_member_id, "participant_account_ids": added,
+                     "by_system_account_id": actor_account_id,
+                 }, actor_account_id=actor_account_id)
     system_audit(conn, actor_account_id, "project_create", "project", project_key, None, {
         "name": name, "owner_account_id": int(owner["id"]), "participant_account_ids": added,
     })
@@ -204,8 +206,8 @@ def dispatch_members(conn: sqlite3.Connection, actor_account_id: int, project: s
                 continue
             # 停用或已移出的记录都可被重新派遣：恢复启用、清空历史角色并撤销移出标记。
             conn.execute(
-                "UPDATE members SET active = 1, roles = ?, name = ?, removed_at = NULL WHERE id = ?",
-                (dump_json([]), account["display_name"] or account["username"], existing["id"]),
+                "UPDATE members SET active = 1, roles = ?, name = ?, removed_at = NULL, joined_at = ? WHERE id = ?",
+                (dump_json([]), account["display_name"] or account["username"], now, existing["id"]),
             )
             reactivated.append(int(account["id"]))
         else:
@@ -241,9 +243,20 @@ def remove_member(conn: sqlite3.Connection, actor_account_id: int, project: sqli
     # 移出是真正退出项目：停用并清空项目内角色，同时写入移出时间用于从成员列表隐藏。
     removed_at = utcnow()
     before_roles = load_json(member["roles"], [])
+    account_username = None
+    if member["account_id"]:
+        acc = conn.execute("SELECT username FROM accounts WHERE id = ?", (member["account_id"],)).fetchone()
+        account_username = acc["username"] if acc else None
+    # 快照与 Agent 移出同时生效：先留档「进入 → 退出」流水，再一并移出名下 Agent。
+    record_member_exit(conn, project, member, "REMOVED", actor_account_id, removed_at, account_username)
     conn.execute(
         "UPDATE members SET active = 0, roles = ?, removed_at = ? WHERE id = ?",
         (dump_json([]), removed_at, member_id),
+    )
+    conn.execute(
+        "UPDATE members SET active = 0, secret_hash = NULL, removed_at = ? "
+        "WHERE project_id = ? AND kind = 'agent' AND owner_member_id = ? AND removed_at IS NULL",
+        (removed_at, project["id"], member_id),
     )
     audit(conn, int(project["id"]), None, "member_remove", "member", str(member_id),
           {"name": member["name"], "active": bool(member["active"]), "roles": before_roles,
@@ -278,8 +291,8 @@ def change_owner(conn: sqlite3.Connection, actor_account_id: int, project: sqlit
         roles = load_json(target["roles"], [])
         if ROLE_ADMIN not in roles:
             roles.append(ROLE_ADMIN)
-        conn.execute("UPDATE members SET roles = ?, active = 1, name = ?, removed_at = NULL WHERE id = ?",
-                     (dump_json(roles), account["display_name"] or account["username"], target["id"]))
+        conn.execute("UPDATE members SET roles = ?, active = 1, name = ?, removed_at = NULL, joined_at = ? WHERE id = ?",
+                     (dump_json(roles), account["display_name"] or account["username"], now, target["id"]))
     else:
         conn.execute(
             "INSERT INTO members(project_id, kind, name, account_id, roles, active, created_at) VALUES(?,?,?,?,?,1,?)",

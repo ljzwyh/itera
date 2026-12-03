@@ -31,7 +31,7 @@ AGENT_DOCS = (
         "id": "usage",
         "filename": "agent-usage.md",
         "title": "使用教程",
-        "subtitle": "C1–C13 命令、典型流程与图片取用",
+        "subtitle": "C1–C14 命令、完整研发流程与图片取用",
     },
     {
         "id": "troubleshooting",

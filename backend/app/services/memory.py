@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..common import ApiError, dump_json, load_json, utcnow
+from ..common import ApiError, dump_json, load_json, page_meta, page_params, utcnow
 from ..constants import (
+    CHANNEL_LABELS,
+    CHANNEL_UNKNOWN_LABEL,
     MEMORY_AUTO_ACTIVE_KINDS,
     MEMORY_KIND_LABELS,
     MEMORY_KINDS,
@@ -14,10 +16,20 @@ from ..constants import (
     MEMORY_STATUS_LABELS,
     OPEN_ITERATION_STATUSES,
     STAGE_LABELS,
+    SUBJECT_TYPE_LABELS,
     ITERATION_STATUS_LABELS,
 )
 from ..database import next_seq
-from ..store import audit, get_iteration, get_work_item, notify, notify_admins, open_iteration
+from ..store import (
+    audit,
+    audit_create,
+    get_iteration,
+    get_work_item,
+    notify,
+    notify_admins,
+    open_iteration,
+    submit_identity,
+)
 
 MAX_MEMORY_ITEMS = 50
 MAX_CONTENT = 500
@@ -122,6 +134,13 @@ def memory_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "confirm_owner": member_summary(conn, row["confirm_owner_member_id"]),
         "confirm_note": row["confirm_note"],
         "reject_reason": row["reject_reason"],
+        "submit_channel": row["submit_channel"],
+        "submit_channel_label": (CHANNEL_LABELS.get(row["submit_channel"], CHANNEL_UNKNOWN_LABEL)
+                                 if row["submit_channel"] else CHANNEL_UNKNOWN_LABEL),
+        "subject_type": row["subject_type"],
+        "subject_type_label": (SUBJECT_TYPE_LABELS.get(row["subject_type"], CHANNEL_UNKNOWN_LABEL)
+                               if row["subject_type"] else CHANNEL_UNKNOWN_LABEL),
+        "subject_owner": member_summary(conn, row["subject_owner_member_id"]),
     }
 
 
@@ -213,13 +232,16 @@ def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
     status = "active" if effective else "pending"
     now = utcnow()
     owner_member_id = principal.owner_member_id if principal.is_agent else None
+    identity = submit_identity(principal, "MCP" if principal.is_agent else "NATURAL_API")
     conn.execute(
         "INSERT INTO project_memories(project_id, memory_no, seq, kind, content, tags, source_iteration_id, "
-        "source_item_id, author_member_id, author_owner_member_id, status, supersedes_id, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "source_item_id, author_member_id, author_owner_member_id, submit_channel, subject_type, "
+        "subject_owner_member_id, status, supersedes_id, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             principal.project_id, memory_no, seq, kind, content, dump_json(tags),
             source_iteration_id, source_item_id, principal.member_id, owner_member_id,
+            identity["channel"], identity["subject_type"], identity["subject_owner_member_id"],
             status, supersedes_id, now, now,
         ),
     )
@@ -227,16 +249,9 @@ def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
     superseded_applied = None
     if effective and supersedes_id:
         superseded_applied = _apply_supersede(conn, row)
-    audit(
-        conn,
-        principal.project_id,
-        principal.member_id,
-        "memory_propose",
-        "project_memory",
-        memory_no,
-        None,
-        {"kind": kind, "status": status, "supersedes": supersedes_no or None},
-    )
+    audit_create(conn, principal.project_id, principal.member_id, "memory_propose", "project_memory",
+                 memory_no, identity,
+                 extra={"kind": kind, "status": status, "supersedes": supersedes_no or None})
     if not effective:
         notify_admins(
             conn,
@@ -337,7 +352,8 @@ def reject(conn: sqlite3.Connection, principal, memory: sqlite3.Row, reason: str
 
 
 def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = None,
-                  status: str | None = None) -> dict:
+                  status: str | None = None, page: int = 1,
+                  page_size: int = 20) -> dict:
     clauses = ["project_id = ?"]
     values: list = [project_id]
     if kind:
@@ -348,10 +364,15 @@ def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = 
     if status:
         clauses.append("status = ?")
         values.append(status)
+    where = " AND ".join(clauses)
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(
+        f"SELECT COUNT(*) FROM project_memories WHERE {where}", values).fetchone()[0])
     rows = conn.execute(
-        f"SELECT * FROM project_memories WHERE {' AND '.join(clauses)} "
-        "ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, updated_at DESC, id DESC",
-        values,
+        f"SELECT * FROM project_memories WHERE {where} "
+        "ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, "
+        "updated_at DESC, id DESC LIMIT ? OFFSET ?",
+        (*values, size, (page - 1) * size),
     ).fetchall()
     counts = {key: 0 for key in MEMORY_STATUS_LABELS}
     for row in conn.execute(
@@ -363,7 +384,8 @@ def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = 
         "items": [memory_row(conn, row) for row in rows],
         "counts": counts,
         "pending_count": counts.get("pending", 0),
-        "total": sum(counts.values()),
+        "total": total,
+        **page_meta(total, page, size),
     }
 
 
@@ -495,9 +517,9 @@ def build_completion_memory_review(conn: sqlite3.Connection, iteration: sqlite3.
     ).fetchall()
     total = len(item_rows)
     extra = sum(1 for row in item_rows if row["is_extra"])
-    signals = [f"本轮共 {total} 条条目（计划内 {total - extra}、迭代内新增 {extra}）"]
+    signals = [f"本轮共 {total} 条条目（计划内 {total - extra}、临时加入 {extra}）"]
     if extra:
-        signals.append("存在迭代内新增条目：回看是否有需求拆分、验收口径或协作约束值得沉淀")
+        signals.append("存在临时加入条目：回看是否有需求拆分、验收口径或协作约束值得沉淀")
     changes = load_json(iteration["review_scope_changes"], [])
     if changes:
         added = sum(len(entry.get("added") or []) for entry in changes if isinstance(entry, dict))
