@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.8.0"
+__version__ = "1.10.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的十三条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的十四条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -183,23 +183,32 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         name="c4_iteration_execute",
         description=(
             "C4 执行迭代：action=LIST 列出活跃迭代（草案/待评审/已通过/执行中/研发完成）；SUBMIT_REVIEW 把草案提交评审（不指定评审人，"
-            "之后由具备评审权限的成员评审）；ADD_ITEMS 在草案或待评审阶段把池内待处理条目追加到迭代（item_nos，待评审阶段的追加会留下范围变更痕迹）；"
+            "之后由具备评审权限的成员评审）；ADD_ITEMS 在草案、待评审或执行中（研发完成确认前）把池内待处理条目加入迭代"
+            "（item_nos，待评审阶段的追加会留下范围变更痕迹，执行中加入记为临时加入并需重新提交完成报告）；"
             "TAKE 接取指定迭代；PACK 重新获取任务包（可带 since 增量）；"
             "REVIEW 由具备评审权限成员所属自然人的 Agent 代提交评审结论（decision=APPROVE/REJECT），"
             "须 proxy_confirmed=true 且 proxy_confirmation_note 非空，项目关闭代评审时会被拒绝；"
-            "CONFIRM 代所属自然人确认研发验收完成（须传 owner_confirmed=true 与 owner_confirmation_note）；"
-            "COMPLETE 上报研发完成并提交完整 Markdown 完成报告与更新说明；"
+            "SUBMIT_REPORT 提交完成报告草稿与更新说明（不改状态，报告须六节齐全，并逐条传 items_diff："
+            "{item_no, diff: 一致|差异, note}；选差异必须写 note）；"
+            "CONFIRM 由责任主理确认研发完成，是全流程唯一一次状态变更，须先有完成报告与逐条实现差异，"
+            "报告提交后条目有新增或内容变化会返回 REPORT_OUTDATED；"
+            "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
+            "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
+            "并传 owner_confirmed=true 与 owner_confirmation_note；"
+            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，将在 1.5.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片。"
         ),
     )
     async def c4_iteration_execute(
-        action: Literal["LIST", "SUBMIT_REVIEW", "ADD_ITEMS", "TAKE", "PACK", "REVIEW", "CONFIRM", "COMPLETE"],
+        action: Literal["LIST", "SUBMIT_REVIEW", "ADD_ITEMS", "TAKE", "PACK", "REVIEW",
+                        "SUBMIT_REPORT", "CONFIRM", "RELEASE", "COMPLETE"],
         iteration_no: str | None = None,
         item_nos: list[str] | None = None,
         since: str | None = None,
         report_markdown: str | None = None,
         completion_report: dict[str, Any] | str | None = None,
+        items_diff: list[dict[str, Any]] | None = None,
         release_note: dict[str, Any] | str | None = None,
         decision: str | None = None,
         comment: str | None = None,
@@ -215,14 +224,17 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             return await with_images(await request("GET", "/commands/c4/iterations", None))
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
-                                        "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/CONFIRM/COMPLETE 时必须提供 iteration_no"},
+                                        "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/"
+                                                   "SUBMIT_REPORT/CONFIRM/RELEASE/COMPLETE 时必须提供 iteration_no"},
                                        ensure_ascii=False))
         payload: dict[str, Any] = {"iteration_no": iteration_no, "idempotency_key": idempotency_key}
         path = {"SUBMIT_REVIEW": "/commands/c4/submit-review",
                 "ADD_ITEMS": "/commands/c4/add-items",
                 "TAKE": "/commands/c4/take", "PACK": "/commands/c4/pack",
                 "REVIEW": "/commands/c4/review",
-                "CONFIRM": "/commands/c4/confirm", "COMPLETE": "/commands/c4/complete"}[action]
+                "SUBMIT_REPORT": "/commands/c4/submit-report",
+                "CONFIRM": "/commands/c4/confirm", "RELEASE": "/commands/c4/release",
+                "COMPLETE": "/commands/c4/complete"}[action]
         if action == "ADD_ITEMS":
             payload["item_nos"] = item_nos
         if action == "PACK":
@@ -233,9 +245,16 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             payload["reject_type"] = reject_type
             payload["proxy_confirmed"] = proxy_confirmed
             payload["proxy_confirmation_note"] = proxy_confirmation_note
-        if action == "CONFIRM":
+        if action in ("CONFIRM", "RELEASE"):
             payload["owner_confirmed"] = owner_confirmed
             payload["owner_confirmation_note"] = owner_confirmation_note
+        if action == "SUBMIT_REPORT":
+            if report_markdown is not None:
+                payload["report_markdown"] = report_markdown
+            payload["completion_report"] = completion_report
+            payload["items_diff"] = items_diff
+            payload["release_note"] = release_note
+            payload["images"] = images
         if action == "COMPLETE":
             if report_markdown is not None:
                 payload["report_markdown"] = report_markdown
@@ -247,17 +266,20 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     @mcp.tool(
         name="c5_iteration_item_submit",
         description=(
-            "C5 迭代条目登记：由 Agent 把与所属人对话中提到的 BUG 或需求变更登记为当前迭代条目。"
-            "仅在迭代处于执行中且调用者是本迭代执行主理时可用，来源记为 Agent 与其所属自然人。"
+            "C5 迭代条目登记：由 Agent 把与所属人对话中提到的 BUG 或需求变更登记进当前迭代。"
+            "仅在迭代处于执行中且调用者是本迭代执行主理时可用。"
+            "新建条目传 type/title/description；池中已有条目只传 item_no 即走加入，避免重复新建。"
+            "执行中加入的条目记为「临时加入」，并需重新提交完成报告。"
             "images 可传 [{filename, content_base64}] 随条目上传截图，单条最多 6 张、单张 ≤10MB。"
         ),
     )
     async def c5_iteration_item_submit(
         iteration_no: str,
-        type: Literal["REQ", "BUG"],
-        title: str,
-        description: str,
         idempotency_key: str,
+        item_no: str | None = None,
+        type: Literal["REQ", "BUG"] | None = None,
+        title: str | None = None,
+        description: str | None = None,
         domain: str | None = None,
         acceptance: str | None = None,
         impact: str | None = None,
@@ -268,22 +290,32 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         conversation_summary: str | None = None,
         images: list[dict[str, Any]] | None = None,
     ) -> list[str | Image]:
-        return await with_images(await request("POST", "/commands/c5", {
-            "iteration_no": iteration_no,
-            "type": type,
-            "title": title,
-            "description": description,
-            "domain": domain,
-            "acceptance": acceptance,
-            "impact": impact,
-            "severity": severity,
-            "importance": importance,
-            "urgency": urgency,
-            "prereq_note": prereq_note,
-            "conversation_summary": conversation_summary,
-            "images": images,
-            "idempotency_key": idempotency_key,
-        }))
+        if item_no:
+            payload: dict[str, Any] = {"iteration_no": iteration_no, "item_no": item_no,
+                                       "idempotency_key": idempotency_key}
+        else:
+            if not type or not title or not description:
+                raise ToolError(json.dumps({"code": "MISSING_FIELDS",
+                                            "message": "新建条目须提供 type、title、description；"
+                                                       "池中已有条目请传 item_no"},
+                                           ensure_ascii=False))
+            payload = {
+                "iteration_no": iteration_no,
+                "type": type,
+                "title": title,
+                "description": description,
+                "domain": domain,
+                "acceptance": acceptance,
+                "impact": impact,
+                "severity": severity,
+                "importance": importance,
+                "urgency": urgency,
+                "prereq_note": prereq_note,
+                "conversation_summary": conversation_summary,
+                "idempotency_key": idempotency_key,
+            }
+        payload["images"] = images
+        return await with_images(await request("POST", "/commands/c5", payload))
 
     @mcp.tool(
         name="c6_iteration_progress_update",
@@ -460,8 +492,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     @mcp.tool(
         name="c13_content_update",
         description=(
-            "C13 代改条目正文：以所属自然人身份修改需求、BUG 或反馈的标题、描述、验收等字段。"
-            "非管理员只能改自己创建（含自己 Agent 代提）的内容；管理角色可改本项目全部内容。"
+            "C13 修改条目内容：以所属自然人身份修改需求、BUG 或反馈的正文与属性。"
+            "可改标题、描述、验收口径、类型、功能域、影响面、严重度、重要/紧急度等字段；"
+            "非管理员只能改自己创建（含自己 Agent 代提）的内容；需求管理员与项目负责人可改本项目全部内容。"
             "每次修改生成版本，保留初始版本与最近 5 次历史，可回退。"
             "kind 取 REQ / BUG / FEEDBACK；FEEDBACK 支持 contact / environment 字段。"
         ),
@@ -478,6 +511,22 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "changes": changes,
             "idempotency_key": idempotency_key,
         }))
+
+    @mcp.tool(
+        name="c14_notification_list",
+        description=(
+            "C14 通知查询：读取当前 Agent 本人在本项目的未读通知，返回的条目会自动标为已读；"
+            "不影响所属自然人的通知。默认 20 条、单次最多 50 条，可用 before_id 游标向前翻页；"
+            "每次自动已读会写入审计摘要，不记录通知正文。"
+        ),
+    )
+    async def c14_notification_list(
+        before_id: int | None = None,
+        limit: int = 20,
+    ) -> list[str | Image]:
+        return await with_images(await request(
+            "GET", "/commands/c14/notifications" + _query({"before_id": before_id, "limit": limit}), None
+        ))
 
     return mcp
 
