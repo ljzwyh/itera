@@ -1,13 +1,12 @@
-# 飞牛 fnOS 部署说明（itera 1.3.1）
+# 飞牛 fnOS 部署说明（itera 1.4.0）
 
-本文只写飞牛 fnOS 特有的部分：镜像导入、数据目录、Compose / `docker run` 示例、反代与首次启动注意事项。
+本文只写飞牛 fnOS 特有的部分：镜像拉取、数据目录、Compose / `docker run` 示例、反代与首次启动注意事项。
 通用环境变量、健康检查、数据表结构与排查项见 [deployment-docker.md](deployment-docker.md)，两文不重复。
 
 ## 1. 前置确认
 
 - 镜像为 `linux/amd64`，适用 x86_64 的飞牛设备；ARM 机型不能直接运行（见第 7 节）。
-- 正式版标签：`itera:1.3.1`，同源别名 `itera:latest`。
-- 归档文件：`itera-1.3.1_2026-11-24.tar`（1.0.0 / 1.1.0 / 1.2.0 / 1.3.0 的旧包保留，不覆盖）。
+- 镜像来自 Docker Hub：`ljz89922771/itera:1.4.0`（1.4.0 是首个公开发布版本）。
 - 需要 fnOS 已安装「Docker」应用；终端操作用 SSH 登录后 `sudo -i`。
 
 ## 2. 数据目录放哪
@@ -22,23 +21,21 @@ mkdir -p /vol1/docker/itera/data
 - 不要放在系统盘、休眠盘或会被同步客户端改写的共享目录，避免 SQLite 写入异常。
 - 容器内统一挂到 `/data`，其中会生成 `itera.db`、`uploads/`、`.image-signing-key`、`demo-agent-token.txt`。
 
-## 3. 导入镜像（两种方式）
+## 3. 拉取镜像（两种方式）
 
 ### 方式 A：Docker 应用图形界面
 
 1. 打开 fnOS「Docker」应用 → 「镜像」。
-2. 选择「导入」/「添加镜像」，选中 `itera-1.3.1_2026-11-24.tar`，等待导入完成。
-3. 镜像列表出现 `itera`，标签 `1.3.1`；如需 `latest`，在终端执行 `docker tag itera:1.3.1 itera:latest`。
+2. 选择「拉取」/「添加镜像」，填入 `ljz89922771/itera:1.4.0`，等待拉取完成。
+3. 镜像列表出现 `ljz89922771/itera`，标签 `1.4.0`。
 
 ### 方式 B：SSH 终端
 
 ```bash
-docker load -i /vol1/docker/itera-1.3.1_2026-11-24.tar
+docker pull ljz89922771/itera:1.4.0
 docker images | grep itera
-# itera   1.3.1   ...   约 306MB
+# ljz89922771/itera   1.4.0   ...   约 306MB
 ```
-
-导入后可删掉 tar 包，或留作回滚备份。
 
 ## 4. 启动容器
 
@@ -51,7 +48,7 @@ name: itera
 
 services:
   itera:
-    image: itera:1.3.1
+    image: ljz89922771/itera:1.4.0
     container_name: itera
     restart: unless-stopped
     ports:
@@ -94,7 +91,7 @@ docker run -d --name itera --restart unless-stopped \
   -v /vol1/docker/itera/data:/data \
   -e ITERA_PUBLIC_URL=http://192.168.1.10:8080 \
   -e ITERA_SEED_DEMO=1 \
-  itera:1.3.1
+  ljz89922771/itera:1.4.0
 ```
 
 `docker run` 方式下其余变量使用镜像内默认值；需要覆盖时继续追加 `-e`。完整变量表见 [deployment-docker.md](deployment-docker.md) 第 4 节。
@@ -138,13 +135,13 @@ docker ps --filter name=itera --format "{{.Status}}"
 
 ## 7. 架构不匹配（ARM 机型）
 
-`itera:1.3.1` 是 `linux/amd64` 镜像，ARM 架构的飞牛设备加载后启动会报 `exec format error`。此时需改用多架构构建：
+`ljz89922771/itera:1.4.0` 是 `linux/amd64` 镜像，ARM 架构的飞牛设备启动会报 `exec format error`。此时需改用多架构构建：
 
 ```bash
-docker buildx build --platform linux/arm64 --output type=docker -t itera:1.3.1 .
+docker buildx build --platform linux/arm64 --output type=docker -t ljz89922771/itera:1.4.0 .
 ```
 
-在有 buildx 的 x86 环境构建（需 QEMU 模拟）或直接在 ARM 设备上构建，再 `docker save` 导出对应架构的归档。基础镜像 `python:3.12-slim` 有 arm64 版本，源码无需改动。
+在有 buildx 的 x86 环境构建（需 QEMU 模拟）或直接在 ARM 设备上构建，再在目标设备上运行。基础镜像 `python:3.12-slim` 有 arm64 版本，源码无需改动。
 
 ## 8. 备份、升级与回滚
 
@@ -159,39 +156,24 @@ docker compose start
 
 必须整个 `data/` 一起备份，尤其 `.image-signing-key` 与 `uploads/`；只备份 `itera.db` 会导致历史图片签名链接失效。在线备份与恢复细节见 [deployment-docker.md](deployment-docker.md) 第 6 节。
 
-**从 1.3.0 升级到 1.3.1**：
+**升级到新版本**：
+
+1.4.0 是首个公开发布版本。后续升级直接拉取新标签，数据目录保持不动：
 
 ```bash
-docker tag itera:1.3.0 itera:backup-$(date +%Y%m%d)   # 留回滚点
-docker load -i /vol1/docker/itera-1.3.1_2026-11-24.tar
-docker tag itera:1.3.1 itera:latest
+# 升级前先做上面的备份
+docker pull ljz89922771/itera:<新版本>
 docker compose up -d --force-recreate
 docker compose ps
 ```
 
-- `data/` 数据卷原样保留；1.3.1 新增 `iterations.reviewed_by_member_id`（记录实际评审人，Agent 代评审记所属自然人），旧 `reviewer_member_id` 仅作历史兼容。启动时自动迁移。
-- 1.3.1 取消「指定评审人」：提交评审不再要求评审人，任何具备评审权限（评审人或项目负责人）的成员都可评审；草案与待评审阶段可通过「添加条目」或 `C4 ADD_ITEMS` 追加池内条目。
-- 迁移只加列与补索引，不删列、不改列类型。
-- 新归档的标签是 `1.3.1`，`docker-compose.yml` 的 `image` 要同步改成 `itera:1.3.1`。
-- 回滚到 1.3.0 时，新增列不会影响旧版本读取。
-
-**从 1.0.0 升级到 1.1.0**：
-
-```bash
-docker tag itera:1.0.0 itera:backup-$(date +%Y%m%d)   # 留回滚点
-docker load -i /vol1/docker/itera-1.1.0_2026-11-23.tar
-docker tag itera:1.1.0 itera:latest
-docker compose up -d --force-recreate
-docker compose ps
-```
-
-- `data/` 数据卷原样保留，不迁移；1.1.0 未改表结构。
-- 新归档的标签是 `1.1.0`，`docker-compose.yml` 的 `image` 要同步改成 `itera:1.1.0`。
+- `data/` 数据卷原样保留；启动迁移只加列、建缺失表与补索引，不删列、不改列类型。
+- `docker-compose.yml` 的 `image` 要同步改成新版本标签。
 
 **回滚**：
 
 ```bash
-# 把 docker-compose.yml 的 image 改回 itera:1.0.0 后执行
+# 把 docker-compose.yml 的 image 改回上一个版本后执行
 docker compose up -d --force-recreate
 ```
 

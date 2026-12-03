@@ -91,7 +91,7 @@ itera 服务端已经把中间层准备好了，客户端里只填地址和 toke
 
 下载的本地包里有这些文件：
 
-- `server.py`：适配脚本，和云端接入共用同一份实现，十三个工具能力一致；
+- `server.py`：适配脚本，和云端接入共用同一份实现，十四个工具能力一致；
 - `requirements.txt`：依赖清单（`httpx`、`mcp`）；
 - `mcp_config.example.json`：云端接入模板，仅作对照；
 - `mcp_config.local.example.json`：本地接入模板；
