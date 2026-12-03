@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把十三条 Agent 命令映射成十三个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把十四条 Agent 命令映射成十四个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册十三个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册十四个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",

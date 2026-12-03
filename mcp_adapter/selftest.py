@@ -1,4 +1,4 @@
-"""MCP 适配层自测：启动 stdio 服务端，列出十三个工具并调用 C4 LIST 与 C8。
+"""MCP 适配层自测：启动 stdio 服务端，列出十四个工具并调用 C4 LIST 与 C8。
 
 用法：python mcp_adapter/selftest.py
 需要后端已启动；Agent token 可用环境变量 ITERA_AGENT_TOKEN 覆盖。
