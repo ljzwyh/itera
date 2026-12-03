@@ -2,7 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-当前公开版本：**1.4.0**（首个公开发布版本），镜像 `ljz89922771/itera:1.4.0`。1.4.0 包含：研发完成收口为「执行主理提交报告草稿 + 责任主理确认」的单次状态变更与逐条实现差异；`C4 RELEASE` 支持负责人明确确认后由 Agent 代发布；`C13` 内容修改与版本回退、`C14` 未读通知查询；成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.4.1**（2026-12-03），镜像 `ljz89922771/itera:1.4.1`。1.4.1 调整超管账号初始化方式：首次启动固定创建 `admin` / `admin123`，之后密码以数据库为准、重启不再被环境变量覆盖，并提供 SSH 重置命令；其余功能与 1.4.0（首个公开发布版本）一致，包含研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -22,7 +22,7 @@
 ├── demo_flow.py                # 完整链路演示脚本
 ├── requirements.txt
 ├── docker-compose.yml          # 单机 / 测试环境（宿主机 8080 → 容器 8000）
-├── docker-compose.prod.yml     # NAS 生产部署模板（Docker Hub 镜像、超管账号、数据卷、健康检查）
+├── docker-compose.prod.yml     # NAS 生产部署模板（Docker Hub 镜像、数据卷、健康检查）
 ├── Dockerfile                  # 单容器镜像：内核 + 前端 + 远程 /mcp 端点
 ├── backend/app/
 │   ├── main.py                 # FastAPI 应用、静态资源、错误处理
@@ -86,7 +86,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.4.0
+  ljz89922771/itera:1.4.1
 ```
 
 或用仓库内的 compose 文件：
@@ -139,18 +139,26 @@ ITERA_HOST=0.0.0.0 ITERA_PORT=8000 python run.py
 | `ITERA_MAX_IMAGES` | `6` | 单条反馈/条目最多图片数（单张不超过 10MB） |
 | `ITERA_IMAGE_THUMB_EDGE` | `1600` | 缩略图长边像素上限，体积控制在 300KB 以内 |
 | `ITERA_SESSION_TTL_HOURS` | `12` | 登录会话有效期 |
-| `ITERA_SUPER_ADMIN_USERNAME` | 空 | 系统超管登录账号；每次启动按环境变量同步（同账号升级，不重复建号） |
-| `ITERA_SUPER_ADMIN_PASSWORD` | 空 | 超管密码；每次启动按环境变量同步到既有超管账号（至少 6 位） |
 
 所有路径都由代码位置推导，仓库整体改名或迁移目录后无需修改配置。
 
 ## 初始账号与演示数据
 
-`seed_demo.py` 会创建项目 `DEMO`（演示项目 · 客户服务平台）：
+首次启动（数据库里还没有超管）会自动创建系统超管 `admin` / `admin123`，显示名固定为「超管」。初始化只执行一次，之后在「系统管理 → 账号」里修改的密码保存在数据库中，重启或重新部署都不会被覆盖。
+
+忘记超管密码时，SSH 登录部署机执行（容器名按实际部署调整）：
+
+```bash
+docker exec itera python /app/reset_admin_password.py
+```
+
+命令只把超管密码重置回 `admin123` 并让其现有会话失效，不改账号、项目与业务数据。
+
+`seed_demo.py` 会创建项目 `DEMO`（演示项目 · 客户服务平台）。演示库中的 `admin` 账号在首次启动后即为超管，密码为 `admin123`；其余演示账号密码为 `itera123`：
 
 | 用户名 | 姓名 | 角色 | 密码 |
 | --- | --- | --- | --- |
-| `admin` | 张明 | 项目管理员 | `itera123` |
+| `admin` | 张明 | 超管 + 项目管理员 | `admin123` |
 | `reviewer` | 李静 | 评审人 | `itera123` |
 | `dev` | 王涛 | 执行成员 | `itera123` |
 | `qa` | 陈可 | 需求管理员 | `itera123` |

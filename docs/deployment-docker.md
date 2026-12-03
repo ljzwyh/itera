@@ -1,8 +1,8 @@
-# itera Docker 部署说明（正式版 1.4.0 / NAS 通用）
+# itera Docker 部署说明（正式版 1.4.1 / NAS 通用，2026-12-03）
 
 单容器镜像，内含三部分：FastAPI 后端、原生前端静态资源、远程 MCP 端点 `/mcp`。
 宿主机端口 **8080**，容器内监听 8000，数据挂载到宿主机目录 `./data`。
-镜像来自 Docker Hub：`ljz89922771/itera:1.4.0`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
+镜像来自 Docker Hub：`ljz89922771/itera:1.4.1`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
 
 ## 1. 文件清单
 
@@ -19,7 +19,7 @@
 从 Docker Hub 拉取并启动：
 
 ```bash
-docker pull ljz89922771/itera:1.4.0
+docker pull ljz89922771/itera:1.4.1
 docker compose up -d
 docker compose logs -f --tail 50   # Ctrl+C 退出日志
 ```
@@ -32,7 +32,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.4.0
+  ljz89922771/itera:1.4.1
 ```
 
 确认状态为 `healthy`：
@@ -40,10 +40,10 @@ docker run -d --name itera \
 ```bash
 docker compose ps
 # NAME   IMAGE                         STATUS
-# itera  ljz89922771/itera:1.4.0     Up (healthy)   0.0.0.0:8080->8000/tcp
+# itera  ljz89922771/itera:1.4.1     Up (healthy)   0.0.0.0:8080->8000/tcp
 ```
 
-镜像默认标签为 `ljz89922771/itera:1.4.0`；需要自行构建时在仓库根目录执行 `docker compose build`。
+镜像默认标签为 `ljz89922771/itera:1.4.1`；需要自行构建时在仓库根目录执行 `docker compose build`。
 
 访问地址（把 `<服务器地址>` 换成实际地址）：
 
@@ -55,13 +55,34 @@ docker compose ps
 | 健康检查 | `http://<服务器地址>:8080/api/health` |
 | 远程 MCP | `http://<服务器地址>:8080/mcp` |
 
-## 3. 演示数据与账号
+## 3. 初始账号与超管密码
 
-`ITERA_SEED_DEMO=1`（默认）时，容器启动检测到数据库不存在会自动执行 `seed_demo.py`，日志会打印账号与 Agent 凭据。
+首次启动时，如果数据库里还没有超管，系统会自动创建：
+
+| 项 | 默认值 |
+| --- | --- |
+| 登录账号 | `admin` |
+| 密码 | `admin123` |
+| 显示名 | `超管` |
+
+- 初始化只执行一次；之后在「系统管理 → 账号」中修改的密码以数据库为准，重启容器、重新部署都不会被覆盖。
+- 超管本人可在「系统管理 → 账号」中对自己的账号点「修改密码」；其他管理员看不到可操作入口。
+- 忘记密码：SSH 登录部署机后执行（容器名按实际部署调整，默认 `itera`）：
+
+```bash
+docker exec itera python /app/reset_admin_password.py
+```
+
+- 重置命令只把超管密码改回 `admin123` 并让该账号现有会话失效，不改账号、项目与业务数据。
+- 首次登录后请立即修改默认密码。
+
+### 演示数据（ITERA_SEED_DEMO=1）
+
+`ITERA_SEED_DEMO=1`（默认）时，容器启动检测到数据库不存在会自动执行 `seed_demo.py`，日志会打印账号与 Agent 凭据。演示账号 `admin` 会在首次启动后成为超管，密码为 `admin123`；其余演示账号密码为 `itera123`。
 
 | 账号 | 密码 | 角色 |
 | --- | --- | --- |
-| `admin` | `itera123` | 项目管理员（张明） |
+| `admin` | `admin123` | 超管 + 项目管理员（张明） |
 | `qa` | `itera123` | 需求管理员（陈可） |
 | `dev` | `itera123` | 执行人（王涛） |
 | `reviewer` | `itera123` | 评审人（李静） |
@@ -148,7 +169,7 @@ cp data/itera-backup.db itera-backup-$(date +%Y%m%d-%H%M).db
 
 ## 7. 升级镜像
 
-1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
+1.4.1 为当前版本，1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
 
 ```bash
 # 1. 升级前先做一次第 6 节的备份
@@ -162,7 +183,7 @@ docker compose ps
 ```
 
 - 启动迁移只做 `ALTER TABLE ADD COLUMN`、建缺失表与索引补齐，不删列、不改列类型；迁移可重复执行，历史数据不受影响。
-- 升级后打开管理端确认版本号，调用一次 `c8_usage_guide` 确认教程版本与工具数（1.4.0 为 14 个工具）。
+- 升级后打开管理端确认版本号，调用一次 `c8_usage_guide` 确认教程版本与工具数（当前版本为 14 个工具）。
 - 回滚：把 `docker-compose.yml` 的 `image` 改回上一个版本标签后重建容器；新增列与新表对旧版本无影响。若新版本改过数据结构，回滚时需同时用升级前的数据目录备份恢复。
 
 ## 8. NAS 部署差异
@@ -217,7 +238,7 @@ curl http://localhost:8080/api/health
 | 检查项 | 方法 | 预期结果 |
 | --- | --- | --- |
 | 健康检查 | `GET /api/health` | `ok=true`，容器状态 `Up (healthy)` |
-| 登录 | `POST /api/auth/login`，admin / itera123 | `ok=true`，返回 DEMO 项目成员身份 |
+| 登录 | `POST /api/auth/login`，admin / admin123 | `ok=true`，返回超管身份 |
 | 公开反馈页 | `GET /f/DEMO` | HTTP 200，返回公开反馈页 HTML |
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
