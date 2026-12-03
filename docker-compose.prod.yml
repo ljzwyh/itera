@@ -1,14 +1,15 @@
 # itera 生产部署（飞牛 fnOS / NAS 通用）
 # 用法：把本文件拷到 NAS 的部署目录（如 /vol1/docker/itera/docker-compose.prod.yml），
 #      改好下面标注 CHANGE_ME 与卷路径后执行：docker compose -f docker-compose.prod.yml up -d
-# 镜像来自 Docker Hub：ljz89922771/itera:1.4.0；也可先 docker pull 再启动。
-# 本文件不启用演示数据（ITERA_SEED_DEMO=0），首次启动前必须填好系统超管账号。
+# 镜像来自 Docker Hub：ljz89922771/itera:1.4.1；也可先 docker pull 再启动。
+# 本文件不启用演示数据（ITERA_SEED_DEMO=0）。首次启动自动创建超管 admin / admin123，
+# 登录后请在「系统管理 → 账号」中修改密码；忘记密码可用 reset_admin_password.py 重置。
 
 name: itera
 
 services:
   itera:
-    image: ljz89922771/itera:1.4.0
+    image: ljz89922771/itera:1.4.1
     container_name: itera
     restart: unless-stopped
     ports:
@@ -32,11 +33,6 @@ services:
       #   域名/反代：https://itera.example.com（与反向代理保持一致）
       # 填错会出现「页面能开、图片 403、Agent 连不上」。
       ITERA_PUBLIC_URL: "http://CHANGE_ME:8080"
-
-      # ---- 首次启动的系统超管（必填）----
-      # 系统内唯一的超级管理员，密码不会回显；创建后请妥善保管。
-      ITERA_SUPER_ADMIN_USERNAME: "CHANGE_ME_ADMIN"
-      ITERA_SUPER_ADMIN_PASSWORD: "CHANGE_ME_STRONG_PASSWORD"
 
       # ---- 生产环境关闭演示数据（必填，保持 0）----
       ITERA_SEED_DEMO: "0"
