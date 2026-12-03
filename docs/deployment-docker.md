@@ -245,7 +245,7 @@ Invoke-RestMethod http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c13 十三个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c14 十四个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

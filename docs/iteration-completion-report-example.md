@@ -1,7 +1,8 @@
 # 迭代完成报告（示例骨架）
 
-> 用于 C4 COMPLETE 的 `completion_report.markdown`，也可作为人工填写模板。
-> 六节固定骨架，缺节只提示、不拦截完成；正文长度不设门槛。
+> 用于 `C4 SUBMIT_REPORT` 的 `report_markdown` / `completion_report.markdown`，也可作为人工填写模板。
+> 六节固定骨架，确认与发布前必须齐全（缺节返回 `COMPLETION_REPORT_INCOMPLETE`）；正文长度不设门槛。
+> 提交时还须逐条传 `items_diff: [{item_no, diff: 一致|差异, note}]`；选「差异」必须写明最终实现方案与需求的差异原因。
 
 # 迭代概述
 
@@ -10,7 +11,8 @@
 # 范围与条目清单
 
 - 计划内条目：ITEM-XXX-0001 ~ ITEM-XXX-000N，全部关闭
-- 迭代内新增：ITEM-XXX-000X，说明新增原因
+- 临时加入：ITEM-XXX-000X，说明加入原因与影响
+- 实现差异：逐条说明哪些条目与需求一致、哪些存在差异（差异须写原因）
 - 未纳入范围：说明取舍与后续安排
 
 # 产品设计
