@@ -73,15 +73,25 @@ p { margin: 0; }
 .who-role { font-size: 11px; color: var(--muted); }
 .sidebar-foot .logout { margin-top: 10px; width: 100%; }
 
+/* 部署版本号：固定右下角，版本取自后端健康检查，前端不做硬编码 */
+.app-version {
+  position: fixed; right: 14px; bottom: 10px; z-index: 30;
+  padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px;
+  background: rgba(255, 255, 255, .86); color: var(--muted);
+  font-size: 11px; letter-spacing: .02em; pointer-events: none; opacity: .9;
+}
+.app-version:empty { display: none; }
+
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 0 28px; background: rgba(244, 245, 242, .86); backdrop-filter: blur(8px);
+  min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 28px; background: rgba(244, 245, 242, .86); backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20;
 }
+.topbar > div:first-child { min-width: 0; }
 .page-title { font-size: 19px; font-weight: 700; }
 .page-sub { font-size: 12px; color: var(--muted); margin-top: 1px; }
-.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .content { padding: 24px 28px 56px; max-width: 1280px; width: 100%; }
 
 /* primitives */
@@ -107,13 +117,21 @@ p { margin: 0; }
   box-shadow: var(--shadow);
 }
 .card-head {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 18px 20px 0;
 }
 .card-title { font-size: 15px; font-weight: 650; }
 .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .card-body { padding: 18px 20px; }
 .section-gap { margin-top: 20px; }
+.timeline { margin: 2px 0 0 5px; }
+.tl-item { position: relative; padding: 0 0 16px 18px; border-left: 2px solid var(--line); }
+.tl-item:last-child { padding-bottom: 0; border-left-color: transparent; }
+.tl-dot { position: absolute; left: -6px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.tl-item.green .tl-dot { background: var(--accent); }
+.tl-item.red .tl-dot { background: var(--red); }
+.tl-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+.tl-body .hint { margin-top: 2px; }
 .grid { display: grid; gap: 16px; }
 .grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -270,13 +288,26 @@ textarea { resize: vertical; min-height: 78px; }
 .progress-text { font-size: 13.5px; }
 .progress-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
 
-.it-hero { padding: 22px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+/* 迭代头部：标题区与统计区同排，元信息、操作各自独立成行，避免换行后整块靠左留白 */
+.it-hero { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
 .it-hero h2 { font-size: 24px; letter-spacing: -.03em; }
 .it-hero .sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
-.it-hero-right { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-.count-strip { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 4px; }
-.count-strip .n { font-size: 20px; font-weight: 700; }
+.it-hero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+.it-hero-main { flex: 1 1 320px; min-width: 0; }
+.it-hero-stats { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.it-hero-meta { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 12px; color: var(--muted); }
+.it-hero-meta > span { min-width: 0; }
+.it-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.it-hero-actions .btn-row { flex: 0 1 auto; }
+.it-hero-actions .hint { flex: 0 1 auto; }
+.count-strip {
+  display: flex; gap: 22px; flex-wrap: wrap;
+  padding: 10px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft);
+}
+.count-strip .n { font-size: 20px; font-weight: 700; line-height: 1.25; }
 .count-strip .l { font-size: 11px; color: var(--muted); }
+.it-progress { border-top: 1px solid var(--line); padding: 16px 22px 20px; }
+.progress-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 
 .screenshots { display: flex; gap: 8px; flex-wrap: wrap; }
 .screenshots a { display: block; width: 88px; height: 66px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
@@ -377,7 +408,7 @@ pre.report {
   .nav a { white-space: nowrap; }
   .sidebar-foot { display: none; }
   .content { padding: 18px 16px 40px; }
-  .topbar { padding: 0 16px; }
+  .topbar { padding: 10px 16px; }
   .grid.cols-3, .grid.cols-4 { grid-template-columns: repeat(2, 1fr); }
   .login-page { grid-template-columns: 1fr; }
   .login-brand { display: none; }
@@ -385,6 +416,10 @@ pre.report {
 @media (max-width: 560px) {
   .grid.cols-2, .grid.cols-3, .grid.cols-4 { grid-template-columns: 1fr; }
   .form-row.two, .form-row.three { grid-template-columns: 1fr; }
+  .it-hero { padding: 18px 16px; }
+  .it-hero-stats { align-items: flex-start; }
+  .it-progress { padding: 14px 16px 18px; }
+  .progress-form { grid-template-columns: 1fr; }
 }
 
 /* Markdown 渲染区（完成报告、Agent 接入、更新说明共用） */
@@ -433,8 +468,27 @@ pre.report {
 .log-date { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .log-date input { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-2); font-size: 12px; }
 .log-pager { display: flex; align-items: center; gap: 8px; }
+/* 列表统一分页条：位于表格容器之外、表格正下方；计数居左、翻页按钮居右，单行同高 */
+.pager-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; padding: 12px 20px; border-top: 1px solid var(--line);
+}
+.pager-bar .pager-info { font-size: 12px; color: var(--muted); }
+.pager-bar .pager-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.pager-bar .pager-actions .btn { min-width: 74px; }
+.card-body .pager-bar { padding-left: 0; padding-right: 0; }
 .log-text { font-size: 13px; color: var(--ink); line-height: 1.55; }
 .log-meta { margin-top: 3px; font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .log-raw { margin-top: 4px; }
 .log-raw summary { font-size: 11px; color: var(--muted); cursor: pointer; }
 .log-raw pre { margin: 6px 0 0; padding: 8px 10px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; font-size: 11px; color: var(--ink-2); max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+
+/* 完成报告：逐条实现差异 */
+.diff-list { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.diff-item { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.diff-item:last-child { border-bottom: 0; }
+.diff-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 7px; }
+.diff-item-title { font-weight: 600; min-width: 0; }
+.diff-item-controls { display: flex; gap: 8px; align-items: center; }
+.diff-item-controls select { width: 96px; flex: none; }
+.diff-item-controls input { flex: 1; min-width: 0; }
