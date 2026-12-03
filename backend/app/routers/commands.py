@@ -1,7 +1,7 @@
 """Agent 十三条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
 C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 项目记忆、C8 使用教程、
 C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
-C13 代改条目正文。
+C13 修改条目内容。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -43,7 +43,7 @@ from ..services import pools
 from ..services import iterations as iteration_service
 from ..services import memory as memory_service
 from ..services import versions as version_service
-from ..store import get_feedback, get_iteration_by_no, get_work_item
+from ..store import audit, get_feedback, get_iteration_by_no, get_work_item
 
 router = APIRouter()
 
@@ -279,14 +279,15 @@ async def c4_pack(payload: dict, principal: Principal = Depends(current_principa
     return _ok(data, replayed)
 
 
-@router.post("/commands/c4/complete")
-async def c4_complete(payload: dict, principal: Principal = Depends(current_principal),
-                      conn: sqlite3.Connection = Depends(get_db)):
+@router.post("/commands/c4/submit-report")
+async def c4_submit_report(payload: dict, principal: Principal = Depends(current_principal),
+                           conn: sqlite3.Connection = Depends(get_db)):
+    """C4 SUBMIT_REPORT：执行侧提交完成报告草稿，不改状态，等待责任主理确认。"""
     _require_agent(principal)
 
     def run():
         iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
-        updated = iteration_service.complete_iteration(conn, principal, iteration, payload)
+        updated = iteration_service.submit_completion_report(conn, principal, iteration, payload)
         for entry in payload.get("images") or []:
             if isinstance(entry, dict):
                 image_service.add_image(
@@ -294,25 +295,37 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
                     str(entry.get("filename") or ""), str(entry.get("content_base64") or ""),
                     principal.member_id,
                 )
-        memories, memory_meta = memory_service.active_memories_for_iteration(conn, updated)
         report = iteration_service.report_payload(conn, updated)
-        return {"command": "C4", "command_name": "执行迭代", "action": "COMPLETE",
+        return {"command": "C4", "command_name": "执行迭代", "action": "SUBMIT_REPORT",
                 "iteration": iteration_row(conn, updated),
                 "has_report": report["has_report"],
+                "draft": report["draft"],
                 "report_chars": report["chars"],
                 "missing_sections": report["missing_sections"],
-                "missing_section_names": report["missing_sections"],
-                "warnings": report["missing_sections"],
+                "items_diff_summary": report["items_diff_summary"],
+                "report_stale": report["stale"],
                 "report_url": f"/api/iterations/{updated['iteration_no']}/report",
                 "report_download_url": f"/api/iterations/{updated['iteration_no']}/report/raw",
-                "memories": memories,
-                "memory_meta": memory_meta,
-                "memory_review": memory_service.build_completion_memory_review(conn, updated, "COMPLETE"),
+                "next_step": ("由责任主理在界面确认或通过 C4 CONFIRM 确认研发完成；报告缺节、"
+                              "遗漏逐条实现差异或条目在报告后发生变化时确认会被拒绝"),
                 "progress_overview": memory_service.overview_payload(conn, principal.project_id)}
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
-        data, replayed = _idem(conn, principal, "c4_complete", payload.get("idempotency_key"), run)
+        data, replayed = _idem(conn, principal, "c4_submit_report", payload.get("idempotency_key"), run)
     return _ok(data, replayed)
+
+
+@router.post("/commands/c4/complete")
+async def c4_complete(payload: dict, principal: Principal = Depends(current_principal),
+                      conn: sqlite3.Connection = Depends(get_db)):
+    """C4 COMPLETE 已废弃：明确拒绝并指引新流程，下一版本移除。"""
+    _require_agent(principal)
+    raise ApiError(
+        "COMPLETE_MERGED_INTO_CONFIRM",
+        "C4 COMPLETE 已并入研发完成确认：请先 C4 SUBMIT_REPORT 提交完成报告，再由责任主理 C4 CONFIRM 确认",
+        409,
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.5.0"},
+    )
 
 
 @router.post("/commands/c4/confirm")
@@ -331,6 +344,26 @@ async def c4_confirm(payload: dict, principal: Principal = Depends(current_princ
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_confirm", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/release")
+async def c4_release(payload: dict, principal: Principal = Depends(current_principal),
+                     conn: sqlite3.Connection = Depends(get_db)):
+    """C4 RELEASE：项目负责人所属 Agent 代其发布迭代，须显式确认证据。"""
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_ADMIN)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.release_iteration(conn, principal, iteration, payload)
+        data = iteration_row(conn, updated)
+        return {"command": "C4", "command_name": "执行迭代", "action": "RELEASE",
+                "iteration": data, "release": data["release"],
+                "next_step": "迭代已闭环；若本轮尚未完成共享记忆评估，请用 C7 EVALUATE 留痕"}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_release", payload.get("idempotency_key"), run)
     return _ok(data, replayed)
 
 
@@ -380,7 +413,7 @@ async def c4_submit_review(payload: dict, principal: Principal = Depends(current
 @router.post("/commands/c4/add-items")
 async def c4_add_items(payload: dict, principal: Principal = Depends(current_principal),
                        conn: sqlite3.Connection = Depends(get_db)):
-    """C4 ADD_ITEMS：草案或待评审阶段把池内待处理条目追加到迭代。"""
+    """C4 ADD_ITEMS：草案、待评审或执行中（确认完成前）把池内待处理条目加入迭代。"""
     _require_agent(principal)
 
     def run():
@@ -457,10 +490,11 @@ async def c7(payload: dict, principal: Principal = Depends(current_principal),
     if action == "LIST":
         kind = str(payload.get("kind") or "").strip() or None
         status = str(payload.get("status") or "").strip() or None
-        result = memory_service.list_memories(conn, principal.project_id, kind, status)
+        result = memory_service.list_memories(conn, principal.project_id, kind, status, 1, 100)
         return _ok({"command": "C7", "command_name": "项目记忆", "action": "LIST",
                     "memories": result["items"], "counts": result["counts"],
-                    "pending_count": result["pending_count"], "total": result["total"]})
+                    "pending_count": result["pending_count"], "total": result["total"],
+                    "has_more": result["has_more"]})
     _reject_observer_agent(principal)
 
     if action == "PROPOSE":
@@ -717,7 +751,7 @@ async def c12(payload: dict, principal: Principal = Depends(current_principal),
 @router.post("/commands/c13")
 async def c13(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
-    """C13 修改能力：代自然人修改需求/BUG/反馈正文，按白名单字段生成版本并留痕。"""
+    """C13 修改能力：代自然人修改需求/BUG/反馈内容与属性，按白名单字段生成版本并留痕。"""
     _require_agent(principal)
     _reject_observer_agent(principal)
 
@@ -771,8 +805,8 @@ _C8_TOPICS = {
     "onboarding": ("onboarding", ()),
     "命令": ("usage", ("命令清单",)),
     "commands": ("usage", ("命令清单",)),
-    "流程": ("usage", ("典型流程", "最小闭环")),
-    "flows": ("usage", ("典型流程", "最小闭环")),
+    "流程": ("usage", ("一轮迭代从头到尾怎么走", "最小闭环")),
+    "flows": ("usage", ("一轮迭代从头到尾怎么走", "最小闭环")),
     "排查": ("troubleshooting", ()),
     "troubleshooting": ("troubleshooting", ()),
 }
@@ -833,6 +867,61 @@ def c8(topic: str | None = None, principal: Principal = Depends(current_principa
     })
 
 
+@router.get("/commands/c14/notifications")
+def c14(before_id: int | None = None, limit: int = 20,
+        principal: Principal = Depends(current_principal),
+        conn: sqlite3.Connection = Depends(get_db)):
+    """C14 通知查询：只读本人未读通知，返回的条目在同一事务内自动标为已读。"""
+    _require_agent(principal)
+    size = max(1, min(50, int(limit or 20)))
+    clauses = ["project_id = ?", "member_id = ?", "read_at IS NULL"]
+    params: list = [principal.project_id, principal.member_id]
+    if before_id:
+        clauses.append("id < ?")
+        params.append(int(before_id))
+    where = " AND ".join(clauses)
+    unread_before = conn.execute(
+        f"SELECT COUNT(*) AS n FROM notifications WHERE {where}", params
+    ).fetchone()["n"]
+    rows = conn.execute(
+        f"SELECT * FROM notifications WHERE {where} ORDER BY id DESC LIMIT ?",
+        (*params, size + 1),
+    ).fetchall()
+    has_more = len(rows) > size
+    rows = rows[:size]
+    now = utcnow()
+    if rows:
+        marks = ",".join("?" * len(rows))
+        conn.execute(
+            f"UPDATE notifications SET read_at = ? WHERE id IN ({marks})",
+            (now, *[int(r["id"]) for r in rows]),
+        )
+        audit(conn, principal.project_id, principal.member_id, "notification_agent_read", "notification",
+              str(principal.member_id), None,
+              {"agent": principal.display_name, "owner_member_id": principal.owner_member_id,
+               "count": len(rows), "first_id": int(rows[0]["id"]), "last_id": int(rows[-1]["id"]),
+               "at": now})
+    unread_after = int(unread_before) - len(rows)
+    conn.commit()
+    return _ok({
+        "command": "C14", "command_name": "通知查询",
+        "items": [
+            {
+                "id": r["id"], "type": r["type"], "message": r["message"],
+                "object_type": r["object_type"], "object_id": r["object_id"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ],
+        "count": len(rows),
+        "unread_count": max(0, unread_after),
+        "has_more": has_more,
+        "next_before_id": rows[-1]["id"] if rows and has_more else None,
+        "brief": (f"本次返回 {len(rows)} 条未读通知，已自动标为已读；"
+                  f"仍有 {max(0, unread_after)} 条未读{'，可用 before_id 继续翻页' if has_more else ''}。"),
+    })
+
+
 @router.get("/commands")
 def command_help(principal: Principal = Depends(current_principal)):
     _require_agent(principal)
@@ -852,8 +941,10 @@ def command_help(principal: Principal = Depends(current_principal)):
             "TAKE": "POST /commands/c4/take",
             "PACK": "POST /commands/c4/pack",
             "REVIEW": "POST /commands/c4/review",
+            "SUBMIT_REPORT": "POST /commands/c4/submit-report",
             "CONFIRM": "POST /commands/c4/confirm",
-            "COMPLETE": "POST /commands/c4/complete"}},
+            "RELEASE": "POST /commands/c4/release",
+            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，1.5.0 移除）"}},
         "C4_SUBMIT_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
             "idempotency_key": "...",
@@ -864,7 +955,8 @@ def command_help(principal: Principal = Depends(current_principal)):
             "iteration_no": "IT-XXX-0001",
             "item_nos": ["REQ-XXX-0001", "BUG-XXX-0002"],
             "idempotency_key": "...",
-            "说明": ("草案或待评审可追加池内待处理条目；待评审期间追加会记录范围变更痕迹；条目已属于其他迭代时返回 ITEM_ALREADY_IN_ITERATION。"),
+            "说明": ("草案、待评审或执行中（研发完成确认前）可追加池内待处理条目；待评审期间追加会记录范围变更痕迹；"
+                     "执行中加入记为「临时加入」，并需重新提交完成报告；条目已属于其他迭代时返回 ITEM_ALREADY_IN_ITERATION。"),
         },
         "C4_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
@@ -878,28 +970,48 @@ def command_help(principal: Principal = Depends(current_principal)):
                      "否则返回 REVIEW_CONFIRMATION_REQUIRED。项目关闭代评审时返回 "
                      "PROJECT_PROXY_REVIEW_DISABLED。审计记为 AGENT_PROXY。"),
         },
+        "C4_SUBMIT_REPORT_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "report_markdown": "# 迭代概述\n...\n# 范围与条目清单\n...",
+            "items_diff": [{"item_no": "REQ-XXX-0001", "diff": "一致|差异", "note": "选差异时必填"}],
+            "release_note": {"add": [], "fix": [], "adjust": []},
+            "idempotency_key": "...",
+            "说明": ("执行主理提交完成报告草稿与更新说明，不改状态、不算确认。须逐条登记实现差异："
+                     "选「一致」表示按需求落地（需求方源头修改后按新内容实现也算一致）；选「差异」须写明"
+                     "最终实现方案与需求的差异原因。报告必须六节齐全，确认时缺节返回 COMPLETION_REPORT_INCOMPLETE；"
+                     "遗漏差异返回 ITEM_DIFF_REQUIRED，差异未写说明返回 ITEM_DIFF_NOTE_REQUIRED。重复提交覆盖草稿。"),
+        },
         "C4_CONFIRM_BODY": {
             "iteration_no": "IT-XXX-0001",
             "owner_confirmed": True,
             "owner_confirmation_note": "所属自然人在会话中的明确确认表述",
             "idempotency_key": "...",
-            "说明": ("仅本迭代执行主理的 Agent 可代其所属自然人确认；"
-                     "owner_confirmed 必须为 true 且确认表述非空，否则返回 OWNER_CONFIRMATION_REQUIRED。"
-                     "审计记为 AGENT_PROXY，含 Agent、所属自然人与确认时间。"
+            "说明": ("全流程唯一一次状态变更：确认后迭代进入 DEV_DONE / 待发布，报告定稿、更新说明落库、条目置完成。"
+                     "须已有六节齐全的完成报告，否则返回 COMPLETION_REPORT_REQUIRED / COMPLETION_REPORT_INCOMPLETE；"
+                     "报告未逐条登记实现差异返回 ITEM_DIFF_REQUIRED，报告提交后条目新增或原文变更返回 REPORT_OUTDATED。"
+                     "仅本迭代执行主理的 Agent 可代其所属自然人确认；owner_confirmed 必须为 true 且确认表述非空。"
+                     "审计只记一条 iteration_completion_confirm，含 Agent、所属自然人与确认时间。"
                      "响应含 memory_review 指令与依据，确认后须继续评估共享记忆。"),
         },
         "C4_COMPLETE_BODY": {
+            "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
+                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口将在 1.5.0 移除。"),
+        },
+        "C4_RELEASE_BODY": {
             "iteration_no": "IT-XXX-0001",
-            "completion_report": {"markdown": "# 迭代概述\n...\n# 范围与条目清单\n..."},
-            "release_note": {"add": [], "fix": [], "adjust": []},
+            "owner_confirmed": True,
+            "owner_confirmation_note": "项目负责人在会话中的明确发布确认表述",
             "idempotency_key": "...",
-            "说明": ("completion_report 为完整 Markdown 文档；六节骨架缺节只提示、不拦截完成。"
-                     "响应含 memory_review 指令与依据，完成后必须用 C7 EVALUATE 记录结论"
-                     "（UPDATED 列出本轮记忆，或 SKIPPED 写明不更新原因）。"),
+            "说明": ("仅项目负责人所属 Agent 可用，且需项目开启 allow_release_proxy。"
+                     "owner_confirmed 必须为 true 且确认表述非空，否则返回 RELEASE_CONFIRMATION_REQUIRED；"
+                     "项目关闭代发布时返回 PROJECT_PROXY_RELEASE_DISABLED。"
+                     "发布前必须有六节齐全的完成报告。审计记 iteration_release，区分 HUMAN / AGENT_PROXY。"),
         },
         "C5": {"name": "迭代条目登记", "method": "POST", "path": "/commands/c5",
-               "body": {"iteration_no": "IT-XXX-0001", "type": "BUG", "title": "...",
-                        "description": "...", "conversation_summary": "...", "idempotency_key": "..."}},
+               "body": {"iteration_no": "IT-XXX-0001", "item_no": "可选，池中已有条目编号",
+                        "type": "REQ|BUG（新建时必填）", "title": "新建时必填",
+                        "description": "新建时必填", "conversation_summary": "...", "idempotency_key": "...",
+                        "说明": "池中已有条目只传 item_no 即走加入，避免重复新建；执行中加入记为临时加入。"}},
         "C6": {"name": "更新进展说明", "method": "POST", "path": "/commands/c6",
                "body": {"iteration_no": "IT-XXX-0001", "progress": "...",
                         "expected_updated_at": "...", "idempotency_key": "..."}},
@@ -965,13 +1077,19 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "images": [{"filename": "x.png", "content_base64": "..."}],
                          "idempotency_key": "..."},
                 "说明": "仅需求管理员或项目管理员；图片规则与 C5 一致。"},
-        "C13": {"name": "代改条目正文", "method": "POST", "path": "/commands/c13",
+        "C13": {"name": "修改条目内容", "method": "POST", "path": "/commands/c13",
                 "body": {"kind": "REQ|BUG|FEEDBACK", "target_no": "REQ-XXX-0001",
                          "changes": {"title": "可选", "description": "可选", "acceptance": "可选",
-                                     "domain": "可选", "impact": "可选", "severity": "可选",
-                                     "importance": True, "urgency": False,
+                                     "type": "REQ|BUG（可选）", "domain": "可选", "impact": "可选",
+                                     "severity": "可选", "importance": True, "urgency": False,
                                      "contact": "仅反馈", "environment": "仅反馈"},
                          "idempotency_key": "..."},
-                "说明": ("非管理员只能改自己创建（含自己 Agent 代提）的内容；"
+                "说明": ("可修改正文与属性（类型、功能域、影响面、严重度、重要/紧急度会一起变化）；"
+                         "非管理员只能改自己创建（含自己 Agent 代提）的内容，需求管理员与项目负责人可改全部；"
                          "每次修改生成版本并保留初始版本与最近 5 次历史；可回退。")},
+        "C14": {"name": "通知查询", "method": "GET", "path": "/commands/c14/notifications",
+                "query": {"before_id": "游标，向前翻页（可选）",
+                          "limit": "每页条数，默认 20，上限 50"},
+                "说明": ("只读本人未读通知，返回的条目自动标为已读且不影响所属自然人；"
+                         "每次自动已读写入审计摘要，不记录通知正文。")},
     })

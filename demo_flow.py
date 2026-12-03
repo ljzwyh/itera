@@ -1,7 +1,7 @@
 """完整链路演示：python demo_flow.py [base_url]
 
 演示顺序：提交反馈 → 评估 → 转正 → 组成迭代 → 评审 → Agent 接取 →
-迭代内新增条目 → 进展 → 所属人确认 → 研发完成（提交 Markdown 完成报告）→ 发布 → 报告修订。
+临时加入条目 → 进展 → 所属人确认 → 研发完成（提交 Markdown 完成报告）→ 发布 → 报告修订。
 运行前请先启动后端并执行 seed_demo.py。
 """
 
@@ -142,7 +142,7 @@ def main() -> None:
     print("概览当前重心:", pack["progress_overview"]["manual"]["focus"])
     assert any(m["memory_no"] == memory_no for m in pack["memories"]), "确认后的规则应随任务下发"
 
-    step("10. Agent C5 登记迭代内新增条目")
+    step("10. Agent C5 登记临时加入条目")
     c5 = agent("POST", "/commands/c5", {
         "iteration_no": iteration_no, "type": "BUG",
         "title": "客户详情页导出按钮无响应",
@@ -160,19 +160,15 @@ def main() -> None:
     })
     print("进展:", c6["data"]["progress"], "上一句:", c6["data"]["previous_progress"])
 
-    step("12. 执行主理所属人确认研发完成")
-    human(dev, "POST", f"/api/iterations/{iteration_no}/confirm-completion")
-    print("确认人: 王涛")
-
-    step("13. Agent C4 上报研发完成，随完成操作提交完整 Markdown 报告")
+    step("12. Agent C4 SUBMIT_REPORT 提交完成报告与更新说明草稿")
     report_md = """# 迭代概述
 
-本轮围绕客户列表与报表导出完成 5 个计划内条目与 1 个迭代内新增条目，目标周期为第 20 周，全部条目已关闭并完成验收。
+本轮围绕客户列表与报表导出完成 5 个计划内条目与 1 个临时加入条目，目标周期为第 20 周，全部条目已关闭并完成验收。
 
 # 范围与条目清单
 
 - 计划内：客户列表筛选、导出日期范围、导出 PDF 中文乱码、导出按钮无响应、移动端列宽
-- 迭代内新增：客户详情页导出入口的加载反馈
+- 临时加入：客户详情页导出入口的加载反馈
 - 未纳入：报表模板自定义（留待下一轮）
 
 # 产品设计
@@ -199,9 +195,14 @@ def main() -> None:
 - 报表模板自定义未纳入本轮，下一轮排期
 - 大批量导出（>5 万行）耗时仍偏高，需后续优化
 """
-    c4 = agent("POST", "/commands/c4/complete", {
+    items_diff = [
+        {"item_no": item["item_no"], "diff": "CONSISTENT", "note": ""}
+        for item in [*pack["items"], c5["data"]["item"]]
+    ]
+    c4 = agent("POST", "/commands/c4/submit-report", {
         "iteration_no": iteration_no,
         "completion_report": {"markdown": report_md},
+        "items_diff": items_diff,
         "release_note": {
             "add": ["新增客户详情页导出入口的加载反馈"],
             "fix": ["修复自定义日期筛选失效", "修复导出 PDF 中文乱码", "修复导出按钮无响应"],
@@ -209,13 +210,17 @@ def main() -> None:
         },
         "idempotency_key": key(),
     })
-    print("迭代状态:", c4["data"]["iteration"]["status_label"],
-          "条目数:", c4["data"]["iteration"]["counts"]["total"])
-    print("报告已附:", c4["data"]["has_report"], "字数:", c4["data"]["report_chars"],
-          "缺节:", c4["data"]["missing_sections"] or "无")
-    print("更新说明纯文本:\n" + c4["data"]["iteration"]["release_note"]["content"]["text"])
-    print("完成后重新读取记忆:", len(c4["data"]["memories"]), "条，待确认:",
-          c4["data"]["memory_meta"]["pending_count"], "概览快照时间:", c4["data"]["progress_overview"]["snapshot"]["generated_at"])
+    print("草稿状态:", c4["data"]["iteration"]["status_label"],
+          "· 迭代状态不变 · 报告草稿:", c4["data"]["draft"],
+          "字数:", c4["data"]["report_chars"], "缺节:", c4["data"]["missing_sections"] or "无")
+
+    step("13. 责任主理确认研发完成（唯一一次状态变更）")
+    confirmed = human(dev, "POST", f"/api/iterations/{iteration_no}/confirm-completion")
+    print("确认人:", confirmed["completion"]["confirmed_by"]["name"],
+          "状态:", confirmed["status_label"], "阶段:", confirmed["stage_label"])
+    print("报告已定稿:", not confirmed["report_meta"]["draft"],
+          "条目数:", confirmed["counts"]["total"])
+    print("更新说明纯文本:\n" + confirmed["release_note"]["content"]["text"])
 
     step("14. 项目管理员发布，迭代闭环")
     released = human(admin, "POST", f"/api/iterations/{iteration_no}/release")

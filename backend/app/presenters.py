@@ -7,7 +7,10 @@ import sqlite3
 from .auth import Principal, member_summary
 from .common import load_json
 from .constants import (
+    CHANNEL_LABELS,
+    CHANNEL_UNKNOWN_LABEL,
     FEEDBACK_STATUS_LABELS,
+    IMPL_DIFF_LABELS,
     ITEM_STATUS_LABELS,
     ITEM_TYPE_LABELS,
     ITERATION_STATUS_LABELS,
@@ -19,10 +22,12 @@ from .constants import (
     ROLE_REVIEWER,
     SOURCE_LABELS,
     STAGE_LABELS,
+    SUBJECT_TYPE_LABELS,
     quadrant_of,
 )
 from .services import images as image_service
 from .services import memory as memory_service
+from .store import iteration_availability
 
 
 def evaluation_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -61,6 +66,22 @@ def submitter_summary(conn: sqlite3.Connection, account_id: int | None,
     return None
 
 
+def channel_fields(conn: sqlite3.Connection, row) -> dict:
+    """提交通道、主体类型与 Agent 所属自然人；历史为空时统一显示通道未知。"""
+    channel = row["submit_channel"] if "submit_channel" in row.keys() else None
+    subject = row["subject_type"] if "subject_type" in row.keys() else None
+    owner_id = row["subject_owner_member_id"] if "subject_owner_member_id" in row.keys() else None
+    return {
+        "submit_channel": channel,
+        "submit_channel_label": CHANNEL_LABELS.get(channel, CHANNEL_UNKNOWN_LABEL) if channel
+        else CHANNEL_UNKNOWN_LABEL,
+        "subject_type": subject,
+        "subject_type_label": SUBJECT_TYPE_LABELS.get(subject, CHANNEL_UNKNOWN_LABEL) if subject
+        else CHANNEL_UNKNOWN_LABEL,
+        "subject_owner": member_summary(conn, owner_id),
+    }
+
+
 def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: bool = True) -> dict:
     data = {
         "feedback_no": row["feedback_no"],
@@ -84,6 +105,7 @@ def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: b
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+    data.update(channel_fields(conn, row))
     if with_evaluations:
         data["evaluations"] = evaluations_for(conn, row["project_id"], "feedback", row["feedback_no"])
     return data
@@ -127,6 +149,7 @@ def work_item_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: 
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+    data.update(channel_fields(conn, row))
     if with_evaluations:
         data["evaluations"] = evaluations_for(conn, row["project_id"], "work_item", row["item_no"])
     return data
@@ -138,6 +161,7 @@ def iteration_items(conn: sqlite3.Connection, iteration_id: int) -> list[dict]:
         (iteration_id,),
     ).fetchall()
     result = []
+    from .services.iterations import source_changed_fields
     for join in rows:
         item = conn.execute(
             "SELECT * FROM work_items WHERE project_id = "
@@ -151,6 +175,22 @@ def iteration_items(conn: sqlite3.Connection, iteration_id: int) -> list[dict]:
         payload["reason_label"] = REASON_LABELS.get(join["reason_code"], join["reason_code"])
         payload["is_extra"] = bool(join["is_extra"])
         payload["added_at"] = join["added_at"]
+        payload["impl_diff"] = join["impl_diff"]
+        payload["impl_diff_label"] = IMPL_DIFF_LABELS.get(join["impl_diff"], "未填写") \
+            if join["impl_diff"] else "未填写"
+        payload["impl_diff_note"] = join["impl_diff_note"]
+        payload["impl_diff_at"] = join["impl_diff_at"]
+        payload["impl_diff_by"] = member_summary(conn, join["impl_diff_by_member_id"])
+        source_changed, source_fields = source_changed_fields(join, item)
+        payload["source_changed"] = source_changed
+        payload["source_change_fields"] = source_fields
+        payload["submit_channel"] = join["submit_channel"]
+        payload["submit_channel_label"] = (CHANNEL_LABELS.get(join["submit_channel"], CHANNEL_UNKNOWN_LABEL)
+                                           if join["submit_channel"] else CHANNEL_UNKNOWN_LABEL)
+        payload["subject_type"] = join["subject_type"]
+        payload["subject_type_label"] = (SUBJECT_TYPE_LABELS.get(join["subject_type"], CHANNEL_UNKNOWN_LABEL)
+                                         if join["subject_type"] else CHANNEL_UNKNOWN_LABEL)
+        payload["subject_owner"] = member_summary(conn, join["subject_owner_member_id"])
         result.append(payload)
     return result
 
@@ -179,6 +219,34 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
     elif isinstance(completion_report, dict):
         report_markdown = completion_report.get("markdown") or completion_report.get("summary") or ""
     report_missing = completion_report.get("missing_sections") if isinstance(completion_report, dict) else []
+    report_missing_codes = (completion_report.get("missing_codes")
+                            if isinstance(completion_report, dict) else []) or []
+    report_meta = {
+        "has_report": bool(completion_report),
+        "draft": bool(completion_report.get("draft")) if isinstance(completion_report, dict) else False,
+        "chars": len(report_markdown or ""),
+        "missing_sections": report_missing or [],
+        "missing_codes": report_missing_codes,
+        "stale": False,
+        "stale_reason": "",
+        "diff_missing": [],
+        "diff_summary": None,
+    }
+    if with_items or row["status"] in ("IN_EXECUTION", "DEV_DONE"):
+        from .services.iterations import report_state
+        state = report_state(conn, row)
+        report_meta.update({
+            "stale": state["stale"],
+            "stale_reason": state["stale_reason"],
+            "diff_missing": state["missing"],
+            "diff_summary": state["summary"],
+        })
+    # 旧流程（两道门）只能在展示层兼容：历史上 complete 会额外写一条 iteration_complete 审计。
+    legacy_completion_flow = bool(conn.execute(
+        "SELECT 1 FROM audit_logs WHERE project_id = ? AND action = 'iteration_complete' "
+        "AND object_type = 'iteration' AND object_id = ? LIMIT 1",
+        (row["project_id"], row["iteration_no"]),
+    ).fetchone())
     return {
         "iteration_no": row["iteration_no"],
         "project_key": project["project_key"] if project else None,
@@ -213,6 +281,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         },
         "executor": executor,
         "executor_owner": owner,
+        "responsible": member_summary(conn, row["responsible_member_id"] or row["executor_owner_member_id"]),
+        "suggested_agent": member_summary(conn, row["suggested_agent_member_id"]),
+        "availability": iteration_availability(conn, row),
         "executor_missing": bool(row["executor_missing_at"]),
         "executor_missing_at": row["executor_missing_at"],
         "executor_missing_reason": row["executor_missing_reason"],
@@ -239,11 +310,8 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "confirm_note": row["completion_confirm_note"],
         },
         "has_report": bool(completion_report),
-        "report_meta": {
-            "has_report": bool(completion_report),
-            "chars": len(report_markdown or ""),
-            "missing_sections": report_missing or [],
-        },
+        "report_meta": report_meta,
+        "legacy_completion_flow": legacy_completion_flow,
         "memory_review": memory_service.iteration_review_summary(conn, row),
         "release_note": {
             "content": release_note,
@@ -254,6 +322,11 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "release": {
             "released_by": member_summary(conn, row["released_by"]),
             "released_at": row["released_at"],
+            "mode": row["release_mode"] or ("HUMAN" if row["released_at"] else None),
+            "is_agent_proxy": row["release_mode"] == "AGENT_PROXY",
+            "agent": member_summary(conn, row["release_agent_member_id"]),
+            "owner": member_summary(conn, row["release_owner_member_id"]),
+            "confirmation_note": row["release_confirmation_note"],
         },
         "abort": {
             "reason": row["abort_reason"],
@@ -269,6 +342,13 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         },
         "items": items,
         "takeable": row["status"] == "APPROVED",
+        "submit_channel": row["submit_channel"],
+        "submit_channel_label": (CHANNEL_LABELS.get(row["submit_channel"], CHANNEL_UNKNOWN_LABEL)
+                                 if row["submit_channel"] else CHANNEL_UNKNOWN_LABEL),
+        "subject_type": row["subject_type"],
+        "subject_type_label": (SUBJECT_TYPE_LABELS.get(row["subject_type"], CHANNEL_UNKNOWN_LABEL)
+                               if row["subject_type"] else CHANNEL_UNKNOWN_LABEL),
+        "subject_owner": member_summary(conn, row["subject_owner_member_id"]),
     }
 
 
@@ -282,6 +362,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "access_mode": row["access_mode"],
         "allow_iteration_review_proxy": bool(row["allow_iteration_review_proxy"]),
         "allow_completion_confirm_proxy": bool(row["allow_completion_confirm_proxy"]),
+        "allow_release_proxy": bool(row["allow_release_proxy"]),
         "allow_self_review": bool(row["allow_self_review"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
@@ -292,7 +373,15 @@ def member_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     data = member_summary(conn, row["id"]) or {}
     data["active"] = bool(row["active"])
     data["client_id"] = row["client_id"]
-    data["roles"] = load_json(row["roles"], [])
+    stored = load_json(row["roles"], [])
+    data["stored_roles"] = stored
+    if row["kind"] == "agent" and row["owner_member_id"]:
+        # Agent 界面只显示当前生效的角色：自身角色 ∩ 所属自然人当前角色，失权后即时消失。
+        owner = conn.execute("SELECT roles FROM members WHERE id = ?", (row["owner_member_id"],)).fetchone()
+        owner_roles = load_json(owner["roles"], []) if owner else []
+        data["roles"] = [r for r in stored if r == "agent_member" or r in owner_roles]
+    else:
+        data["roles"] = stored
     data["role_labels"] = [ROLE_LABELS.get(r, r) for r in data["roles"]]
     data["created_at"] = row["created_at"]
     return data
@@ -301,9 +390,7 @@ def member_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
 def available_actions(principal: Principal, iteration: dict) -> list[str]:
     status = iteration["status"]
     actions: list[str] = []
-    if iteration.get("executor_missing"):
-        # 执行主理缺失期间只允许超管通过系统接口指派新主理或中止，项目内写命令全部关闭。
-        return actions
+    # 缺人只做提醒，不隐藏任何处置入口；换主理、重置、中止常驻。
     is_executor = iteration.get("executor") and iteration["executor"]["member_id"] == principal.member_id
     is_owner = iteration.get("executor_owner") and iteration["executor_owner"]["member_id"] == principal.member_id
     is_creator = iteration.get("created_by") and iteration["created_by"]["member_id"] == principal.member_id
@@ -319,18 +406,29 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
     if status == "APPROVED" and (principal.is_admin or principal.has("executor")):
         actions.append("TAKE")
     if status == "IN_EXECUTION":
+        completion = iteration.get("completion") or {}
+        # 研发完成确认只需一次：已写入确认后不再下发入口，避免重复点击覆盖首次确认时间。
+        if (is_executor or is_owner) and not completion.get("confirmed_by"):
+            actions.append("SUBMIT_REPORT")
+        if is_owner and not completion.get("confirmed_by"):
+            actions.append("CONFIRM_COMPLETION")
         if is_executor or is_owner:
             actions.append("SWITCH_STAGE")
-            actions.append("CONFIRM_COMPLETION")
+        # 责任主理确认完成前都能新增条目或加入池内条目；加入后需重新提交完成报告。
+        if (is_executor or is_owner) and not completion.get("confirmed_by"):
+            actions.append("ADD_ITEMS")
         actions.append("WRITE_PROGRESS")
         actions.append("ADD_ITEM")
-        if is_executor:
-            actions.append("COMPLETE")
     if status == "DEV_DONE" and principal.is_admin:
         actions.append("RELEASE")
     if (status in ("DEV_DONE", "RELEASED") and iteration.get("has_report")
             and not principal.is_agent and (principal.is_admin or is_executor or is_owner)):
         actions.append("REVISE_REPORT")
-    if status in ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE") and principal.is_admin:
-        actions.append("ABORT")
+    if principal.is_admin:
+        if status in ("APPROVED", "IN_EXECUTION", "DEV_DONE"):
+            actions.append("REASSIGN")
+        if status in ("IN_EXECUTION", "DEV_DONE"):
+            actions.append("RESET")
+        if status in ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE"):
+            actions.append("ABORT")
     return actions

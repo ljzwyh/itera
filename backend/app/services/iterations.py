@@ -5,8 +5,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from ..common import ApiError, dump_json, load_json, utcnow
+from ..common import ApiError, dump_json, load_json, parse_time, utcnow
 from ..constants import (
+    IMPL_DIFF_LABELS,
     ITERATION_STATUS_LABELS,
     REASON_LABELS,
     REJECT_TYPES,
@@ -24,6 +25,8 @@ from ..services import memory as memory_service
 from .system import system_audit
 from ..store import (
     audit,
+    audit_create,
+    effective_member_roles,
     get_iteration,
     get_work_item,
     notify,
@@ -31,6 +34,7 @@ from ..store import (
     notify_executor,
     notify_project,
     open_iteration,
+    submit_identity,
 )
 
 
@@ -39,14 +43,30 @@ def _project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
 
 
 def ensure_executor_present(iteration: sqlite3.Row) -> None:
-    """执行主理缺失期间拒绝该迭代的写操作，直到超管指派新主理或中止迭代。"""
-    if iteration["executor_missing_at"]:
-        raise ApiError(
-            "EXECUTOR_MISSING",
-            "该迭代的执行主理已缺失，等待超管指派新主理或中止迭代",
-            409,
-            {"iteration_no": iteration["iteration_no"], "missing_at": iteration["executor_missing_at"]},
-        )
+    """执行主理是否可用只做提醒，不再作为状态或写命令的拦截条件（见 iteration_availability）。"""
+    return None
+
+
+def assert_execution_permission(conn: sqlite3.Connection, iteration: sqlite3.Row, principal) -> None:
+    """写操作前提：责任主理与实际执行者都必须持有执行角色，且操作者须为其中之一或项目负责人。
+
+    该判断先于状态拦截执行，避免取消状态拦截后出现无权限却可写的空档。
+    """
+    for key in ("responsible_member_id", "executor_member_id"):
+        member_id = iteration[key]
+        if member_id and ROLE_EXECUTOR not in effective_member_roles(conn, member_id):
+            raise ApiError(
+                "EXECUTOR_ROLE_REQUIRED",
+                "责任主理或实际执行者已失去执行角色，不能对该迭代执行写操作",
+                403,
+                {"iteration_no": iteration["iteration_no"], "member_id": member_id},
+            )
+    if principal.is_admin:
+        return
+    allowed = {iteration["responsible_member_id"], iteration["executor_member_id"],
+               iteration["executor_owner_member_id"]}
+    if principal.member_id not in allowed:
+        raise ApiError("NOT_ITERATION_OWNER", "只有责任主理或实际执行者可以写入该迭代", 403)
 
 
 def _iteration_items_rows(conn: sqlite3.Connection, iteration_id: int) -> list[sqlite3.Row]:
@@ -65,12 +85,31 @@ def _item_rows(conn: sqlite3.Connection, iteration_id: int) -> list[sqlite3.Row]
     ).fetchall()
 
 
-def _extras_count(conn: sqlite3.Connection, iteration_id: int) -> int:
-    row = conn.execute(
-        "SELECT COUNT(*) AS n FROM iteration_items WHERE iteration_id = ? AND is_extra = 1",
-        (iteration_id,),
-    ).fetchone()
-    return int(row["n"])
+# 需求原文中会影响实现方案的字段：用于比对「源头修改」与「执行结果差异」。
+SOURCE_SNAPSHOT_FIELDS = (
+    "type", "title", "description", "domain", "impact", "severity",
+    "importance", "urgency", "acceptance", "prereq_note",
+)
+
+
+def _source_snapshot(item: sqlite3.Row) -> dict:
+    data: dict[str, Any] = {}
+    for field in SOURCE_SNAPSHOT_FIELDS:
+        value = item[field]
+        if field in ("importance", "urgency"):
+            value = 1 if value else 0
+        data[field] = value
+    return data
+
+
+def source_changed_fields(link: sqlite3.Row, item: sqlite3.Row) -> tuple[bool, list[str]]:
+    """对比加入迭代时的原文快照与当前原文；存量条目首次比对时以当前内容补快照，避免误报。"""
+    baseline = load_json(link["baseline"], None)
+    current = _source_snapshot(item)
+    if not isinstance(baseline, dict):
+        return False, []
+    changed = [field for field in SOURCE_SNAPSHOT_FIELDS if baseline.get(field) != current.get(field)]
+    return bool(changed), changed
 
 
 def _validate_available(conn: sqlite3.Connection, project_id: int, item_nos: list[str]) -> list[sqlite3.Row]:
@@ -100,22 +139,204 @@ def _quadrant_rank(item: sqlite3.Row) -> int:
 
 
 def _link_items(conn: sqlite3.Connection, iteration_id: int, items: list[sqlite3.Row],
-                reason_code: str | None = None, extra: bool = False, start_position: int = 0) -> None:
+                reason_code: str | None = None, extra: bool = False, start_position: int = 0,
+                identity: dict | None = None, schedule: bool = False) -> None:
     now = utcnow()
+    identity = identity or {"channel": None, "subject_type": None, "subject_owner_member_id": None}
     for position, item in enumerate(items, start=start_position):
         conn.execute(
-            "INSERT INTO iteration_items(iteration_id, item_no, reason_code, position, is_extra, added_at) "
-            "VALUES(?,?,?,?,?,?)",
-            (iteration_id, item["item_no"], reason_code, position, 1 if extra else 0, now),
+            "INSERT INTO iteration_items(iteration_id, item_no, reason_code, position, is_extra, baseline, "
+            "submit_channel, subject_type, subject_owner_member_id, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (iteration_id, item["item_no"], reason_code, position, 1 if extra else 0,
+             dump_json(_source_snapshot(item)),
+             identity["channel"], identity["subject_type"], identity["subject_owner_member_id"], now),
         )
+        if schedule:
+            conn.execute(
+                "UPDATE work_items SET iteration_id = ?, status = 'SCHEDULED', updated_at = ? WHERE id = ?",
+                (iteration_id, now, item["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE work_items SET iteration_id = ?, updated_at = ? WHERE id = ?",
+                (iteration_id, now, item["id"]),
+            )
+
+
+def _iteration_item_context(conn: sqlite3.Connection, iteration: sqlite3.Row) -> list[dict]:
+    links = conn.execute(
+        "SELECT * FROM iteration_items WHERE iteration_id = ? ORDER BY position ASC, id ASC",
+        (iteration["id"],),
+    ).fetchall()
+    context: list[dict] = []
+    for link in links:
+        item = conn.execute(
+            "SELECT * FROM work_items WHERE project_id = ? AND item_no = ?",
+            (iteration["project_id"], link["item_no"]),
+        ).fetchone()
+        if item:
+            context.append({"link": link, "item": item})
+    return context
+
+
+def _diff_items(conn: sqlite3.Connection, iteration: sqlite3.Row) -> list[dict]:
+    items: list[dict] = []
+    for entry in _iteration_item_context(conn, iteration):
+        link, item = entry["link"], entry["item"]
+        diff = link["impl_diff"]
+        source_changed, source_fields = source_changed_fields(link, item)
+        items.append({
+            "item_no": item["item_no"],
+            "title": item["title"],
+            "type": item["type"],
+            "is_extra": bool(link["is_extra"]),
+            "added_at": link["added_at"],
+            "diff": diff,
+            "diff_label": IMPL_DIFF_LABELS.get(diff, "未填写") if diff else "未填写",
+            "note": link["impl_diff_note"] or "",
+            "source_changed": source_changed,
+            "source_change_fields": source_fields,
+        })
+    return items
+
+
+def _diff_summary(items: list[dict]) -> dict:
+    return {
+        "total": len(items),
+        "consistent": sum(1 for i in items if i["diff"] == "CONSISTENT"),
+        "difference": sum(1 for i in items if i["diff"] == "DIFF"),
+        "pending": sum(1 for i in items if not i["diff"]),
+        "source_changed": sum(1 for i in items if i["source_changed"]),
+    }
+
+
+def _normalize_items_diff(items: list[dict], payload: dict) -> dict[str, dict]:
+    raw = payload.get("items_diff")
+    if not isinstance(raw, list):
+        raise ApiError("ITEM_DIFF_REQUIRED", "提交完成报告前须逐条选择实现差异：一致或差异", 400,
+                       {"missing": [i["item_no"] for i in items]})
+    by_no = {i["item_no"]: i for i in items}
+    provided: dict[str, dict] = {}
+    unknown: list[str] = []
+    invalid: list[str] = []
+    missing_notes: list[str] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ApiError("INVALID_ITEMS_DIFF", "items_diff 须为对象数组", 400)
+        item_no = str(entry.get("item_no") or "").strip()
+        if item_no not in by_no:
+            unknown.append(item_no or "(空编号)")
+            continue
+        raw_diff = str(entry.get("diff") or entry.get("implementation_diff") or "").strip()
+        if raw_diff in ("一致", "CONSISTENT", "same"):
+            diff = "CONSISTENT"
+        elif raw_diff in ("差异", "DIFF", "different"):
+            diff = "DIFF"
+        else:
+            invalid.append(item_no)
+            continue
+        note = str(entry.get("note") or entry.get("diff_note") or "").strip()
+        if diff == "DIFF" and not note:
+            missing_notes.append(item_no)
+        provided[item_no] = {"diff": diff, "note": note}
+    missing = [no for no in by_no if no not in provided]
+    if unknown:
+        raise ApiError("ITEM_DIFF_UNKNOWN_ITEM", "实现差异包含不属于本迭代的条目", 409,
+                       {"unknown": unknown})
+    if invalid:
+        raise ApiError("INVALID_ITEMS_DIFF", "实现差异只能选择「一致」或「差异」", 400,
+                       {"invalid": invalid})
+    if missing:
+        raise ApiError("ITEM_DIFF_REQUIRED", "提交完成报告前须逐条选择实现差异：一致或差异", 400,
+                       {"missing": missing})
+    if missing_notes:
+        raise ApiError("ITEM_DIFF_NOTE_REQUIRED", "选择「差异」时必须填写差异说明", 400,
+                       {"missing": missing_notes})
+    return provided
+
+
+def _apply_items_diff(conn: sqlite3.Connection, iteration: sqlite3.Row, principal,
+                      payload: dict) -> tuple[list[dict], dict]:
+    """把逐条实现差异写入迭代条目，并同步记录需求原文是否被源头修改。"""
+    items = _diff_items(conn, iteration)
+    provided = _normalize_items_diff(items, payload)
+    now = utcnow()
+    records: list[dict] = []
+    for entry in _iteration_item_context(conn, iteration):
+        link, item = entry["link"], entry["item"]
+        current = _source_snapshot(item)
+        baseline = load_json(link["baseline"], None)
+        if not isinstance(baseline, dict):
+            baseline = current
+        changed = [field for field in SOURCE_SNAPSHOT_FIELDS if baseline.get(field) != current.get(field)]
+        diff = provided[item["item_no"]]
         conn.execute(
-            "UPDATE work_items SET iteration_id = ?, updated_at = ? WHERE id = ?",
-            (iteration_id, now, item["id"]),
+            "UPDATE iteration_items SET baseline = ?, source_changed = ?, source_change_fields = ?, "
+            "impl_diff = ?, impl_diff_note = ?, impl_diff_at = ?, impl_diff_by_member_id = ? WHERE id = ?",
+            (dump_json(baseline), 1 if changed else 0, dump_json(changed), diff["diff"],
+             diff["note"] or None, now, principal.member_id, link["id"]),
         )
+        records.append({
+            "item_no": item["item_no"], "title": item["title"], "type": item["type"],
+            "is_extra": bool(link["is_extra"]), "added_at": link["added_at"],
+            "diff": diff["diff"], "diff_label": IMPL_DIFF_LABELS[diff["diff"]],
+            "note": diff["note"], "source_changed": bool(changed),
+            "source_change_fields": changed,
+        })
+    return records, _diff_summary(records)
+
+
+def report_state(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
+    """完成报告与当前条目的对照状态：缺差异、条目变化或原文源头修改都视为需重新提交。"""
+    items = _diff_items(conn, iteration)
+    summary = _diff_summary(items)
+    missing = [i["item_no"] for i in items if not i["diff"]]
+    stored = load_json(iteration["completion_report"], None)
+    stored = stored if isinstance(stored, dict) else {}
+    stored_items = stored.get("items_diff")
+    stale = False
+    reasons: list[str] = []
+    if isinstance(stored_items, list) and stored_items:
+        stored_map = {str(r.get("item_no")): r for r in stored_items if isinstance(r, dict)}
+        current_map = {i["item_no"]: i for i in items}
+        if set(stored_map) != set(current_map):
+            stale = True
+            reasons.append("条目范围已变化")
+        else:
+            for item_no, item in current_map.items():
+                saved = stored_map[item_no]
+                if saved.get("diff") != item["diff"]:
+                    stale = True
+                    reasons.append("实现差异选择已变化")
+                    break
+            now_sources = {no: i["source_change_fields"] for no, i in current_map.items()}
+            saved_sources = {
+                no: list(saved.get("source_change_fields") or [])
+                for no, saved in stored_map.items()
+            }
+            if now_sources != saved_sources and "条目范围已变化" not in reasons:
+                stale = True
+                reasons.append("条目内容在报告提交后发生源头修改")
+        submitted = parse_time(stored.get("submitted_at"))
+        latest_added = max((parse_time(i["added_at"]) for i in items if i["added_at"]), default=None)
+        if submitted and latest_added and latest_added > submitted and "条目范围已变化" not in reasons:
+            stale = True
+            reasons.append("报告提交后有新增条目")
+    elif stored.get("submitted_at"):
+        stale = True
+        reasons.append("报告尚未逐条登记实现差异")
+    return {
+        "items": items,
+        "summary": summary,
+        "missing": missing,
+        "stale": stale,
+        "stale_reason": "；".join(dict.fromkeys(reasons)),
+    }
 
 
 def _new_iteration(conn: sqlite3.Connection, project: sqlite3.Row, principal, creation_path: str,
-                   goal_period: str | None, draft_notes: list[dict]) -> sqlite3.Row:
+                   goal_period: str | None, draft_notes: list[dict],
+                   identity: dict | None = None) -> sqlite3.Row:
     seq = next_seq(conn, "iterations", project["id"])
     iteration_no = f"IT-{project['project_key']}-{seq:04d}"
     strategy = conn.execute(
@@ -123,25 +344,32 @@ def _new_iteration(conn: sqlite3.Connection, project: sqlite3.Row, principal, cr
         (project["id"],),
     ).fetchone()
     strategy_version = int(strategy["v"])
+    identity = identity or submit_identity(principal, "MCP" if principal.is_agent else "NATURAL_API")
     now = utcnow()
     conn.execute(
         "INSERT INTO iterations(project_id, iteration_no, seq, revision, status, creation_path, strategy_version, "
-        "goal_period, draft_notes, created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        "goal_period, draft_notes, submit_channel, subject_type, subject_owner_member_id, created_by, created_at, "
+        "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (project["id"], iteration_no, seq, 1, "DRAFT", creation_path, strategy_version, goal_period,
-         dump_json(draft_notes), principal.member_id, now, now),
+         dump_json(draft_notes), identity["channel"], identity["subject_type"],
+         identity["subject_owner_member_id"], principal.member_id, now, now),
     )
     return get_iteration(conn, project["id"], iteration_no)
 
 
-def create_manual_iteration(conn: sqlite3.Connection, principal, project: sqlite3.Row, payload: dict) -> sqlite3.Row:
+def create_manual_iteration(conn: sqlite3.Connection, principal, project: sqlite3.Row, payload: dict,
+                            identity: dict | None = None) -> sqlite3.Row:
     item_nos = payload.get("item_nos") or []
     if not isinstance(item_nos, list) or not item_nos:
         raise ApiError("NO_ITEMS", "人工创建迭代至少需要选择 1 条条目", 400)
     items = _validate_available(conn, project["id"], [str(n) for n in item_nos])
-    iteration = _new_iteration(conn, project, principal, "MANUAL", payload.get("goal_period"), [])
-    _link_items(conn, iteration["id"], items)
-    audit(conn, project["id"], principal.member_id, "iteration_create", "iteration",
-          iteration["iteration_no"], None, {"path": "MANUAL", "items": [i["item_no"] for i in items]})
+    identity = identity or submit_identity(principal, "NATURAL_API")
+    iteration = _new_iteration(conn, project, principal, "MANUAL", payload.get("goal_period"), [],
+                               identity=identity)
+    _link_items(conn, iteration["id"], items, identity=identity)
+    audit_create(conn, project["id"], principal.member_id, "iteration_create", "iteration",
+                 iteration["iteration_no"], identity, extra={
+                     "path": "MANUAL", "items": [i["item_no"] for i in items]})
     return get_iteration(conn, project["id"], iteration["iteration_no"])
 
 
@@ -181,26 +409,37 @@ def create_agent_draft(conn: sqlite3.Connection, principal, project: sqlite3.Row
         raise ApiError("NO_AVAILABLE_ITEMS", "池内没有可用条目，无法创建迭代", 409,
                        {"notes": notes})
 
-    iteration = _new_iteration(conn, project, principal, "AGENT_DRAFT", payload.get("goal_period"), notes)
-    _link_items(conn, iteration["id"], selected, reason_code="SELECTED")
-    audit(conn, project["id"], principal.member_id, "iteration_create", "iteration",
-          iteration["iteration_no"], None,
-          {"path": "AGENT_DRAFT", "items": [i["item_no"] for i in selected]})
+    identity = submit_identity(principal, "MCP")
+    iteration = _new_iteration(conn, project, principal, "AGENT_DRAFT", payload.get("goal_period"), notes,
+                               identity=identity)
+    _link_items(conn, iteration["id"], selected, reason_code="SELECTED", identity=identity)
+    audit_create(conn, project["id"], principal.member_id, "iteration_create", "iteration",
+                 iteration["iteration_no"], identity, extra={
+                     "path": "AGENT_DRAFT", "items": [i["item_no"] for i in selected]})
     return get_iteration(conn, project["id"], iteration["iteration_no"]), []
 
 
 def add_items_to_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
                            item_nos: list[str]) -> sqlite3.Row:
-    """草案与待评审阶段把池内待处理条目追加到迭代末尾。
+    """把池内待处理条目追加到迭代末尾。
 
-    待评审期间的追加会写入 review_scope_changes，供评审人对照“提交评审后范围变化了什么”。
-    已通过之后的追加仍走执行中的计划外条目机制。
+    草案与待评审阶段属于计划内范围调整；执行中确认完成前也允许加入，记为「临时加入」，
+    加入后完成报告会变为过期状态，需要重新提交报告草稿。
     """
-    if iteration["status"] not in ("DRAFT", "PENDING_REVIEW"):
-        raise ApiError("ITERATION_CLOSED", "仅草案或待评审状态的迭代可以追加池内条目", 409,
-                       {"status": iteration["status"]})
-    if not (principal.member_id == iteration["created_by"] or principal.is_admin
-            or principal.has("requirement_admin")):
+    status = iteration["status"]
+    if status not in ("DRAFT", "PENDING_REVIEW", "IN_EXECUTION"):
+        raise ApiError("ITERATION_CLOSED", "仅草案、待评审或执行中（确认完成前）的迭代可以追加池内条目", 409,
+                       {"status": status})
+    if status == "IN_EXECUTION":
+        if iteration["completion_confirmed_by"]:
+            raise ApiError("ITERATION_CLOSED", "迭代已确认研发完成，不能再追加条目", 409, {"status": status})
+        assert_execution_permission(conn, iteration, principal)
+        if not principal.is_admin and principal.member_id not in (
+            iteration["executor_member_id"], iteration["executor_owner_member_id"],
+        ):
+            raise ApiError("NOT_ITERATION_OWNER", "只有执行主理或责任主理可以给执行中的迭代追加条目", 403)
+    elif not (principal.member_id == iteration["created_by"] or principal.is_admin
+              or principal.has("requirement_admin")):
         raise ApiError("FORBIDDEN", "只有迭代创建者或项目管理角色可以追加条目", 403)
     item_nos = [str(no).strip() for no in (item_nos or []) if str(no).strip()]
     if not item_nos:
@@ -233,9 +472,13 @@ def add_items_to_iteration(conn: sqlite3.Connection, principal, iteration: sqlit
         "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM iteration_items WHERE iteration_id = ?",
         (iteration["id"],),
     ).fetchone()["p"]
-    reason_code = "DRAFT_ADDED" if iteration["status"] == "DRAFT" else "SCOPE_ADJUSTED"
-    _link_items(conn, iteration["id"], items, reason_code=reason_code, start_position=int(start))
-    scope_changed = iteration["status"] == "PENDING_REVIEW"
+    reason_code = {"DRAFT": "DRAFT_ADDED", "PENDING_REVIEW": "SCOPE_ADJUSTED",
+                   "IN_EXECUTION": "PLAN_OUT"}[status]
+    extra = status == "IN_EXECUTION"
+    identity = submit_identity(principal, "MCP" if principal.is_agent else "NATURAL_API")
+    _link_items(conn, iteration["id"], items, reason_code=reason_code, extra=extra,
+                start_position=int(start), identity=identity, schedule=extra)
+    scope_changed = status == "PENDING_REVIEW"
     if scope_changed:
         changes = load_json(iteration["review_scope_changes"], [])
         changes.append({
@@ -252,7 +495,10 @@ def add_items_to_iteration(conn: sqlite3.Connection, principal, iteration: sqlit
     audit(conn, iteration["project_id"], principal.member_id, "iteration_items_add", "iteration",
           iteration["iteration_no"], None,
           {"items": [i["item_no"] for i in items], "reason_code": reason_code,
-           "scope_changed": scope_changed})
+           "scope_changed": scope_changed, "report_outdated": extra})
+    if extra:
+        notify_executor(conn, iteration, "iteration_item_added",
+                        f"迭代 {iteration['iteration_no']} 临时加入 {len(items)} 条条目，请重新提交完成报告")
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
@@ -438,15 +684,24 @@ def take_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) 
             {"iteration_no": running["iteration_no"], "status": "IN_EXECUTION"},
         )
     owner_id = principal.owner_member_id if principal.is_agent else principal.member_id
+    # 已有责任主理但尚未接取时，只有该主理（或其名下 Agent）可以接取；项目负责人可先更换主理。
+    designated = iteration["responsible_member_id"]
+    if designated and owner_id != designated and not principal.is_admin:
+        raise ApiError("RESPONSIBLE_ASSIGNED", "该迭代已指定责任主理，只有其本人或其名下 Agent 可以接取",
+                       403, {"iteration_no": iteration["iteration_no"], "responsible_member_id": designated})
     now = utcnow()
+    suggested = principal.member_id if principal.is_agent else None
     conn.execute(
         "UPDATE iterations SET status = 'IN_EXECUTION', executor_member_id = ?, executor_owner_member_id = ?, "
-        "started_at = ?, stage = 'IN_DEV', updated_at = ? WHERE id = ?",
-        (principal.member_id, owner_id, now, now, iteration["id"]),
+        "responsible_member_id = ?, suggested_agent_member_id = ?, started_at = ?, stage = 'IN_DEV', "
+        "updated_at = ? WHERE id = ?",
+        (principal.member_id, owner_id, designated or owner_id, suggested, now, now, iteration["id"]),
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_take", "iteration",
           iteration["iteration_no"], {"status": "APPROVED"},
-          {"status": "IN_EXECUTION", "executor_member_id": principal.member_id, "started_at": now})
+          {"status": "IN_EXECUTION", "executor_member_id": principal.member_id,
+           "responsible_member_id": designated or owner_id, "suggested_agent_member_id": suggested,
+           "started_at": now})
     notify_project(conn, iteration["project_id"], "iteration_status",
                    f"迭代 {iteration['iteration_no']} 已进入执行中，执行主理：{principal.display_name}",
                    "iteration", iteration["iteration_no"])
@@ -455,6 +710,7 @@ def take_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) 
 
 
 def switch_stage(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, stage: str) -> sqlite3.Row:
+    assert_execution_permission(conn, iteration, principal)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，阶段不可编辑", 409, {"status": iteration["status"]})
     ensure_executor_present(iteration)
@@ -476,6 +732,7 @@ def switch_stage(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, st
 
 def update_progress(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, text: str,
                     expected_updated_at: str | None = None, executor_only: bool = False) -> dict:
+    assert_execution_permission(conn, iteration, principal)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能写入进展", 409, {"status": iteration["status"]})
     ensure_executor_present(iteration)
@@ -502,16 +759,79 @@ def update_progress(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
             "previous_progress": previous}
 
 
+def _release_note_groups(payload: dict) -> dict:
+    """把更新说明归一为新增/修复/调整三组，并生成纯文本。"""
+    note = payload.get("release_note") or {}
+    if isinstance(note, str):
+        note = {"text": note}
+    if not isinstance(note, dict):
+        raise ApiError("INVALID_RELEASE_NOTE", "更新说明须为分组对象或文本", 400)
+    groups = {
+        "add": [str(v).strip() for v in (note.get("add") or []) if str(v).strip()],
+        "fix": [str(v).strip() for v in (note.get("fix") or []) if str(v).strip()],
+        "adjust": [str(v).strip() for v in (note.get("adjust") or []) if str(v).strip()],
+    }
+    groups["text"] = str(note.get("text") or "").strip() or _release_note_text(groups)
+    return groups
+
+
+def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                             payload: dict) -> sqlite3.Row:
+    """提交完成报告草稿：不改状态、不算确认，等待责任主理 CONFIRM 收口。"""
+    ensure_executor_present(iteration)
+    assert_execution_permission(conn, iteration, principal)
+    if iteration["status"] != "IN_EXECUTION":
+        raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能提交完成报告", 409,
+                       {"status": iteration["status"]})
+    allowed = {iteration["executor_member_id"], iteration["executor_owner_member_id"]}
+    if not principal.is_admin and principal.member_id not in allowed:
+        raise ApiError("NOT_ITERATION_OWNER", "只有执行主理或责任主理可以提交完成报告", 403)
+    report = _normalize_report(payload)
+    if report is None:
+        raise ApiError("INVALID_REPORT", "须提交完成报告", 400)
+    note_groups = _release_note_groups(payload)
+    diff_records, diff_summary = _apply_items_diff(conn, iteration, principal, payload)
+    previous = load_json(iteration["completion_report"], None)
+    now = utcnow()
+    draft = _report_meta(report["markdown"])
+    draft.update({
+        "draft": True,
+        "submitted_by": principal.member_id,
+        "submitted_at": now,
+        "release_note_draft": note_groups,
+        "items_diff": diff_records,
+        "diff_summary": diff_summary,
+    })
+    conn.execute(
+        "UPDATE iterations SET completion_report = ?, updated_at = ? WHERE id = ?",
+        (dump_json(draft), now, iteration["id"]),
+    )
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_report_draft", "iteration",
+          iteration["iteration_no"],
+          {"chars": previous.get("chars") if isinstance(previous, dict) else None,
+           "missing_sections": previous.get("missing_sections") if isinstance(previous, dict) else None,
+           "draft": previous.get("draft") if isinstance(previous, dict) else None},
+          {"chars": draft["chars"], "missing_sections": draft["missing_sections"], "draft": True,
+           "release_note_groups": {k: len(v) for k, v in note_groups.items() if k != "text"},
+           "diff_summary": diff_summary})
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
 def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
                        payload: dict | None = None) -> sqlite3.Row:
-    """确认研发完成。
+    """确认研发完成：全流程唯一一次状态变更。
 
     自然人本人确认记为 HUMAN；执行主理的 Agent 可代其所属自然人确认，但必须显式提供
     所属自然人的明确确认证据（owner_confirmed=true 且 owner_confirmation_note 非空），
     并记为 AGENT_PROXY，便于审计区分「代确认」与「本人点击」。
+    确认前必须有完成报告且六节齐全，确认时原子写入报告定稿与更新说明。
     """
     payload = payload or {}
     ensure_executor_present(iteration)
+    assert_execution_permission(conn, iteration, principal)
+    # 幂等：已确认过则保留首次确认人、时间与审计，不再改写字段或重复记录。
+    if iteration["completion_confirmed_by"]:
+        return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能确认研发完成", 409,
                        {"status": iteration["status"]})
@@ -540,17 +860,76 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
         if principal.member_id != owner_id:
             raise ApiError("FORBIDDEN", "只有执行主理的所属人可以确认研发完成", 403)
         mode, agent_member_id, confirm_note = "HUMAN", None, None
+
+    raw_report = load_json(iteration["completion_report"], None)
+    stored = raw_report if isinstance(raw_report, dict) else {}
+    markdown = _report_markdown(raw_report) if raw_report else ""
+    if not markdown.strip():
+        raise ApiError("COMPLETION_REPORT_REQUIRED", "执行主理尚未提交完成报告，不能确认研发完成", 409,
+                       {"hint": "执行主理尚未提交完成报告", "correct_flow": ["SUBMIT_REPORT", "CONFIRM"]})
+    missing = report_missing_sections(markdown)
+    if missing:
+        raise ApiError("COMPLETION_REPORT_INCOMPLETE", "完成报告缺少小节，补齐后才能确认研发完成", 409,
+                       {"missing_sections": [item["name"] for item in missing],
+                        "missing_codes": [item["code"] for item in missing]})
+    state = report_state(conn, iteration)
+    if state["missing"]:
+        raise ApiError("ITEM_DIFF_REQUIRED", "确认前须由执行主理逐条选择实现差异：一致或差异", 409,
+                       {"missing": state["missing"]})
+    if state["stale"]:
+        raise ApiError("REPORT_OUTDATED", "完成报告提交后条目有新增或内容变化，请重新提交完成报告", 409,
+                       {"reason": state["stale_reason"], "items_diff_summary": state["summary"]})
+
+    draft_note = stored.get("release_note_draft")
+    note_groups = draft_note if isinstance(draft_note, dict) else {}
+    note_groups = {"add": list(note_groups.get("add") or []), "fix": list(note_groups.get("fix") or []),
+                   "adjust": list(note_groups.get("adjust") or [])}
+    note_groups["text"] = str((draft_note or {}).get("text") or "").strip() \
+        if isinstance(draft_note, dict) else ""
+    note_groups["text"] = note_groups["text"] or _release_note_text(note_groups)
+
     now = utcnow()
+    report = _report_meta(markdown)
+    report.update({
+        "draft": False,
+        "submitted_by": stored.get("submitted_by"),
+        "submitted_at": stored.get("submitted_at") or now,
+        "confirmed_by": principal.member_id,
+        "confirmed_at": now,
+        "items_diff": state["items"],
+        "diff_summary": state["summary"],
+    })
     conn.execute(
-        "UPDATE iterations SET completion_confirmed_by = ?, completion_confirmed_at = ?, "
+        "UPDATE iterations SET status = 'DEV_DONE', stage = 'READY_RELEASE', ended_at = ?, "
+        "completion_report = ?, release_note = ?, release_note_generated_by = ?, "
+        "release_note_generated_at = ?, completion_confirmed_by = ?, completion_confirmed_at = ?, "
         "completion_confirm_mode = ?, completion_confirm_agent_member_id = ?, "
         "completion_confirm_owner_member_id = ?, completion_confirm_note = ?, updated_at = ? WHERE id = ?",
-        (principal.member_id, now, mode, agent_member_id, owner_id, confirm_note, now, iteration["id"]),
+        (now, dump_json(report), dump_json(note_groups), principal.member_id, now,
+         principal.member_id, now, mode, agent_member_id, owner_id, confirm_note, now, iteration["id"]),
     )
+    cursor = conn.execute(
+        "UPDATE work_items SET status = 'DONE', updated_at = ? WHERE iteration_id = ? AND status = 'SCHEDULED'",
+        (now, iteration["id"]),
+    )
+    items_completed = max(0, cursor.rowcount or 0)
     audit(conn, iteration["project_id"], principal.member_id, "iteration_completion_confirm", "iteration",
-          iteration["iteration_no"], None,
-          {"mode": mode, "confirmed_by": principal.member_id, "agent_member_id": agent_member_id,
-           "owner_member_id": owner_id, "note": confirm_note, "confirmed_at": now})
+          iteration["iteration_no"],
+          {"status": iteration["status"], "stage": iteration["stage"],
+           "has_report": bool(raw_report), "report_draft": bool(stored.get("draft"))},
+          {"status": "DEV_DONE", "stage": "READY_RELEASE", "mode": mode,
+           "confirmed_by": principal.member_id, "agent_member_id": agent_member_id,
+           "owner_member_id": owner_id, "note": confirm_note, "confirmed_at": now,
+           "report": {"chars": report["chars"], "missing_sections": report["missing_sections"],
+                      "draft": False},
+           "release_note_groups": {k: len(v) for k, v in note_groups.items() if k != "text"},
+           "items_completed": items_completed, "diff_summary": state["summary"]})
+    notify_project(conn, iteration["project_id"], "iteration_status",
+                   f"迭代 {iteration['iteration_no']} 已研发完成，等待发布",
+                   "iteration", iteration["iteration_no"])
+    notify_admins(conn, iteration["project_id"], "iteration_waiting_release",
+                  f"迭代 {iteration['iteration_no']} 已研发完成，等待发布",
+                  "iteration", iteration["iteration_no"])
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
@@ -638,9 +1017,12 @@ def report_payload(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
         {"code": code, "name": name} for code, name in REPORT_SECTIONS
     ]
     submitted_by_id = original.get("submitted_by") if isinstance(original, dict) else None
+    state = report_state(conn, iteration)
     return {
         "iteration_no": iteration["iteration_no"],
         "has_report": bool(original or rows),
+        "draft": bool(original.get("draft")) if isinstance(original, dict) else False,
+        "release_note_draft": original.get("release_note_draft") if isinstance(original, dict) else None,
         "markdown": latest,
         "original_markdown": original_markdown,
         "chars": len(latest),
@@ -648,6 +1030,11 @@ def report_payload(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
         "submitted_at": original.get("submitted_at") if isinstance(original, dict) else None,
         "missing_sections": [item["name"] for item in missing],
         "missing_section_codes": [item["code"] for item in missing],
+        "items": state["items"],
+        "items_diff_summary": state["summary"],
+        "diff_missing": state["missing"],
+        "stale": state["stale"],
+        "stale_reason": state["stale_reason"],
         "revisions": [
             {
                 "revision_no": row["revision_no"],
@@ -702,67 +1089,63 @@ def append_report_revision(conn: sqlite3.Connection, principal, iteration: sqlit
     return report_payload(conn, get_iteration(conn, iteration["project_id"], iteration["iteration_no"]))
 
 
-def complete_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> sqlite3.Row:
-    ensure_executor_present(iteration)
-    if iteration["status"] != "IN_EXECUTION":
-        raise ApiError("ITERATION_CLOSED", "只有执行中的迭代可以上报研发完成", 409,
-                       {"status": iteration["status"]})
-    if principal.member_id != iteration["executor_member_id"]:
-        raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以上报研发完成", 403)
-    if not iteration["completion_confirmed_by"]:
-        raise ApiError("OWNER_NOT_CONFIRMED", "缺少所属人的研发完成确认", 409)
-    report = _normalize_report(payload)
-    if report is None:
-        raise ApiError("INVALID_REPORT", "须提交完成报告", 400)
-    note = payload.get("release_note") or {}
-    if isinstance(note, str):
-        note = {"text": note}
-    if not isinstance(note, dict):
-        raise ApiError("INVALID_RELEASE_NOTE", "更新说明须为分组对象或文本", 400)
-    note.setdefault("add", [])
-    note.setdefault("fix", [])
-    note.setdefault("adjust", [])
-    note["text"] = note.get("text") or _release_note_text(note)
-    now = utcnow()
-    reported = {**_report_meta(report["markdown"]), "submitted_by": principal.member_id, "submitted_at": now}
-    conn.execute(
-        "UPDATE iterations SET status = 'DEV_DONE', stage = 'READY_RELEASE', ended_at = ?, completion_report = ?, "
-        "release_note = ?, release_note_generated_by = ?, release_note_generated_at = ?, updated_at = ? WHERE id = ?",
-        (now, dump_json(reported), dump_json(note), principal.member_id, now, now, iteration["id"]),
-    )
-    conn.execute(
-        "UPDATE work_items SET status = 'DONE', updated_at = ? WHERE iteration_id = ? AND status = 'SCHEDULED'",
-        (now, iteration["id"]),
-    )
-    confirm_mode = iteration["completion_confirm_mode"] or "HUMAN"
-    audit(conn, iteration["project_id"], principal.member_id, "iteration_complete", "iteration",
-          iteration["iteration_no"], {"status": "IN_EXECUTION"},
-          {"status": "DEV_DONE", "confirmed_by": iteration["completion_confirmed_by"],
-           "confirm_mode": confirm_mode,
-           "confirm_agent_member_id": iteration["completion_confirm_agent_member_id"],
-           "confirm_owner_member_id": iteration["completion_confirm_owner_member_id"]})
-    notify_project(conn, iteration["project_id"], "iteration_status",
-                   f"迭代 {iteration['iteration_no']} 已研发完成，等待发布",
-                   "iteration", iteration["iteration_no"])
-    notify_admins(conn, iteration["project_id"], "iteration_waiting_release",
-                  f"迭代 {iteration['iteration_no']} 已研发完成，等待发布",
-                  "iteration", iteration["iteration_no"])
-    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
-
-
-def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row) -> sqlite3.Row:
+def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                      payload: dict | None = None) -> sqlite3.Row:
+    payload = payload or {}
     ensure_executor_present(iteration)
     if iteration["status"] != "DEV_DONE":
         raise ApiError("INVALID_ITERATION_STATUS", "只有研发完成的迭代可以发布", 409,
                        {"status": iteration["status"]})
+    if not principal.is_admin:
+        raise ApiError("FORBIDDEN", "只有项目负责人可以发布迭代", 403, {"required_role": [ROLE_ADMIN]})
+    if principal.is_agent:
+        owner_id = principal.owner_member_id
+        if not owner_id:
+            raise ApiError("FORBIDDEN", "Agent 缺少所属自然人，不能代为发布", 403)
+        project = _project(conn, iteration["project_id"])
+        if not project["allow_release_proxy"]:
+            raise ApiError(
+                "PROJECT_PROXY_RELEASE_DISABLED",
+                "本项目未允许 Agent 代发布，需由项目负责人在界面发布",
+                403,
+                {"setting": "allow_release_proxy"},
+            )
+        if payload.get("owner_confirmed") is not True:
+            raise ApiError("RELEASE_CONFIRMATION_REQUIRED",
+                           "须项目负责人在会话中明确表示可以发布后，Agent 才能代为发布", 409)
+        note = str(payload.get("owner_confirmation_note") or "").strip()
+        if not note:
+            raise ApiError("RELEASE_CONFIRMATION_REQUIRED", "代发布须记录项目负责人的明确确认表述", 400)
+        mode, agent_member_id = "AGENT_PROXY", principal.member_id
+    else:
+        owner_id, agent_member_id, mode, note = None, None, "HUMAN", None
+    # 发布前必须有完成报告且六节齐全：以最新修订为准。
+    stored = load_json(iteration["completion_report"], None) or {}
+    latest = conn.execute(
+        "SELECT markdown FROM iteration_report_revisions WHERE iteration_id = ? "
+        "ORDER BY revision_no DESC LIMIT 1",
+        (iteration["id"],),
+    ).fetchone()
+    markdown = latest["markdown"] if latest else (_report_markdown(stored) if stored else "")
+    if not str(markdown or "").strip():
+        raise ApiError("COMPLETION_REPORT_REQUIRED", "该迭代还没有完成报告，不能发布", 409,
+                       {"hint": "执行主理尚未提交完成报告"})
+    missing = report_missing_sections(markdown)
+    if missing:
+        raise ApiError("COMPLETION_REPORT_INCOMPLETE", "完成报告缺少小节，补齐后才能发布", 409,
+                       {"missing_sections": [item["name"] for item in missing],
+                        "missing_codes": [item["code"] for item in missing]})
     now = utcnow()
     conn.execute(
-        "UPDATE iterations SET status = 'RELEASED', released_by = ?, released_at = ?, "
-        "release_note_adopted = 1, updated_at = ? WHERE id = ?",
-        (principal.member_id, now, now, iteration["id"]),
+        "UPDATE iterations SET status = 'RELEASED', stage = NULL, released_by = ?, released_at = ?, "
+        "release_mode = ?, release_agent_member_id = ?, release_owner_member_id = ?, "
+        "release_confirmation_note = ?, release_note_adopted = 1, updated_at = ? WHERE id = ?",
+        (principal.member_id, now, mode, agent_member_id, owner_id, note, now, iteration["id"]),
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_release", "iteration",
-          iteration["iteration_no"], {"status": "DEV_DONE"}, {"status": "RELEASED", "released_at": now})
+          iteration["iteration_no"], {"status": "DEV_DONE", "stage": iteration["stage"]},
+          {"status": "RELEASED", "stage": None, "released_at": now, "mode": mode,
+           "agent_member_id": agent_member_id, "owner_member_id": owner_id, "note": note})
     notify_project(conn, iteration["project_id"], "iteration_status",
                    f"迭代 {iteration['iteration_no']} 已发布，迭代闭环",
                    "iteration", iteration["iteration_no"])
@@ -778,6 +1161,7 @@ def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
     if not reason:
         raise ApiError("ABORT_REASON_REQUIRED", "中止须写明原因", 400)
     now = utcnow()
+    aborted_items = [r["item_no"] for r in _item_rows(conn, iteration["id"])]
     conn.execute(
         "UPDATE iterations SET status = 'ABORTED', abort_reason = ?, aborted_by = ?, aborted_at = ?, "
         "ended_at = ?, updated_at = ? WHERE id = ?",
@@ -788,11 +1172,138 @@ def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
         "WHERE iteration_id = ? AND status IN ('PENDING', 'SCHEDULED')",
         (now, iteration["id"]),
     )
+    conn.execute(
+        "UPDATE work_items SET status = 'VOIDED', iteration_id = NULL, updated_at = ? "
+        "WHERE iteration_id = ? AND status = 'DONE'",
+        (now, iteration["id"]),
+    )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_abort", "iteration",
           iteration["iteration_no"], {"status": iteration["status"]},
-          {"status": "ABORTED", "reason": reason})
+          {"status": "ABORTED", "reason": reason, "items": aborted_items})
     notify_project(conn, iteration["project_id"], "iteration_status",
                    f"迭代 {iteration['iteration_no']} 已中止：{reason}",
+                   "iteration", iteration["iteration_no"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
+def reassign_responsible(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                         responsible_member_id: int, executor_member_id: int | None = None,
+                         reason: str | None = None) -> sqlite3.Row:
+    """换执行主理：只换人，不改状态、阶段、进展、条目与完成资料。项目负责人可随时发起。"""
+    if not (principal.is_admin or principal.member_id == iteration["responsible_member_id"]):
+        raise ApiError("FORBIDDEN", "只有项目负责人或现任责任主理可以更换执行主理", 403)
+    if iteration["status"] not in ("APPROVED", "IN_EXECUTION", "DEV_DONE"):
+        raise ApiError("INVALID_ITERATION_STATUS", "只有待执行、执行中或研发完成的迭代可以更换主理", 409,
+                       {"status": iteration["status"]})
+    responsible = conn.execute(
+        "SELECT * FROM members WHERE id = ? AND project_id = ? AND kind = 'human'",
+        (responsible_member_id, iteration["project_id"]),
+    ).fetchone()
+    if not responsible or not responsible["active"] or responsible["removed_at"] or responsible["deleted_at"]:
+        raise ApiError("INVALID_RESPONSIBLE", "新责任主理须为项目内可用自然人", 400,
+                       {"member_id": responsible_member_id})
+    if ROLE_EXECUTOR not in effective_member_roles(conn, int(responsible["id"])):
+        raise ApiError("INVALID_RESPONSIBLE", "新责任主理缺少执行角色", 400,
+                       {"member_id": responsible_member_id})
+    now = utcnow()
+    before = {
+        "responsible_member_id": iteration["responsible_member_id"],
+        "executor_member_id": iteration["executor_member_id"],
+        "executor_owner_member_id": iteration["executor_owner_member_id"],
+        "suggested_agent_member_id": iteration["suggested_agent_member_id"],
+    }
+    if iteration["status"] == "APPROVED":
+        # 尚未接取时只指定责任主理，实际执行者仍为空，等待本人或其名下 Agent 接取。
+        conn.execute(
+            "UPDATE iterations SET responsible_member_id = ?, executor_member_id = NULL, "
+            "executor_owner_member_id = NULL, suggested_agent_member_id = NULL, executor_missing_at = NULL, "
+            "executor_missing_reason = NULL, updated_at = ? WHERE id = ?",
+            (int(responsible["id"]), now, iteration["id"]),
+        )
+        audit(conn, iteration["project_id"], principal.member_id, "iteration_responsible_assign", "iteration",
+              iteration["iteration_no"], before,
+              {"responsible_member_id": int(responsible["id"]), "responsible_name": responsible["name"],
+               "reason": (reason or "").strip()})
+        notify(conn, iteration["project_id"], [int(responsible["id"])], "iteration_status",
+               f"迭代 {iteration['iteration_no']} 已指定你为责任主理，等待你或名下 Agent 接取",
+               "iteration", iteration["iteration_no"])
+        return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+    executor_id = executor_member_id or int(responsible["id"])
+    executor = conn.execute("SELECT * FROM members WHERE id = ? AND project_id = ?",
+                            (executor_id, iteration["project_id"])).fetchone()
+    if not executor or not executor["active"] or executor["removed_at"] or executor["deleted_at"]:
+        raise ApiError("INVALID_EXECUTOR", "实际执行者须为可用成员", 400, {"member_id": executor_id})
+    if executor["kind"] == "agent" and executor["owner_member_id"] != responsible["id"]:
+        raise ApiError("INVALID_EXECUTOR", "实际执行者须为责任主理本人或其名下 Agent", 400,
+                       {"member_id": executor_id})
+    if executor["kind"] == "human" and int(executor["id"]) != int(responsible["id"]):
+        raise ApiError("INVALID_EXECUTOR", "自然人实际执行者只能是责任主理本人", 400,
+                       {"member_id": executor_id})
+    if ROLE_EXECUTOR not in effective_member_roles(conn, executor_id):
+        raise ApiError("INVALID_EXECUTOR", "实际执行者缺少执行角色", 400, {"member_id": executor_id})
+    suggested = executor_id if executor["kind"] == "agent" else None
+    conn.execute(
+        "UPDATE iterations SET responsible_member_id = ?, executor_member_id = ?, "
+        "executor_owner_member_id = ?, suggested_agent_member_id = ?, executor_missing_at = NULL, "
+        "executor_missing_reason = NULL, updated_at = ? WHERE id = ?",
+        (int(responsible["id"]), executor_id, int(responsible["id"]), suggested, now, iteration["id"]),
+    )
+    after = {"responsible_member_id": int(responsible["id"]), "executor_member_id": executor_id,
+             "executor_name": executor["name"], "responsible_name": responsible["name"],
+             "reason": (reason or "").strip(), "suggested_agent_member_id": suggested}
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_executor_change", "iteration",
+          iteration["iteration_no"], before, after)
+    notify(conn, iteration["project_id"],
+           [int(responsible["id"]), executor_id, iteration["executor_owner_member_id"]],
+           "iteration_status",
+           f"迭代 {iteration['iteration_no']} 已更换执行主理：{responsible['name']}"
+           + (f"（实际执行：{executor['name']}）" if executor["kind"] == "agent" else ""),
+           "iteration", iteration["iteration_no"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
+def reset_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                    reason: str | None = None) -> sqlite3.Row:
+    """重置回待执行：状态回到已通过，清空执行信息与完成资料，条目统一回到已排期。"""
+    if not principal.is_admin:
+        raise ApiError("FORBIDDEN", "只有项目负责人可以重置迭代", 403)
+    if iteration["status"] not in ("IN_EXECUTION", "DEV_DONE"):
+        raise ApiError("INVALID_ITERATION_STATUS", "只有执行中或研发完成的迭代可以重置", 409,
+                       {"status": iteration["status"]})
+    now = utcnow()
+    before = {
+        "status": iteration["status"],
+        "responsible_member_id": iteration["responsible_member_id"],
+        "executor_member_id": iteration["executor_member_id"],
+        "stage": iteration["stage"],
+        "progress_text": iteration["progress_text"],
+        "has_report": bool(iteration["completion_report"]),
+        "completion_confirmed_by": iteration["completion_confirmed_by"],
+    }
+    conn.execute(
+        "UPDATE iterations SET status = 'APPROVED', responsible_member_id = NULL, "
+        "executor_member_id = NULL, executor_owner_member_id = NULL, suggested_agent_member_id = NULL, "
+        "started_at = NULL, ended_at = NULL, stage = NULL, progress_text = NULL, "
+        "progress_updated_at = NULL, progress_by_member_id = NULL, completion_report = NULL, "
+        "completion_confirmed_by = NULL, completion_confirmed_at = NULL, completion_confirm_mode = NULL, "
+        "completion_confirm_agent_member_id = NULL, completion_confirm_owner_member_id = NULL, "
+        "completion_confirm_note = NULL, release_note = NULL, release_note_generated_by = NULL, "
+        "release_note_generated_at = NULL, release_note_adopted = 0, release_mode = NULL, "
+        "release_agent_member_id = NULL, release_owner_member_id = NULL, "
+        "release_confirmation_note = NULL, released_by = NULL, released_at = NULL, "
+        "executor_missing_at = NULL, executor_missing_reason = NULL, updated_at = ? WHERE id = ?",
+        (now, iteration["id"]),
+    )
+    conn.execute(
+        "UPDATE work_items SET status = 'SCHEDULED', updated_at = ? WHERE iteration_id = ?",
+        (now, iteration["id"]),
+    )
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_reset", "iteration",
+          iteration["iteration_no"], before,
+          {"status": "APPROVED", "reason": (reason or "").strip(),
+           "items": [r["item_no"] for r in _item_rows(conn, iteration["id"])]})
+    notify_project(conn, iteration["project_id"], "iteration_status",
+                   f"迭代 {iteration['iteration_no']} 已被重置回待执行，可重新指派或接取",
                    "iteration", iteration["iteration_no"])
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
@@ -916,24 +1427,49 @@ def system_abort_iteration(conn: sqlite3.Connection, actor_account_id: int, iter
 
 def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, payload: dict) -> sqlite3.Row:
     ensure_executor_present(iteration)
+    assert_execution_permission(conn, iteration, principal)
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "只有执行中的迭代可以登记计划外条目", 409, {"status": iteration["status"]})
     if payload.get("agent_only") and principal.member_id != iteration["executor_member_id"]:
         raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以登记条目", 403)
     project = _project(conn, iteration["project_id"])
-    source = "ITERATION_AGENT" if principal.is_agent else "ITERATION_MEMBER"
+    # 迭代内新增统一理解为「池内创建 + 加入本轮」：来源只记成员或 Agent，计划内/临时加入由迭代条目侧标记。
+    source = "AGENT" if principal.is_agent else "MEMBER"
     owner_id = principal.owner_member_id if principal.is_agent else None
+    identity = submit_identity(principal, "MCP" if principal.is_agent else "NATURAL_API")
+    start = conn.execute(
+        "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM iteration_items WHERE iteration_id = ?",
+        (iteration["id"],),
+    ).fetchone()["p"]
+    # 池中已有条目：只做加入，不重复创建；执行中加入记为「临时加入」。
+    existing_no = str(payload.get("item_no") or "").strip()
+    if existing_no:
+        existing = get_work_item(conn, iteration["project_id"], existing_no)
+        if existing["iteration_id"] == iteration["id"]:
+            return existing
+        if existing["iteration_id"]:
+            raise ApiError("ITEM_IN_OTHER_ITERATION", "该条目已属于其他迭代", 409,
+                           {"item_no": existing_no, "iteration_id": existing["iteration_id"]})
+        if existing["status"] not in ("PENDING", "SCHEDULED"):
+            raise ApiError("ITEM_NOT_ADDABLE", "只有待处理或已排期的条目可以纳入迭代", 409,
+                           {"item_no": existing_no, "status": existing["status"]})
+        _link_items(conn, iteration["id"], [existing], reason_code="PLAN_OUT", extra=True,
+                    start_position=int(start), identity=identity, schedule=True)
+        audit(conn, iteration["project_id"], principal.member_id, "iteration_item_add_existing", "work_item",
+              existing_no, {"iteration_id": existing["iteration_id"], "status": existing["status"]},
+              {"iteration_id": iteration["id"], "status": "SCHEDULED", "reason_code": "PLAN_OUT",
+               "channel": identity["channel"], "subject_type": identity["subject_type"]})
+        notify_executor(conn, iteration, "iteration_item_added",
+                        f"迭代 {iteration['iteration_no']} 临时加入条目 {existing_no}：{existing['title']}")
+        return get_work_item(conn, iteration["project_id"], existing_no)
     from .pools import create_work_item
     item = create_work_item(
-        conn, project, principal, payload, source=source, status="SCHEDULED",
-        iteration_id=iteration["id"], owner_member_id=owner_id,
+        conn, project, principal, payload, source=source, status="PENDING",
+        owner_member_id=owner_id, identity=identity,
+        audit_extra={"iteration_no": iteration["iteration_no"]},
     )
-    now = utcnow()
-    conn.execute(
-        "INSERT INTO iteration_items(iteration_id, item_no, reason_code, position, is_extra, added_at) "
-        "VALUES(?,?,?,?,?,?)",
-        (iteration["id"], item["item_no"], None, 1000 + _extras_count(conn, iteration["id"]), 1, now),
-    )
+    _link_items(conn, iteration["id"], [item], reason_code="PLAN_OUT", extra=True,
+                start_position=int(start), identity=identity, schedule=True)
     audit(conn, iteration["project_id"], principal.member_id, "iteration_item_add", "work_item",
           item["item_no"], None, {"iteration_no": iteration["iteration_no"], "source": source})
     notify_executor(conn, iteration, "iteration_item_added",
@@ -943,6 +1479,7 @@ def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.R
 
 def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, item_no: str) -> sqlite3.Row:
     ensure_executor_present(iteration)
+    assert_execution_permission(conn, iteration, principal)
     item = get_work_item(conn, iteration["project_id"], item_no)
     link = conn.execute(
         "SELECT * FROM iteration_items WHERE iteration_id = ? AND item_no = ?",

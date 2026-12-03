@@ -4,25 +4,26 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
 from ..auth import (
     Principal,
     can_create_iteration,
     can_take,
     current_principal,
+    entry_channel,
     is_observer,
     require_human,
     require_not_observer,
     require_project,
     require_role,
 )
-from ..common import ApiError
+from ..common import PAGE_SIZE_DEFAULT, ApiError, page_meta, page_params
 from ..constants import ROLE_ADMIN
 from ..database import get_db
 from ..presenters import available_actions, iteration_row, work_item_row
 from ..services import iterations
-from ..store import get_iteration, get_work_item
+from ..store import get_iteration, get_work_item, submit_identity
 
 router = APIRouter()
 
@@ -32,12 +33,18 @@ def _ok(data):
 
 
 @router.get("/api/projects/{project_key}/iterations")
-def list_iterations(project_key: str, principal: Principal = Depends(current_principal),
+def list_iterations(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                    principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
-    rows = conn.execute(
-        "SELECT * FROM iterations WHERE project_id = ? ORDER BY id DESC LIMIT 100",
+    page, size = page_params(page, page_size)
+    total = int(conn.execute(
+        "SELECT COUNT(*) FROM iterations WHERE project_id = ?",
         (principal.project_id,),
+    ).fetchone()[0])
+    rows = conn.execute(
+        "SELECT * FROM iterations WHERE project_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+        (principal.project_id, size, (page - 1) * size),
     ).fetchall()
     running = conn.execute(
         "SELECT 1 FROM iterations WHERE project_id = ? AND status = 'IN_EXECUTION' LIMIT 1",
@@ -45,33 +52,45 @@ def list_iterations(project_key: str, principal: Principal = Depends(current_pri
     ).fetchone()
     items = []
     for row in rows:
-        data = iteration_row(conn, row)
+        data = iteration_row(conn, row, with_items=False)
         data["available_actions"] = available_actions(principal, data)
         data["takeable"] = data["status"] == "APPROVED" and not running
         items.append(data)
-    return _ok(items)
+    return _ok({**page_meta(total, page, size), "items": items})
 
 
 @router.post("/api/projects/{project_key}/iterations")
-def create_iteration(project_key: str, payload: dict,
+def create_iteration(project_key: str, payload: dict, request: Request,
                      principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
     require_human(principal)
     if not can_create_iteration(principal):
         raise ApiError("FORBIDDEN", "该成员无权创建迭代", 403)
-    iteration = iterations.create_manual_iteration(conn, principal, principal.project, payload)
+    identity = submit_identity(principal, entry_channel(request, principal))
+    iteration = iterations.create_manual_iteration(conn, principal, principal.project, payload,
+                                                   identity=identity)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     return _ok(data)
 
 
 @router.get("/api/iterations/{iteration_no}")
-def iteration_detail(iteration_no: str, principal: Principal = Depends(current_principal),
+def iteration_detail(iteration_no: str, item_page: int = 1,
+                     item_page_size: int = PAGE_SIZE_DEFAULT,
+                     principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    item_page, item_size = page_params(item_page, item_page_size)
+    items = data.get("items") or []
+    data["items"] = items[(item_page - 1) * item_size:item_page * item_size]
+    data["items_meta"] = page_meta(len(items), item_page, item_size)
+    pool_total = int(conn.execute(
+        "SELECT COUNT(*) FROM work_items WHERE project_id = ? AND status = 'PENDING' AND iteration_id IS NULL",
+        (principal.project_id,),
+    ).fetchone()[0])
     data["unassigned_pool"] = [
         work_item_row(conn, r, with_evaluations=False) for r in conn.execute(
             "SELECT * FROM work_items WHERE project_id = ? AND status = 'PENDING' AND iteration_id IS NULL "
@@ -79,6 +98,7 @@ def iteration_detail(iteration_no: str, principal: Principal = Depends(current_p
             (principal.project_id,)
         ).fetchall()
     ]
+    data["unassigned_pool_total"] = pool_total
     return _ok(data)
 
 
@@ -184,15 +204,30 @@ def add_iteration_report_revision(iteration_no: str, payload: dict,
     return _ok(iterations.append_report_revision(conn, principal, iteration, payload))
 
 
-@router.post("/api/iterations/{iteration_no}/complete")
-def complete(iteration_no: str, payload: dict,
-             principal: Principal = Depends(current_principal),
-             conn: sqlite3.Connection = Depends(get_db)):
+@router.post("/api/iterations/{iteration_no}/submit-report")
+def submit_report(iteration_no: str, payload: dict,
+                  principal: Principal = Depends(current_principal),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    """执行侧提交完成报告草稿：不改状态，等待责任主理确认。"""
+    require_not_observer(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    iteration = iterations.complete_iteration(conn, principal, iteration, payload)
+    iteration = iterations.submit_completion_report(conn, principal, iteration, payload)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     return _ok(data)
+
+
+@router.post("/api/iterations/{iteration_no}/complete")
+def complete(iteration_no: str, payload: dict | None = None,
+             principal: Principal = Depends(current_principal),
+             conn: sqlite3.Connection = Depends(get_db)):
+    # 兼容入口保留一个版本：明确拒绝并指引新流程，下一版本移除。
+    raise ApiError(
+        "COMPLETE_MERGED_INTO_CONFIRM",
+        "C4 COMPLETE 已并入研发完成确认：请先提交完成报告，再由责任主理确认研发完成",
+        409,
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.5.0"},
+    )
 
 
 @router.post("/api/iterations/{iteration_no}/release")
@@ -215,6 +250,43 @@ def abort(iteration_no: str, payload: dict,
     require_role(principal, ROLE_ADMIN)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     iteration = iterations.abort_iteration(conn, principal, iteration, payload.get("reason") or "")
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    return _ok(data)
+
+
+@router.post("/api/iterations/{iteration_no}/reassign")
+def reassign(iteration_no: str, payload: dict,
+             principal: Principal = Depends(current_principal),
+             conn: sqlite3.Connection = Depends(get_db)):
+    """换执行主理：项目负责人或现任责任主理可发起；待执行阶段用于提前指派。"""
+    if not principal.is_admin:
+        iteration = get_iteration(conn, principal.project_id, iteration_no)
+        if principal.member_id != iteration["responsible_member_id"]:
+            raise ApiError("FORBIDDEN", "只有项目负责人或现任责任主理可以更换执行主理", 403)
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    responsible_id = payload.get("responsible_member_id")
+    if not responsible_id:
+        raise ApiError("MISSING_FIELDS", "须指定新的责任主理", 400)
+    iteration = iterations.reassign_responsible(
+        conn, principal, iteration, int(responsible_id),
+        int(payload["executor_member_id"]) if payload.get("executor_member_id") else None,
+        payload.get("reason"),
+    )
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    return _ok(data)
+
+
+@router.post("/api/iterations/{iteration_no}/reset")
+def reset(iteration_no: str, payload: dict | None = None,
+          principal: Principal = Depends(current_principal),
+          conn: sqlite3.Connection = Depends(get_db)):
+    """重置回待执行：清空执行信息与完成资料，条目回到已排期。"""
+    if not principal.is_admin:
+        raise ApiError("FORBIDDEN", "只有项目负责人可以重置迭代", 403)
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    iteration = iterations.reset_iteration(conn, principal, iteration, (payload or {}).get("reason"))
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     return _ok(data)
