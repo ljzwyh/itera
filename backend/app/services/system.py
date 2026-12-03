@@ -1,7 +1,7 @@
 """系统级账号、组织架构与存量数据迁移。
 
 系统级角色只承载人事与项目分配权，与项目内角色完全独立：
-- super_admin：系统内唯一，由部署环境变量承接。
+- super_admin：系统内唯一，首次启动按默认值创建，之后密码以数据库为准。
 - sub_admin：由超管分配与收回，不能管理其他子管理员。
 """
 
@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..auth import hash_password, verify_password
+from ..auth import hash_password
 from ..common import ApiError, dump_json, load_json, utcnow
-from ..config import SUPER_ADMIN_DISPLAY_NAME, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME
+from ..config import (
+    DEFAULT_SUPER_ADMIN_PASSWORD,
+    DEFAULT_SUPER_ADMIN_USERNAME,
+    SUPER_ADMIN_DISPLAY_NAME,
+)
 from ..constants import ROLE_ADMIN
 from ..store import record_member_exit
 
@@ -59,79 +63,47 @@ def _normalize_super_admin_display_name(conn: sqlite3.Connection, account_id: in
 
 
 def bootstrap_super_admin(conn: sqlite3.Connection) -> dict:
-    """按环境变量承接并同步超管：账号、密码与显示名都以环境变量为准，不重复建号。
+    """首次启动创建超管（admin/admin123）；已存在时只归一显示名，不改密码。
 
-    部署时数据卷里已有旧库也会在每次启动时同步，解决“改了环境变量密码却不生效”的问题。
+    初始化只发生一次，之后超管密码以数据库为准：重启、重部署都不会覆盖用户改过的密码。
     """
     existing = conn.execute("SELECT * FROM accounts WHERE system_role = 'super_admin'").fetchone()
-
-    if not SUPER_ADMIN_USERNAME or not SUPER_ADMIN_PASSWORD:
-        if existing:
-            _normalize_super_admin_display_name(conn, int(existing["id"]), existing["display_name"])
-            return {"status": "exists", "account_id": int(existing["id"]), "username": existing["username"]}
-        return {
-            "status": "missing_config",
-            "message": "未配置 ITERA_SUPER_ADMIN_USERNAME / ITERA_SUPER_ADMIN_PASSWORD，当前没有可用的系统超管",
-        }
-
-    if len(SUPER_ADMIN_PASSWORD) < 6:
-        return {"status": "invalid_password", "message": "ITERA_SUPER_ADMIN_PASSWORD 至少 6 位"}
-
-    action = "super_admin_sync"
     if existing:
-        target = existing
+        _normalize_super_admin_display_name(conn, int(existing["id"]), existing["display_name"])
+        return {"status": "exists", "account_id": int(existing["id"]), "username": existing["username"]}
+
+    target = conn.execute(
+        "SELECT * FROM accounts WHERE username = ?", (DEFAULT_SUPER_ADMIN_USERNAME,)
+    ).fetchone()
+    if target:
+        # 存量账号升级为超管：沿用同一账号，密码回到首次初始化默认值。
+        action = "super_admin_promote"
     else:
-        account = conn.execute("SELECT * FROM accounts WHERE username = ?", (SUPER_ADMIN_USERNAME,)).fetchone()
-        if account:
-            # 存量账号升级为超管：沿用同一账号，凭据按环境变量同步。
-            target = account
-            action = "super_admin_promote"
-        else:
-            cur = conn.execute(
-                "INSERT INTO accounts(username, password_hash, display_name, system_role, active, created_at) "
-                "VALUES(?,?,?,'super_admin',1,?)",
-                (SUPER_ADMIN_USERNAME, hash_password(SUPER_ADMIN_PASSWORD),
-                 SUPER_ADMIN_DISPLAY_NAME, utcnow()),
-            )
-            target = conn.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
-            action = "super_admin_create"
+        cur = conn.execute(
+            "INSERT INTO accounts(username, password_hash, display_name, system_role, active, created_at) "
+            "VALUES(?,?,?,'super_admin',1,?)",
+            (DEFAULT_SUPER_ADMIN_USERNAME, hash_password(DEFAULT_SUPER_ADMIN_PASSWORD),
+             SUPER_ADMIN_DISPLAY_NAME, utcnow()),
+        )
+        target = conn.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
+        action = "super_admin_create"
 
-    username = target["username"]
-    username_conflict = False
-    if username != SUPER_ADMIN_USERNAME:
-        clash = conn.execute(
-            "SELECT 1 FROM accounts WHERE username = ? AND id <> ?", (SUPER_ADMIN_USERNAME, target["id"])
-        ).fetchone()
-        if clash:
-            # 目标用户名已被其他账号占用：保留原用户名，其余凭据照常同步，避免误伤他人账号。
-            username_conflict = True
-        else:
-            username = SUPER_ADMIN_USERNAME
-
-    password_changed = not verify_password(SUPER_ADMIN_PASSWORD, target["password_hash"])
     before = {"username": target["username"], "display_name": target["display_name"]}
     conn.execute(
         "UPDATE accounts SET username = ?, password_hash = ?, display_name = ?, system_role = 'super_admin', active = 1 "
         "WHERE id = ?",
-        (username, hash_password(SUPER_ADMIN_PASSWORD), SUPER_ADMIN_DISPLAY_NAME, target["id"]),
+        (DEFAULT_SUPER_ADMIN_USERNAME, hash_password(DEFAULT_SUPER_ADMIN_PASSWORD),
+         SUPER_ADMIN_DISPLAY_NAME, target["id"]),
     )
     conn.execute("UPDATE members SET name = ? WHERE account_id = ? AND kind = 'human'",
                  (SUPER_ADMIN_DISPLAY_NAME, target["id"]))
-    after = {"username": username, "display_name": SUPER_ADMIN_DISPLAY_NAME,
-             "password_synced": password_changed, "username_conflict": username_conflict}
-    if before != {"username": after["username"], "display_name": after["display_name"]} or password_changed:
-        system_audit(conn, int(target["id"]), action, "account", str(int(target["id"])), before, after)
-
-    status = action.replace("super_admin_", "")
-    if action == "super_admin_sync" and not password_changed and not username_conflict \
-            and target["username"] == SUPER_ADMIN_USERNAME and target["display_name"] == SUPER_ADMIN_DISPLAY_NAME:
-        status = "exists"
+    after = {"username": DEFAULT_SUPER_ADMIN_USERNAME, "display_name": SUPER_ADMIN_DISPLAY_NAME}
+    system_audit(conn, int(target["id"]), action, "account", str(int(target["id"])), before, after)
     return {
-        "status": status,
+        "status": "created" if action == "super_admin_create" else "promoted",
         "account_id": int(target["id"]),
-        "username": username,
-        "username_conflict": username_conflict,
-        "password_synced": password_changed,
+        "username": DEFAULT_SUPER_ADMIN_USERNAME,
+        "default_password": DEFAULT_SUPER_ADMIN_PASSWORD,
     }
 
 

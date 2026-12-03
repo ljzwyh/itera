@@ -16,6 +16,8 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 PROJECT = "DEMO"
 AGENT_TOKEN = "agt_demo001.itera-demo-secret"
 PASSWORD = "itera123"
+# 演示账号 admin 在首次启动后即为系统超管，密码为超管默认值。
+ADMIN_PASSWORD = "admin123"
 client = httpx.Client(base_url=BASE, timeout=30)
 
 
@@ -27,8 +29,8 @@ def ok(response: httpx.Response) -> dict:
     return payload["data"]
 
 
-def login(username: str) -> dict:
-    data = ok(client.post("/api/auth/login", json={"username": username, "password": PASSWORD}))
+def login(username: str, password: str = PASSWORD) -> dict:
+    data = ok(client.post("/api/auth/login", json={"username": username, "password": password}))
     return {"Authorization": f"Bearer {data['token']}", "X-Project-Key": PROJECT}
 
 
@@ -54,7 +56,7 @@ def step(text: str) -> None:
 
 
 def main() -> None:
-    admin = login("admin")
+    admin = login("admin", ADMIN_PASSWORD)
     reviewer = login("reviewer")
     dev = login("dev")
     members = human(admin, "GET", f"/api/projects/{PROJECT}/members")

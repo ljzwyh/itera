@@ -241,8 +241,12 @@ def reset_password(account_id: int, payload: dict,
                    principal: SystemPrincipal = Depends(current_system_principal),
                    conn: sqlite3.Connection = Depends(get_db)):
     target = _get_account(conn, account_id)
-    _ensure_can_manage(principal, target)
-    _ensure_can_manage_sensitive(principal, target)
+    if target["system_role"] == "super_admin":
+        # 超管账号受保护：只允许超管本人修改自己的密码，子管理员不可触碰。
+        if principal.account_id != int(target["id"]):
+            raise ApiError("ACCOUNT_PROTECTED", "超管账号受保护，仅本人可修改自己的密码", 403)
+    else:
+        _ensure_can_manage_sensitive(principal, target)
     password = str(payload.get("password") or "")
     _validate_password(password)
     conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", (hash_password(password), account_id))

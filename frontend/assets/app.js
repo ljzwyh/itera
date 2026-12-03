@@ -165,8 +165,9 @@ const AUDIT_SENTENCES = {
   // ---------- 系统级 ----------
   super_admin_create: (r, a) => `${a} 创建了超级管理员账号「${(r.after || {}).username || r.object_id}」`,
   super_admin_promote: (r, a) => `${a} 把账号「${(r.after || {}).username || r.object_id}」升级为超级管理员`,
-  super_admin_sync: (r, a) => `${a} 按部署配置同步了超管账号「${(r.after || {}).username || r.object_id}」的登录凭据与显示名`,
+  super_admin_sync: (r, a) => `${a} 同步了超级管理员账号「${(r.after || {}).username || r.object_id}」的登录凭据与显示名`,
   super_admin_rename: (r, a) => `${a} 把超级管理员的显示名统一为「${(r.after || {}).display_name || '超管'}」`,
+  super_admin_ssh_reset: (r, a) => `${a} 通过服务器命令重置了超级管理员账号「${(r.after || {}).username || r.object_id}」的密码`,
   account_create: (r, a) => {
     const after = r.after || {};
     const role = after.system_role === 'sub_admin' ? '子管理员' : '普通';
@@ -4053,8 +4054,13 @@ function orgOptionsHtml(orgs, selected, excludeId = null) {
 }
 
 function systemAccountActions(a) {
-  if (a.system_role === 'super_admin') return '<span class="hint">超管账号受保护</span>';
   const isSelf = state.account && state.account.id === a.account_id;
+  if (a.system_role === 'super_admin') {
+    // 超管账号受保护：仅本人可以修改自己的密码。
+    return isSelf
+      ? `<button class="btn sm ghost" data-acc-pwd="${a.account_id}">修改密码</button>`
+      : '<span class="hint">超管账号受保护</span>';
+  }
   // 子管理员不能重置密码或启停同级子管理员，这两项仅超管可执行。
   const peerSubBlocked = a.system_role === 'sub_admin' && !isSuperAdmin();
   let out = `<button class="btn sm ghost" data-acc-edit="${a.account_id}">编辑</button>`;
@@ -4709,14 +4715,16 @@ function openSystemAccountModal(orgs, account = null) {
 }
 
 function openResetPasswordModal(accountId) {
+  const isSelfSuper = Boolean(state.account && state.account.id === accountId
+    && state.account.system_role === 'super_admin');
   openModal({
-    title: '重置密码',
-    sub: '重置后该账号的现有会话立即失效',
+    title: isSelfSuper ? '修改密码' : '重置密码',
+    sub: isSelfSuper ? '保存后当前会话会失效，请用新密码重新登录' : '重置后该账号的现有会话立即失效',
     body: `<form class="form" id="rp-form">
       <div class="form-row"><label>新密码<span class="req">*</span></label><input type="password" id="rp-password" placeholder="至少 6 位"></div>
       <div class="form-error" id="rp-error" style="display:none"></div>
     </form>`,
-    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rp-save">重置密码</button>',
+    footer: `<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rp-save">${isSelfSuper ? '保存新密码' : '重置密码'}</button>`,
     onMount: (root) => {
       $('#rp-save', root).addEventListener('click', async () => {
         const password = $('#rp-password', root).value;

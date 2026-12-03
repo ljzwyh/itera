@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.auth import Principal, hash_password, hash_secret  # noqa: E402
 from app.common import dump_json, utcnow  # noqa: E402
-from app.config import DATA_DIR  # noqa: E402
+from app.config import DATA_DIR, DEFAULT_SUPER_ADMIN_PASSWORD  # noqa: E402
 from app.database import init_db, session  # noqa: E402
 from app.services import memory as memory_service  # noqa: E402
 from app.services import pools  # noqa: E402
@@ -226,7 +226,8 @@ def main() -> None:
 
         print("演示数据初始化完成")
         print(f"项目: {PROJECT_KEY}（{project['name']}）")
-        print(f"初始账号（密码均为 {PASSWORD}）: admin 张明 / reviewer 李静 / dev 王涛 / qa 陈可")
+        print(f"初始账号: admin 张明（首次启动后即为超管，密码 {DEFAULT_SUPER_ADMIN_PASSWORD}） / "
+              f"reviewer 李静 / dev 王涛 / qa 陈可（密码均为 {PASSWORD}）")
         print(f"Agent token: {AGENT_CLIENT_ID}.{AGENT_SECRET}（已写入 {cred}）")
         print(f"反馈 {len(fb_rows)} 条，工作项 {len(created_items)} 条，其中已转正 2 条")
         mem = memory_service.list_memories(conn, project["id"])
