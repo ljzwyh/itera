@@ -117,7 +117,7 @@
 | `ITERATION_CLOSED` | 迭代状态不允许该操作（已闭环，或已确认完成后追加条目） | 对已收口迭代继续执行或登记；对已确认研发完成的迭代调用 `ADD_ITEMS` | 换一个活跃迭代；追加池内条目需迭代为 `DRAFT`、`PENDING_REVIEW` 或执行中且尚未确认完成 |
 | `ITERATION_GOAL_LOCKED` | 目标描述已锁定 | 已提交完成报告、已研发完成、已发布或已中止后仍调用 C16 或界面「修改目标」 | 目标锁定是完成口径的一部分；如需调整请先撤回/重置迭代，或等下一轮重新写目标 |
 | `PROJECT_HAS_RUNNING_ITERATION` | 项目已有执行中迭代 | 想接取另一个已通过迭代，但当前执行中迭代还没完成或中止 | 用 `C4 LIST` 看 `takeable` 与当前执行中迭代；先完成或中止该迭代，再接取下一个 |
-| `COMPLETION_REPORT_REQUIRED` | 缺少完成报告，不能确认或发布 | 还没 `C4 SUBMIT_REPORT` 就调用 `C4 CONFIRM`，或迭代无报告就要发布 | 先 `C4 SUBMIT_REPORT` 提交六节齐全的报告草稿，再由责任主理确认；发布前同样需要报告 |
+| `COMPLETION_REPORT_REQUIRED` | 缺少完成报告，不能确认或发布 | 还没 `C4 SUBMIT_REPORT` 就调用 `C4 CONFIRM`，或迭代无报告就要发布 | 先 `C4 SUBMIT_REPORT` 提交六节齐全的报告草稿与记忆评估，再由责任主理确认；发布前同样需要报告 |
 | `COMPLETION_REPORT_INCOMPLETE` | 完成报告缺节 | 报告标题未覆盖六节骨架中的某些小节 | 按 `details.missing_sections` 补齐后重新 `C4 SUBMIT_REPORT`，再确认或发布 |
 | `ITEM_DIFF_REQUIRED` | 提交完成报告时没有逐条登记实现差异 | `items_diff` 缺失、为空，或漏了某些条目 | 按 `details.missing` 补上每个条目的 `{item_no, diff}`；`diff` 只能是「一致」或「差异」 |
 | `ITEM_DIFF_NOTE_REQUIRED` | 选择「差异」但没有写差异说明 | `diff=差异` 时 `note` 为空 | 按 `details.missing` 补写最终实际实现方案与需求的差异原因 |
@@ -161,7 +161,8 @@
 | `MEMORY_DUPLICATE` | 已存在完全相同内容的记忆 | 每轮重复提交同一条经验 | 直接复用 `details.memory_no`；旧口径被替代时用 `supersedes` |
 | `MEMORY_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请提案 Agent 的所属自然人在会话中明确确认，再补上原话重试；不得推断或编造 |
 | `MEMORY_NOT_PENDING` | 该记忆已不是待确认状态 | 已被确认、驳回或取代 | 用 `C7 action=LIST status=pending` 查看当前待确认项 |
-| `MEMORY_REVIEW_NOT_AVAILABLE` | 迭代状态不满足记忆评估 | 迭代还在草案、待评审或执行中 | 等研发完成（`DEV_DONE`）或发布后再用 `C7 EVALUATE` |
+| `MEMORY_REVIEW_REQUIRED` | 提交完成报告时缺少记忆评估，或确认时该迭代没有评估留痕 | `C4 SUBMIT_REPORT` 未传 `memory_review` / 缺少 `decision`；历史数据直接 `C4 CONFIRM` | 在 `C4 SUBMIT_REPORT` 中同时传 `memory_review`（`UPDATED` + `memory_nos`，或 `SKIPPED` + `reason`）；历史数据可先用 `C7 EVALUATE` 补录 |
+| `MEMORY_REVIEW_NOT_AVAILABLE` | 迭代状态不满足记忆评估补录 | 迭代还在草案或待评审 | 进入执行中、研发完成（`DEV_DONE`）或发布后再用 `C7 EVALUATE` |
 | `MEMORY_REVIEW_REASON_REQUIRED` | 决定不更新记忆但没写原因 | `decision=SKIPPED` 时 `reason` 为空 | 用一句话说明本轮为何没有产生新记忆，便于回溯 |
 | `MEMORY_REVIEW_EMPTY` | 决定更新记忆但没列出记忆编号 | `decision=UPDATED` 时 `memory_nos` 为空或重复 | 先 `C7 PROPOSE`，再把本轮新增/更新的 `memory_no` 填进 `memory_nos` |
 | `MEMORY_REVIEW_INVALID_MEMORY` | 列出的记忆不属于本轮或本 Agent | 把无关的旧记忆算作本轮产出 | 只填本轮迭代来源、本 Agent 或本 Agent 所属自然人的记忆 |

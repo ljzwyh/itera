@@ -50,7 +50,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 - 评估：C1（反馈）、C2（需求/BUG）
 - 组迭代：C3
-- 执行相关：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM / RELEASE）、C5、C6——`LIST` 谁都能看；`SUBMIT_REVIEW` 由迭代创建者或项目管理角色提交（不指定评审人）；`ADD_ITEMS` 在草案或待评审阶段追加池内待处理条目（待评审期间追加会记录范围变更痕迹）；`TAKE` 需要执行成员角色；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 还需要你是这一轮的执行主理；`REVIEW` 由任意具备评审权限成员所属自然人的 Agent 按代权限代提交评审结论；`RELEASE` 由项目负责人所属 Agent 在其明确确认后按代权限发布
+- 执行相关：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM / RELEASE）、C5、C6——`LIST` 谁都能看；`SUBMIT_REVIEW` 由迭代创建者或项目管理角色提交（不指定评审人）；`ADD_ITEMS` 在草案或待评审阶段追加池内待处理条目（待评审期间追加会记录范围变更痕迹）；`TAKE` 需要执行成员角色；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 还需要你是这一轮的执行主理；`SUBMIT_REPORT` 须同时提交完成报告与记忆评估结论；`REVIEW` 由任意具备评审权限成员所属自然人的 Agent 按代权限代提交评审结论；`RELEASE` 由项目负责人所属 Agent 在其明确确认后按代权限发布
 - 提交与修改：C11、C12、C13、C16（目标描述）
 - 查询与沉淀：C7、C8、C9、C10、C15（设计信息检查）
 
@@ -220,10 +220,10 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
-| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `COMPLETE`（已废弃）；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成） | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`items_diff`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` 需项目负责人角色，且是项目负责人所属 Agent |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `COMPLETE`（已废弃）；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` 需项目负责人角色，且是项目负责人所属 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
-| C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM` | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
+| C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；`EVALUATE` 仅用于历史数据补录或异常路径兜底 | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
 | C8 | `c8_usage_guide` | 返回本教程与身份环境 | `topic`：接入 / 命令 / 流程 / 排查 | 任意 Agent |
 | C9 | `c9_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`page`、`page_size` | 任意 Agent |
 | C10 | `c10_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent |
@@ -300,13 +300,15 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - 报告提交后如果执行主理又新增/加入条目，或需求原文被源头修改，报告会变为过期状态（`stale=true`），确认时返回 `REPORT_OUTDATED`，须重新提交完成报告后再确认。
 - 条目正文与属性（类型、影响面、严重度、重要/紧急度等）都可由需求创建者或需求管理员直接修改，不需要执行主理代改。
 
-### 完成后的共享记忆评估
+### 完成报告内的共享记忆评估
 
-- `C4 CONFIRM`（确认研发完成，唯一状态变更）与 `C4 SUBMIT_REPORT`（提交完成报告草稿）的响应都带 `memory_review`：`required=true` 表示本轮尚未记录评估，`basis` 给出本轮条目、临时加入数、评审期间范围变更、完成报告字数与缺节、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项。
-- 收尾时按 `instruction` 执行：新教训/背景用 `C7 action=PROPOSE kind=lesson|context` 直接生效；新约束/规则用 `PROPOSE kind=constraint|rule` 进入待确认，把待确认项在会话里展示给所属自然人，对方明确确认后由提案 Agent 用 `C7 action=CONFIRM memory_no=... owner_confirmed=true owner_confirmation_note=原话` 落库（审计记 `AGENT_PROXY`）；证据不足返回 `MEMORY_CONFIRMATION_REQUIRED`，不得推断或编造。
+- 记忆评估是提交完成报告的必要环节，不是独立步骤，也不是报告里的一个章节。`C4 SUBMIT_REPORT` 一次调用同时写入完成报告与 `iteration_memory_reviews` 评估留痕：`memory_review` 必填，`UPDATED` 须列出关联记忆编号，`SKIPPED` 须写明理由。
+- 缺少评估结论时整体拒绝：`MEMORY_REVIEW_REQUIRED`（未传或缺少 `decision`）、`MEMORY_REVIEW_REASON_REQUIRED`（`SKIPPED` 无理由）或 `MEMORY_REVIEW_EMPTY`（`UPDATED` 无编号）；报告与评估都不落库，不会出现“报告已交、评估待处理”的中间态。
+- `C4 CONFIRM` 保留兜底校验：迭代没有评估留痕时返回 `MEMORY_REVIEW_REQUIRED`；历史已发布迭代不受影响，不做追溯改写。
+- `C4 CONFIRM` 与 `C4 SUBMIT_REPORT` 的响应都带 `memory_review`（字段结构一致，仅 `stage` 不同）：`required=true` 表示尚未记录评估，`basis` 给出本轮条目、临时加入数、评审期间范围变更、完成报告字数与缺节、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项。
+- 提交报告前可先按 `instruction` 准备记忆：新教训/背景用 `C7 action=PROPOSE kind=lesson|context` 直接生效；新约束/规则用 `PROPOSE kind=constraint|rule` 进入待确认，把待确认项在会话里展示给所属自然人，对方明确确认后由提案 Agent 用 `C7 action=CONFIRM memory_no=... owner_confirmed=true owner_confirmation_note=原话` 落库（审计记 `AGENT_PROXY`）；证据不足返回 `MEMORY_CONFIRMATION_REQUIRED`，不得推断或编造。
 - 旧口径被替代时用 `supersedes` 取代旧记忆，已有内容的完全重复会返回 `MEMORY_DUPLICATE`，不会重复入库。
-- 评估完成后必须用 `C7 action=EVALUATE iteration_no=... decision=UPDATED memory_nos=[...]` 或 `decision=SKIPPED reason=...` 留痕。未评估的迭代在详情页显示「待评估」；决定不更新也要写原因，便于回溯为什么这轮没有产生记忆。
-- `C7 action=LIST` 可随时读取现有生效/待确认记忆，作为评估依据。
+- `C7 action=EVALUATE` 已退为内部与兜底入口，正常流程不再单独调用；仅历史数据补录或异常恢复时使用。`C7 action=LIST` 可随时读取现有生效/待确认记忆，作为评估依据。
 
 ---
 
@@ -405,13 +407,13 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 ### 9. 提交完成报告：先把材料交齐，但还不算完成
 
-执行主理或责任主理通过 C4 SUBMIT_REPORT（界面「提交完成报告」）交六节报告、逐条实现差异和三段更新说明。这一步只生成草稿，迭代状态、阶段、条目都不会变，重复提交会覆盖上一版草稿。
+执行主理或责任主理通过 C4 SUBMIT_REPORT（界面「提交完成报告」）一次交六节报告、逐条实现差异、三段更新说明和本轮记忆评估结论。这一步只生成草稿，迭代状态、阶段、条目都不会变，重复提交会覆盖上一版草稿；缺少评估结论会被拒绝，报告也不会落库。
 
-报告固定六节：迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险。缺任何一节，后面确认会被直接拒绝。提交时还要逐条选择实现差异：一致，或差异并写明最终实现方案与需求的差异原因。报告提交后如果又加入条目，或需求原文被源头修改，报告会过期，需重新提交。
+报告固定六节：迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险。缺任何一节，后面确认会被直接拒绝。提交时还要逐条选择实现差异：一致，或差异并写明最终实现方案与需求的差异原因。记忆评估用 `memory_review` 传入：`UPDATED` 列出本轮新增/更新的记忆编号，`SKIPPED` 写明本轮为何无需更新。报告提交后如果又加入条目，或需求原文被源头修改，报告会过期，需重新提交。
 
-> **你**：这轮做完了，帮我把完成报告和更新说明整理好提交。
+> **你**：这轮做完了，帮我把完成报告、更新说明和记忆评估一起提交。
 >
-> **Agent**：报告已按六节写好，本轮每个条目都登记了实现差异（有差异的已写明原因），更新说明分新增、修复、调整三组，现在存成了草稿，迭代还是执行中。等责任主理确认后才会进入待发布。
+> **Agent**：报告已按六节写好，本轮每个条目都登记了实现差异（有差异的已写明原因），更新说明分新增、修复、调整三组，记忆评估结论也一并提交了，现在存成了草稿，迭代还是执行中。等责任主理确认后才会进入待发布。
 
 ### 10. 确认研发完成：全流程唯一一次状态变化
 
@@ -454,9 +456,11 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 ```text
 C11 提反馈 → C1 评估 → 界面转正
 → C2 评估 → C3 建迭代 → 界面评审
-→ C4 TAKE → C5 登记 → C6 报进展 → C4 SUBMIT_REPORT（完成报告草稿）→ C4 CONFIRM（责任主理本人确认或按代权限代确认）
-→ C7 PROPOSE / CONFIRM / EVALUATE（共享记忆评估）→ C4 RELEASE（负责人本人发布或按代权限代发布）
+→ C4 TAKE → C5 登记 → C6 报进展 → C4 SUBMIT_REPORT（完成报告草稿 + 记忆评估结论）→ C4 CONFIRM（责任主理本人确认或按代权限代确认）
+→ C4 RELEASE（负责人本人发布或按代权限代发布）
 ```
+
+`C7 PROPOSE / CONFIRM` 用于在提交报告前准备和确认具体记忆；`C7 EVALUATE` 仅在历史数据补录或异常恢复时兜底。
 
 记住三条硬约束就不会走错：**同一项目同时只能有一个执行中迭代；确认前报告六节齐全；发布前必须有完成报告。**
 

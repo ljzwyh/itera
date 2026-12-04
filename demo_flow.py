@@ -162,7 +162,7 @@ def main() -> None:
     })
     print("进展:", c6["data"]["progress"], "上一句:", c6["data"]["previous_progress"])
 
-    step("12. Agent C4 SUBMIT_REPORT 提交完成报告与更新说明草稿")
+    step("12. Agent C4 SUBMIT_REPORT 一次提交完成报告、更新说明草稿与记忆评估")
     report_md = """# 迭代概述
 
 本轮围绕客户列表与报表导出完成 5 个计划内条目与 1 个临时加入条目，目标周期为第 20 周，全部条目已关闭并完成验收。
@@ -209,6 +209,11 @@ def main() -> None:
             "add": ["新增客户详情页导出入口的加载反馈"],
             "fix": ["修复自定义日期筛选失效", "修复导出 PDF 中文乱码", "修复导出按钮无响应"],
             "adjust": ["调整移动端客户列表列宽，避免字段重叠"],
+        },
+        "memory_review": {
+            "decision": "UPDATED",
+            "memory_nos": [c7_lesson["data"]["memory"]["memory_no"], memory_no],
+            "reason": "本轮沉淀了导出排查教训并提交了缺陷验收规则",
         },
         "idempotency_key": key(),
     })

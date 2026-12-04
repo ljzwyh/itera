@@ -188,8 +188,10 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "TAKE 接取指定迭代；PACK 重新获取任务包（可带 since 增量）；"
             "REVIEW 由具备评审权限成员所属自然人的 Agent 代提交评审结论（decision=APPROVE/REJECT），"
             "须 proxy_confirmed=true 且 proxy_confirmation_note 非空，项目关闭代评审时会被拒绝；"
-            "SUBMIT_REPORT 提交完成报告草稿与更新说明（不改状态，报告须六节齐全，并逐条传 items_diff："
-            "{item_no, diff: 一致|差异, note}；选差异必须写 note）；"
+            "SUBMIT_REPORT 一次提交完成报告草稿、更新说明与记忆评估（不改状态；报告须六节齐全，"
+            "并逐条传 items_diff：{item_no, diff: 一致|差异, note}，选差异必须写 note；"
+            "memory_review 必填：{decision: UPDATED|SKIPPED, memory_nos, reason}，"
+            "缺失或 SKIPPED 无理由会被拒绝且报告不落库）；"
             "CONFIRM 由责任主理确认研发完成，是全流程唯一一次状态变更，须先有完成报告与逐条实现差异，"
             "报告提交后条目有新增或内容变化会返回 REPORT_OUTDATED；"
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
@@ -197,7 +199,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "并传 owner_confirmed=true 与 owner_confirmation_note；"
             "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，将在 1.6.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
-            "images 可传 [{filename, content_base64}] 作为完成报告图片。"
+            "images 可传 [{filename, content_base64}] 作为完成报告图片；"
+            "SUBMIT_REPORT 与 CONFIRM 的响应都含 memory_review；CONFIRM 对无评估留痕的迭代返回 "
+            "MEMORY_REVIEW_REQUIRED。"
         ),
     )
     async def c4_iteration_execute(
@@ -209,6 +213,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         report_markdown: str | None = None,
         completion_report: dict[str, Any] | str | None = None,
         items_diff: list[dict[str, Any]] | None = None,
+        memory_review: dict[str, Any] | None = None,
         release_note: dict[str, Any] | str | None = None,
         decision: str | None = None,
         comment: str | None = None,
@@ -253,6 +258,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
                 payload["report_markdown"] = report_markdown
             payload["completion_report"] = completion_report
             payload["items_diff"] = items_diff
+            payload["memory_review"] = memory_review
             payload["release_note"] = release_note
             payload["images"] = images
         if action == "COMPLETE":
@@ -338,7 +344,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "LIST 查询生效/待确认记忆；EVALUATE 记录迭代完成后的记忆评估结论"
             "（UPDATED 列出本轮记忆，或 SKIPPED 写明不更新原因）；"
             "CONFIRM 代所属自然人确认待确认记忆，须 owner_confirmed=true 且带确认原话。"
-            "C4 CONFIRM / COMPLETE 的响应含 memory_review 指令与依据，完成收尾时必须执行并留痕。"
+            "C4 SUBMIT_REPORT / CONFIRM 的响应含 memory_review；正常流程随 SUBMIT_REPORT 一并提交评估，"
+            "EVALUATE 仅用于历史数据补录或异常路径兜底。"
         ),
     )
     async def c7_memory_propose(

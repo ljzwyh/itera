@@ -204,7 +204,7 @@ python demo_flow.py
 9. Agent `C4` 接取迭代，取得任务包、生效记忆与进度概览
 10. Agent `C5` 登记条目：新建条目，或传 `item_no` 把池中已有条目加入本轮（执行中加入记为临时加入）
 11. Agent `C6` 更新一句话进展
-12. 执行主理（或其 Agent）用 `C4 SUBMIT_REPORT` 提交完整 Markdown 完成报告、逐条实现差异与更新说明草稿（不改状态）
+12. 执行主理（或其 Agent）用 `C4 SUBMIT_REPORT` 一次提交完整 Markdown 完成报告、逐条实现差异、更新说明草稿与记忆评估结论（不改状态；缺少评估结论会被拒绝且报告不落库）
 13. 责任主理在界面确认研发完成，或其 Agent 在所属自然人明确确认后用 `C4 CONFIRM` 代确认——这是全流程唯一一次状态变更，报告定稿、迭代进入待发布
 14. 项目管理员发布（本人操作，或在负责人明确确认后由 Agent 代发布），迭代闭环
 15. 项目管理员追加一次报告修订（原文保留，追加修订记录）
@@ -285,7 +285,7 @@ python demo_flow.py
 - 一个自然人负责人可绑定多个 Agent，每个 Agent 有独立身份、独立凭证和独立执行记录。
 - `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
 - 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C4 CONFIRM`、`C4 SUBMIT_REPORT`、`C5`、`C6` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
-- `C4 SUBMIT_REPORT` 由执行主理提交完成报告与更新说明草稿，不改状态、不算确认；报告须六节齐全，并逐条登记实现差异（`items_diff`：一致/差异，选差异必须写说明），否则后续确认会被拒绝。报告提交后新增条目或需求原文被源头修改，报告会变为过期，需重新提交。
+- `C4 SUBMIT_REPORT` 由执行主理一次提交完成报告、更新说明草稿与记忆评估结论，不改状态、不算确认；报告须六节齐全，并逐条登记实现差异（`items_diff`：一致/差异，选差异必须写说明）；`memory_review` 必填（`UPDATED` 列出本轮记忆编号，或 `SKIPPED` 写明理由），缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告与评估整体不落库。报告提交后新增条目或需求原文被源头修改，报告会变为过期，需重新提交。
 - `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，将在 1.6.0 移除。
 - `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
 - `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、时间与确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
@@ -311,10 +311,10 @@ Content-Type: application/json
 | C1 | 反馈池评估 | `POST /commands/c1` | 对问题反馈池条目写评估结论 |
 | C2 | 需求池评估 | `POST /commands/c2` | 对需求/BUG 池条目写评估结论（该池同含需求与 BUG） |
 | C3 | 创建迭代 | `POST /commands/c3` | 从池内组成草案，返回条目与未入选理由 |
-| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/submit-review`、`POST /commands/c4/add-items`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/review`、`POST /commands/c4/submit-report`、`POST /commands/c4/confirm`、`POST /commands/c4/release`、`POST /commands/c4/complete`（已废弃） | 列出/提交评审/草案、待评审或执行中确认完成前追加条目/接取/任务包/代评审/提交完成报告草稿与逐条实现差异/确认研发完成（唯一状态变更）/代发布/废弃入口 |
+| C4 | 执行迭代 | `GET /commands/c4/iterations`、`POST /commands/c4/submit-review`、`POST /commands/c4/add-items`、`POST /commands/c4/take`、`POST /commands/c4/pack`、`POST /commands/c4/review`、`POST /commands/c4/submit-report`、`POST /commands/c4/confirm`、`POST /commands/c4/release`、`POST /commands/c4/complete`（已废弃） | 列出/提交评审/草案、待评审或执行中确认完成前追加条目/接取/任务包/代评审/提交完成报告草稿、逐条实现差异与记忆评估/确认研发完成（唯一状态变更）/代发布/废弃入口 |
 | C5 | 迭代条目登记 | `POST /commands/c5` | 把与所属人对话中提到的 BUG 或需求变更登记进当前迭代；新建传 `type/title/description`，池中已有条目只传 `item_no` 走加入；仅执行中且调用者是本迭代执行主理时可用 |
 | C6 | 更新进展说明 | `POST /commands/c6` | 覆盖一句话进展，返回上一句；不改阶段与状态 |
-| C7 | 项目记忆 | `POST /commands/c7` | 按 `action` 分派：`LIST` 查询、`PROPOSE` 提案（`lesson`/`context` 立即生效，`constraint`/`rule` 待所属自然人确认）、`EVALUATE` 记录迭代完成后的记忆评估、`CONFIRM` 代所属自然人确认 |
+| C7 | 项目记忆 | `POST /commands/c7` | 按 `action` 分派：`LIST` 查询、`PROPOSE` 提案（`lesson`/`context` 立即生效，`constraint`/`rule` 待所属自然人确认）、`EVALUATE` 补录迭代记忆评估（正常流程随 `C4 SUBMIT_REPORT` 提交，仅历史数据或异常路径兜底）、`CONFIRM` 代所属自然人确认 |
 | C8 | 使用教程 | `GET /commands/c8` | 只读返回教程（可选 `topic=接入/命令/流程/排查`），并回显身份与环境；兼作接入连通性验证 |
 | C9 | 反馈清单查询 | `GET /commands/c9/feedback` | 只读；按编号取详情，或按状态/关键字筛选并分页返回清单 |
 | C10 | 需求/BUG 清单查询 | `GET /commands/c10/workitems` | 只读；按编号取详情，或按类型/状态/关键字/迭代筛选并分页 |
@@ -327,7 +327,7 @@ Content-Type: application/json
 
 除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
-`C4 SUBMIT_REPORT` 的完成报告字段（草稿，不改状态）：
+`C4 SUBMIT_REPORT` 的完成报告与记忆评估字段（草稿，不改状态）：
 
 ```json
 {
@@ -338,9 +338,16 @@ Content-Type: application/json
     {"item_no": "BUG-DEMO-0002", "diff": "差异", "note": "最终实现方案与需求的差异原因"}
   ],
   "release_note": { "add": [], "fix": [], "adjust": [] },
+  "memory_review": {
+    "decision": "UPDATED",
+    "memory_nos": ["MEM-DEMO-0001"],
+    "reason": "SKIPPED 时必填，说明本轮为何没有产生记忆"
+  },
   "idempotency_key": "..."
 }
 ```
+
+> 1.6.0 对外契约变更：`C4 SUBMIT_REPORT` 必须同时携带 `memory_review`，并是与完成报告同一次请求原子落库；只传报告正文的调用会返回 `MEMORY_REVIEW_REQUIRED`，报告不会被保存。`C7 EVALUATE` 保留为历史数据补录与异常路径兜底，正常流程不再单独调用。
 
 `C4 CONFIRM` 的确认字段（仅本迭代责任主理或其 Agent 可用；确认前须已有六节齐全的报告与逐条实现差异）：
 
@@ -465,7 +472,7 @@ python mcp_adapter/selftest.py
 
 ## 迭代完成报告
 
-完成报告是项目内的 Markdown 文档，由执行主理通过 `C4 SUBMIT_REPORT`（或界面「提交完成报告」）先提交草稿，责任主理 `C4 CONFIRM`（或界面确认）时定稿并进入待发布；系统负责接收、存储、渲染与原文下载。报告与外部短文案「更新说明」分开，字段不串用。
+完成报告是项目内的 Markdown 文档，由执行主理通过 `C4 SUBMIT_REPORT`（或界面「提交完成报告」）先提交草稿，并同时提交本轮记忆评估结论；责任主理 `C4 CONFIRM`（或界面确认）时定稿并进入待发布。系统负责接收、存储、渲染与原文下载。报告与外部短文案「更新说明」分开，字段不串用。
 
 - **固定六节骨架**：迭代概述、范围与条目清单、产品设计、技术实现、测试与验收、遗留与风险。确认与发布前必须六节齐全，缺节返回 `COMPLETION_REPORT_INCOMPLETE`；正文长度不设门槛。
 - **草稿可覆盖、定稿不改写**：草稿存在 `iterations.completion_report`（`{markdown, chars, missing_sections, draft, submitted_by, submitted_at, release_note_draft}`），重复提交覆盖上一版；确认时置 `draft=false` 并写入 `confirmed_by/confirmed_at`。确需更正时追加修订记录（`iteration_report_revisions`：修订人、时间、差异说明、修订后全文），原文保持不变，状态不变。
@@ -522,20 +529,20 @@ python mcp_adapter/selftest.py
 
 **LIST**：可选 `kind`、`status`，只读返回清单与计数，用于评估前读取现有记忆。
 
-**EVALUATE**：`iteration_no`、`decision`（`UPDATED` / `SKIPPED`）、`reason`、`memory_nos`。迭代为研发完成或已发布时可用。`UPDATED` 须列出本轮新增或更新的记忆编号；`SKIPPED` 须写明不更新原因。每个迭代一条最新结论（`iteration_memory_reviews`），审计另记每次变更。
+**EVALUATE**：`iteration_no`、`decision`（`UPDATED` / `SKIPPED`）、`reason`、`memory_nos`。正常流程随 `C4 SUBMIT_REPORT` 的 `memory_review` 一并提交，本动作仅用于历史数据补录或异常路径兜底；执行中、研发完成或已发布时可用。`UPDATED` 须列出本轮新增或更新的记忆编号；`SKIPPED` 须写明不更新原因。每个迭代一条最新结论（`iteration_memory_reviews`），审计另记每次变更。
 
 **CONFIRM**：`memory_no`、`owner_confirmed=true`、`owner_confirmation_note`。只能由提案 Agent 代其所属自然人确认，审计记为 `AGENT_PROXY`，记录 Agent、所属自然人、时间与原话；证据不足返回 `MEMORY_CONFIRMATION_REQUIRED`。
 
-### 完成后的共享记忆评估
+### 完成报告内的共享记忆评估
 
-`C4 CONFIRM` 与 `C4 SUBMIT_REPORT` 的响应都带 `memory_review`：
+记忆评估是提交完成报告的必要环节，不是独立步骤，也不是报告里的一个章节：
 
-- `required`：为 `true` 表示该迭代尚未记录评估；
-- `basis`：本轮条目、临时加入数、评审期间范围变更、完成报告字数与缺节、逐条实现差异、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项；
-- `instruction` / `next`：明确要求提案、确认或留痕的具体命令；
-- `status`：`PENDING` / `UPDATED` / `SKIPPED`，迭代详情「共享记忆评估」卡片同步展示。
+- `C4 SUBMIT_REPORT` 一次调用同时写入完成报告与 `iteration_memory_reviews` 评估留痕；`memory_review` 必填，`UPDATED` 须列出关联记忆编号，`SKIPPED` 须写明理由。
+- 缺少评估结论时整体拒绝并返回 `MEMORY_REVIEW_REQUIRED`（或 `MEMORY_REVIEW_REASON_REQUIRED` / `MEMORY_REVIEW_EMPTY`），报告与评估都不落库，不存在“报告已交、评估待处理”的中间态。
+- `C4 CONFIRM` 保留兜底校验：迭代没有评估留痕时返回 `MEMORY_REVIEW_REQUIRED`，防御历史数据或异常路径；历史已发布迭代不受影响，不做追溯改写。
+- `C4 SUBMIT_REPORT` 与 `C4 CONFIRM` 的响应都带 `memory_review`（字段结构一致，仅 `stage` 不同）：`required` 为 `true` 表示尚未记录评估；`basis` 给出本轮条目、临时加入数、评审期间范围变更、完成报告字数与缺节、逐条实现差异、评审意见、最后进展，以及现有生效记忆（最多 15 条）与待确认项；`status` 为 `PENDING` / `UPDATED` / `SKIPPED`，迭代详情「共享记忆评估」卡片同步展示。
 
-未评估的迭代在界面显示「待评估」；决定不更新时必须在 `C7 EVALUATE` 写明原因，便于回溯本轮为何没有产生记忆。
+`C7 PROPOSE` / `C7 CONFIRM` 仍用于在提交报告前准备或确认具体记忆；`C7 EVALUATE` 仅在补录历史数据或异常恢复时使用。
 
 ### 进度概览
 

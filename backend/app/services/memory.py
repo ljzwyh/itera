@@ -422,11 +422,45 @@ def iteration_review_summary(conn: sqlite3.Connection, iteration: sqlite3.Row) -
     }
 
 
+def submission_memory_review(payload: dict) -> tuple[str, str, list]:
+    """解析提交完成报告时必带的记忆评估结论，缺失时拒绝提交。"""
+    review = payload.get("memory_review")
+    if not isinstance(review, dict):
+        raise ApiError(
+            "MEMORY_REVIEW_REQUIRED",
+            "提交完成报告时必须同时提交记忆评估结论：UPDATED 列出关联记忆编号，"
+            "或 SKIPPED 写明无需更新的理由",
+            400,
+            {
+                "missing": ["memory_review"],
+                "expected": {
+                    "memory_review": {
+                        "decision": "UPDATED|SKIPPED",
+                        "memory_nos": ["MEM-XXX-0001"],
+                        "reason": "SKIPPED 时必填",
+                    }
+                },
+            },
+        )
+    decision = str(review.get("decision") or "").strip().upper()
+    if not decision:
+        raise ApiError(
+            "MEMORY_REVIEW_REQUIRED",
+            "记忆评估结论缺少 decision：UPDATED 列出关联记忆编号，或 SKIPPED 写明无需更新的理由",
+            400,
+            {"missing": ["memory_review.decision"], "allowed": list(MEMORY_REVIEW_DECISIONS)},
+        )
+    memory_nos = review.get("memory_nos") or []
+    if not isinstance(memory_nos, list):
+        raise ApiError("MEMORY_REVIEW_EMPTY", "memory_nos 须为记忆编号数组", 400)
+    return decision, str(review.get("reason") or ""), memory_nos
+
+
 def record_iteration_review(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
                             decision: str, reason: str, memory_nos: list[str]) -> dict:
-    """记录完成后的共享记忆评估结论，未更新的原因也留痕。"""
-    if iteration["status"] not in ("DEV_DONE", "RELEASED"):
-        raise ApiError("MEMORY_REVIEW_NOT_AVAILABLE", "只有研发完成或已发布的迭代可以记录记忆评估", 409,
+    """记录迭代的记忆评估结论，未更新的原因也留痕。"""
+    if iteration["status"] not in ("IN_EXECUTION", "DEV_DONE", "RELEASED"):
+        raise ApiError("MEMORY_REVIEW_NOT_AVAILABLE", "只有执行中、研发完成或已发布的迭代可以记录记忆评估", 409,
                        {"status": iteration["status"]})
     allowed = (
         principal.is_admin
@@ -535,13 +569,14 @@ def build_completion_memory_review(conn: sqlite3.Connection, iteration: sqlite3.
         signals.append(f"最后进展：{str(iteration['progress_text'])[:100]}")
     signals.append(f"现有生效记忆 {meta['active_total']} 条，待确认 {len(pending)} 条")
     instruction = (
-        f"迭代 {iteration['iteration_no']} 已完成。请在提交完成报告后评估是否更新项目共享记忆："
+        f"迭代 {iteration['iteration_no']} 的记忆评估随完成报告一并提交："
+        "提交 C4 SUBMIT_REPORT 时必须同时给出评估结论——"
+        "UPDATED 列出本轮新增或更新的记忆编号，或 SKIPPED 写明无需更新的理由。"
         "先读 basis 中现有生效记忆、待确认项与本轮条目/报告/评审线索；"
         "新的教训(lesson)或背景(context)可直接 C7 PROPOSE 生效；"
         "新的约束(constraint)或规则(rule)提案后，须请所属自然人在会话中明确确认，"
         "再用 C7 CONFIRM 落库（owner_confirmed=true 且填写原话）；"
-        "旧口径被替代时用 supersedes 取代，重复内容不要重复写入；"
-        "若确认无需更新，必须用 C7 EVALUATE decision=SKIPPED 写明原因留痕。"
+        "旧口径被替代时用 supersedes 取代，重复内容不要重复写入。"
     )
     return {
         "required": summary["required"],

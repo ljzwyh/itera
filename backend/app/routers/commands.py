@@ -311,6 +311,7 @@ async def c4_submit_report(payload: dict, principal: Principal = Depends(current
                 "report_download_url": f"/api/iterations/{updated['iteration_no']}/report/raw",
                 "next_step": ("由责任主理在界面确认或通过 C4 CONFIRM 确认研发完成；报告缺节、"
                               "遗漏逐条实现差异或条目在报告后发生变化时确认会被拒绝"),
+                "memory_review": memory_service.build_completion_memory_review(conn, updated, "SUBMIT_REPORT"),
                 "progress_overview": memory_service.overview_payload(conn, principal.project_id)}
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
@@ -1018,11 +1019,17 @@ def command_help(principal: Principal = Depends(current_principal)):
             "report_markdown": "# 迭代概述\n...\n# 范围与条目清单\n...",
             "items_diff": [{"item_no": "REQ-XXX-0001", "diff": "一致|差异", "note": "选差异时必填"}],
             "release_note": {"add": [], "fix": [], "adjust": []},
+            "memory_review": {"decision": "UPDATED|SKIPPED",
+                              "memory_nos": ["MEM-XXX-0001"],
+                              "reason": "SKIPPED 时必填，说明本轮为何没有产生记忆"},
             "idempotency_key": "...",
             "说明": ("执行主理提交完成报告草稿与更新说明，不改状态、不算确认。须逐条登记实现差异："
                      "选「一致」表示按需求落地（需求方源头修改后按新内容实现也算一致）；选「差异」须写明"
                      "最终实现方案与需求的差异原因。报告必须六节齐全，确认时缺节返回 COMPLETION_REPORT_INCOMPLETE；"
-                     "遗漏差异返回 ITEM_DIFF_REQUIRED，差异未写说明返回 ITEM_DIFF_NOTE_REQUIRED。重复提交覆盖草稿。"),
+                     "遗漏差异返回 ITEM_DIFF_REQUIRED，差异未写说明返回 ITEM_DIFF_NOTE_REQUIRED。重复提交覆盖草稿。"
+                     "必须同时提交 memory_review：UPDATED 列出本轮记忆编号，SKIPPED 写明理由；"
+                     "缺失返回 MEMORY_REVIEW_REQUIRED，报告与评估整体不落库。"
+                     "响应含 memory_review 指令与依据，与 C4 CONFIRM 结构一致。"),
         },
         "C4_CONFIRM_BODY": {
             "iteration_no": "IT-XXX-0001",
@@ -1034,7 +1041,7 @@ def command_help(principal: Principal = Depends(current_principal)):
                      "报告未逐条登记实现差异返回 ITEM_DIFF_REQUIRED，报告提交后条目新增或原文变更返回 REPORT_OUTDATED。"
                      "仅本迭代执行主理的 Agent 可代其所属自然人确认；owner_confirmed 必须为 true 且确认表述非空。"
                      "审计只记一条 iteration_completion_confirm，含 Agent、所属自然人与确认时间。"
-                     "响应含 memory_review 指令与依据，确认后须继续评估共享记忆。"),
+                     "响应含 memory_review 回显；确认前若该迭代无评估留痕返回 MEMORY_REVIEW_REQUIRED。"),
         },
         "C4_COMPLETE_BODY": {
             "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
@@ -1061,7 +1068,7 @@ def command_help(principal: Principal = Depends(current_principal)):
         "C7": {"name": "项目记忆", "method": "POST", "path": "/commands/c7", "actions": {
             "LIST": "action=LIST，可选 kind / status，只读",
             "PROPOSE": "action=PROPOSE，提案一条记忆",
-            "EVALUATE": "action=EVALUATE，记录完成迭代后的记忆评估结论",
+            "EVALUATE": "action=EVALUATE，内部/兜底：补录迭代记忆评估结论（正常流程随 C4 SUBMIT_REPORT 提交）",
             "CONFIRM": "action=CONFIRM，代所属自然人确认待确认记忆"}},
         "C7_PROPOSE_BODY": {
             "action": "PROPOSE",
@@ -1082,8 +1089,9 @@ def command_help(principal: Principal = Depends(current_principal)):
             "reason": "不更新时必填，说明本轮为何没有产生记忆",
             "memory_nos": ["MEM-XXX-0001"],
             "idempotency_key": "...",
-            "说明": ("迭代研发完成或已发布后记录一次评估结论；UPDATED 须列出本轮新增或更新的记忆编号，"
-                     "SKIPPED 须写明原因。未记录时完成动作返回的 memory_review.required 为 true。"),
+            "说明": ("内部与兜底入口：正常流程在 C4 SUBMIT_REPORT 中通过 memory_review 一并提交，"
+                     "无需单独调用。UPDATED 须列出本轮新增或更新的记忆编号，SKIPPED 须写明原因；"
+                     "用于历史迭代补录或异常路径恢复。"),
         },
         "C7_CONFIRM_BODY": {
             "action": "CONFIRM",

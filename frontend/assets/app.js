@@ -2103,7 +2103,7 @@ async function viewIterationDetail(iterationNo) {
           <div class="hint">结论：${esc(memReview.last_review.decision_label || memReview.last_review.decision)} · ${fmtTime(memReview.last_review.at)} · ${esc((memReview.last_review.actor && memReview.last_review.actor.name) || '—')}${memReview.last_review.actor_owner ? `（所属人 ${esc(memReview.last_review.actor_owner.name)}）` : ''}</div>
           ${memReview.last_review.reason ? `<div class="hint" style="margin-top:4px;white-space:pre-wrap">说明：${esc(memReview.last_review.reason)}</div>` : ''}
           ${(memReview.last_review.memory_nos || []).length ? `<div class="hint" style="margin-top:6px">本轮记忆：${memReview.last_review.memory_nos.map((no) => `<span class="mono">${esc(no)}</span>`).join('、')}</div>` : ''}
-        ` : `<div class="hint">本轮尚未记录记忆评估。执行 Agent 完成收尾时应通过 C7 EVALUATE 留痕：有更新列出记忆编号，无更新写明原因。</div>`}
+        ` : `<div class="hint">本轮尚未记录记忆评估。提交完成报告时须一并给出评估结论：有更新列出记忆编号，无更新写明原因。</div>`}
         <div class="hint" style="margin-top:8px">当前项目还有 ${memReview.pending_count || 0} 条待确认记忆 · <a href="#/memory">去项目记忆页查看</a></div>
       </div>
     </div>`;
@@ -2721,6 +2721,16 @@ function openSubmitReport(it, report) {
       <div class="form-row"><label>更新说明 · 新增（每行一条）</label><textarea id="cp-add"></textarea></div>
       <div class="form-row"><label>更新说明 · 修复（每行一条）</label><textarea id="cp-fix"></textarea></div>
       <div class="form-row"><label>更新说明 · 调整（每行一条）</label><textarea id="cp-adjust"></textarea></div>
+      <div class="form-row"><label>记忆评估（必填）<span class="req">*</span></label>
+        <select id="cp-mem-decision">
+          <option value="" selected disabled>请选择</option>
+          <option value="UPDATED">UPDATED · 本轮新增或更新了记忆</option>
+          <option value="SKIPPED">SKIPPED · 本轮无需更新记忆</option>
+        </select>
+        <input id="cp-mem-nos" type="text" placeholder="UPDATED 时必填：本轮新增/更新的记忆编号，逗号分隔" style="display:none">
+        <textarea id="cp-mem-reason" rows="2" placeholder="SKIPPED 时必填：本轮为何没有产生新记忆" style="display:none"></textarea>
+        <div class="form-help">记忆评估是提交完成报告的必要环节：UPDATED 须列出本轮记忆编号；SKIPPED 须写明无需更新的理由。缺少评估会被拒绝，报告不会保存。</div>
+      </div>
       <div class="notice">保存后仅生成草稿，迭代状态不变；责任主理确认时报告定稿、更新说明一并生效。重复提交会覆盖上一版草稿；新增条目后须重新提交本报告。</div>
     </div>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="cp-save">保存报告草稿</button>',
@@ -2729,6 +2739,13 @@ function openSubmitReport(it, report) {
       $('#cp-add', root).value = lines(note.add);
       $('#cp-fix', root).value = lines(note.fix);
       $('#cp-adjust', root).value = lines(note.adjust);
+      const memDecision = $('#cp-mem-decision', root);
+      const memNos = $('#cp-mem-nos', root);
+      const memReason = $('#cp-mem-reason', root);
+      memDecision.addEventListener('change', () => {
+        memNos.style.display = memDecision.value === 'UPDATED' ? '' : 'none';
+        memReason.style.display = memDecision.value === 'SKIPPED' ? '' : 'none';
+      });
       $$('.diff-item', root).forEach((row) => {
         const select = $('.diff-select', row);
         const noteInput = $('.diff-note', row);
@@ -2749,12 +2766,23 @@ function openSubmitReport(it, report) {
         const missingNote = itemsDiff.find((item) => item.diff === 'DIFF' && !item.note);
         if (missingNote) return toast(`条目 ${missingNote.item_no} 选择差异须填写差异说明`, 'error');
         const splitLines = (id) => $(id, root).value.split('\n').map((s) => s.trim()).filter(Boolean);
+        const decision = memDecision.value;
+        if (!decision) return toast('请填写记忆评估结论', 'error');
+        const reviewMemoryNos = memNos.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+        const reviewReason = memReason.value.trim();
+        if (decision === 'UPDATED' && !reviewMemoryNos.length) return toast('选择 UPDATED 须填写本轮记忆编号', 'error');
+        if (decision === 'SKIPPED' && !reviewReason) return toast('选择 SKIPPED 须填写无需更新的理由', 'error');
         try {
           const result = await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/submit-report`, {
             method: 'POST',
             body: {
               completion_report: { markdown },
               items_diff: itemsDiff,
+              memory_review: {
+                decision,
+                memory_nos: reviewMemoryNos,
+                reason: reviewReason,
+              },
               release_note: {
                 add: splitLines('#cp-add'), fix: splitLines('#cp-fix'), adjust: splitLines('#cp-adjust'),
               },

@@ -926,6 +926,7 @@ def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sql
     report = _normalize_report(payload)
     if report is None:
         raise ApiError("INVALID_REPORT", "须提交完成报告", 400)
+    review_decision, review_reason, review_memory_nos = memory_service.submission_memory_review(payload)
     note_groups = _release_note_groups(payload)
     diff_records, diff_summary = _apply_items_diff(conn, iteration, principal, payload)
     previous = load_json(iteration["completion_report"], None)
@@ -942,6 +943,10 @@ def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sql
     conn.execute(
         "UPDATE iterations SET completion_report = ?, updated_at = ? WHERE id = ?",
         (dump_json(draft), now, iteration["id"]),
+    )
+    # 报告与评估留痕同请求写入，任一步失败整体回滚，不产生「报告已交、评估待处理」中间态。
+    memory_service.record_iteration_review(
+        conn, principal, iteration, review_decision, review_reason, review_memory_nos,
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_report_draft", "iteration",
           iteration["iteration_no"],
@@ -972,6 +977,15 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     if iteration["status"] != "IN_EXECUTION":
         raise ApiError("ITERATION_CLOSED", "迭代不在执行中，不能确认研发完成", 409,
                        {"status": iteration["status"]})
+    # 兜底校验：历史数据或异常路径可能绕过 SUBMIT_REPORT 的评估写入，确认前必须已有评估留痕。
+    if memory_service.get_iteration_review(conn, iteration["id"]) is None:
+        raise ApiError(
+            "MEMORY_REVIEW_REQUIRED",
+            "该迭代还没有记忆评估留痕，不能确认研发完成；请重新 C4 SUBMIT_REPORT 并同时提交评估结论，"
+            "历史数据可先 C7 EVALUATE 补录",
+            409,
+            {"missing": ["memory_review"], "hint": "C4 SUBMIT_REPORT 与记忆评估须同一次提交"},
+        )
     owner_id = iteration["executor_owner_member_id"]
     if principal.is_agent:
         if principal.member_id != iteration["executor_member_id"]:
