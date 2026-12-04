@@ -123,13 +123,16 @@
 | `ITEM_DIFF_NOTE_REQUIRED` | 选择「差异」但没有写差异说明 | `diff=差异` 时 `note` 为空 | 按 `details.missing` 补写最终实际实现方案与需求的差异原因 |
 | `ITEM_DIFF_UNKNOWN_ITEM` | 实现差异包含不属于本迭代的条目 | 条目编号拼错，或引用已移出的条目 | 用 `C4 PACK` / 迭代详情重新取当前条目编号 |
 | `REPORT_OUTDATED` | 完成报告提交后条目有新增或原文变化 | 报告草稿提交后又加入了池内条目，或需求原文被源头修改 | 重新提交一次 `C4 SUBMIT_REPORT`（带上当前全部条目的实现差异），再确认完成 |
-| `COMPLETE_MERGED_INTO_CONFIRM` | `C4 COMPLETE` 已废弃 | 仍按旧流程调用 `action=COMPLETE` | 改为 `C4 SUBMIT_REPORT` 提交报告，再由责任主理 `C4 CONFIRM`；该入口计划于 1.7.0 移除 |
+| `COMPLETE_MERGED_INTO_CONFIRM` | `C4 COMPLETE` 已废弃 | 仍按旧流程调用 `action=COMPLETE` | 改为 `C4 SUBMIT_REPORT` 提交报告，再由责任主理 `C4 CONFIRM`；该入口计划于 1.8.0 移除 |
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
 | `RELEASE_CONFIRMATION_REQUIRED` | Agent 代发布缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以发布，再补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `PROJECT_PROXY_REVIEW_DISABLED` | 本项目已关闭 Agent 代评审 | 项目设置中 `allow_iteration_review_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请评审人本人在界面完成评审，或由项目负责人确认是否开启该开关 |
 | `PROJECT_PROXY_CONFIRM_DISABLED` | 本项目已关闭 Agent 代确认研发完成 | 项目设置中 `allow_completion_confirm_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请执行主理所属自然人在界面确认，或由项目负责人确认是否开启该开关 |
 | `PROJECT_PROXY_RELEASE_DISABLED` | 本项目已关闭 Agent 代发布 | 项目设置中 `allow_release_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请项目负责人在界面发布，或由项目负责人确认是否开启该开关 |
+| `AGENT_ABORT_DISABLED` | 本项目未允许 Agent 代为中止迭代 | 项目设置中 `allow_abort_proxy` 为不允许（默认关闭） | 这是项目配置限制，不是 Agent 缺角色；请项目负责人在界面中止，或由项目负责人确认是否开启该开关 |
+| `ABORT_CONFIRMATION_REQUIRED` | Agent 代中止缺少项目负责人的明确授权证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以中止，再补上 `owner_confirmed=true` 与授权原话后重试 |
+| `ABORT_REASON_REQUIRED` | Agent 代中止缺少中止原因 | `reason` 为空或只有空白 | 补充非空的中止原因后重试 |
 | `SELF_REVIEW_DISABLED` | 本项目未允许创建者自评审 | 迭代创建者本人对自建迭代提交 `APPROVE`，且 `allow_self_review` 为不允许 | 由其他具备评审权限的成员评审通过；创建者提交 `REJECT` 不受限；确需自评审时由项目负责人开启 `allow_self_review` |
 | `STALE_PROGRESS` | 进展已被更新，提交内容过期 | 并发写进展，或本地缓存的 `expected_updated_at` 过旧 | 重新 `C4 PACK`/读取最新进展，拿新的 `updated_at` 后重试 |
 | `INVALID_ITERATION_STATUS` | 当前状态不允许该操作 | 对非草案提交评审、对非研发完成迭代发布 | 按返回的 `status` 对照迭代状态机，换到允许的阶段再操作 |
@@ -147,7 +150,7 @@
 | `INVALID_ITEM_TYPE` | 查询或提交的条目类型不支持 | `type` 不是 `REQ`/`BUG`（或「需求/缺陷」） | 改成受支持的类型；`C10` 查询可省略 `type` 表示全部 |
 | `ITERATION_NOT_FOUND` | 按迭代筛选时迭代不存在 | 迭代编号拼错，或不属于当前项目 | 用 `C4 LIST` 或 `C10` 不带 `iteration_no` 确认迭代编号 |
 | `TARGET_NOT_FOUND` | 查询单条反馈/条目时编号不存在 | 编号拼错、已被清理，或属于其他项目 | 先用 `C9`/`C10` 列表带关键字查找，再按返回的编号取详情 |
-| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`SUBMIT_REVIEW`/`ADD_ITEMS`/`TAKE`/`PACK`/`REVIEW`/`SUBMIT_REPORT`/`CONFIRM`/`RELEASE`/`COMPLETE`（已废弃） |
+| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`SUBMIT_REVIEW`/`ADD_ITEMS`/`TAKE`/`PACK`/`REVIEW`/`SUBMIT_REPORT`/`CONFIRM`/`RELEASE`/`ABORT`/`COMPLETE`（已废弃） |
 | `NO_ITEMS` / `NO_AVAILABLE_ITEMS` | 没有可组成迭代的条目 | `item_nos` 为空，或池内没有待处理条目 | 先评估并准备池内条目；`C3` 至少选 1 条 |
 | `DUPLICATE_ITEMS` | 条目清单里有重复编号 | `item_nos` 重复填写 | 去重后再提交 |
 | `INVALID_REPORT` | 完成报告为空或格式不对 | `report_markdown` 为空，传了无法解析的对象 | 传完整 Markdown 字符串，或 `{ "markdown": "..." }` 对象 |
@@ -221,4 +224,4 @@ docker exec <容器名> python /app/reset_admin_password.py
 
 ---
 
-文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-03）
+文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-05）

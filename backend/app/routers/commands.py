@@ -256,6 +256,7 @@ async def c4_take(payload: dict, principal: Principal = Depends(current_principa
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_take", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -316,6 +317,7 @@ async def c4_submit_report(payload: dict, principal: Principal = Depends(current
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_submit_report", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -328,7 +330,7 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先 C4 SUBMIT_REPORT 提交完成报告，再由责任主理 C4 CONFIRM 确认",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.7.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.8.0"},
     )
 
 
@@ -348,6 +350,7 @@ async def c4_confirm(payload: dict, principal: Principal = Depends(current_princ
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_confirm", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -368,6 +371,26 @@ async def c4_release(payload: dict, principal: Principal = Depends(current_princ
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_release", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c4/abort")
+async def c4_abort(payload: dict, principal: Principal = Depends(current_principal),
+                   conn: sqlite3.Connection = Depends(get_db)):
+    """C4 ABORT：项目负责人所属 Agent 代其中止非终态迭代，须开关开启并带明确授权原话。"""
+    _require_agent(principal)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.agent_abort_iteration(conn, principal, iteration, payload)
+        data = iteration_row(conn, updated)
+        return {"command": "C4", "command_name": "执行迭代", "action": "ABORT",
+                "iteration": data, "abort": data["abort"]}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c4_abort", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -394,6 +417,7 @@ async def c4_review(payload: dict, principal: Principal = Depends(current_princi
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_review", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -411,6 +435,7 @@ async def c4_submit_review(payload: dict, principal: Principal = Depends(current
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_submit_review", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -430,6 +455,7 @@ async def c4_add_items(payload: dict, principal: Principal = Depends(current_pri
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c4_add_items", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -461,6 +487,7 @@ async def c5(payload: dict, principal: Principal = Depends(current_principal),
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c5", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -482,6 +509,7 @@ async def c6(payload: dict, principal: Principal = Depends(current_principal),
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c6", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -963,6 +991,7 @@ async def c16(payload: dict, principal: Principal = Depends(current_principal),
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c16", payload.get("idempotency_key"), run)
+    conn.commit()
     return _ok(data, replayed)
 
 
@@ -988,7 +1017,8 @@ def command_help(principal: Principal = Depends(current_principal)):
             "SUBMIT_REPORT": "POST /commands/c4/submit-report",
             "CONFIRM": "POST /commands/c4/confirm",
             "RELEASE": "POST /commands/c4/release",
-            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.7.0 移除）"}},
+            "ABORT": "POST /commands/c4/abort",
+            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.8.0 移除）"}},
         "C4_SUBMIT_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
             "idempotency_key": "...",
@@ -1045,7 +1075,7 @@ def command_help(principal: Principal = Depends(current_principal)):
         },
         "C4_COMPLETE_BODY": {
             "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
-                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口计划于 1.7.0 移除。"),
+                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口计划于 1.8.0 移除。"),
         },
         "C4_RELEASE_BODY": {
             "iteration_no": "IT-XXX-0001",
@@ -1056,6 +1086,20 @@ def command_help(principal: Principal = Depends(current_principal)):
                      "owner_confirmed 必须为 true 且确认表述非空，否则返回 RELEASE_CONFIRMATION_REQUIRED；"
                      "项目关闭代发布时返回 PROJECT_PROXY_RELEASE_DISABLED。"
                      "发布前必须有六节齐全的完成报告。审计记 iteration_release，区分 HUMAN / AGENT_PROXY。"),
+        },
+        "C4_ABORT_BODY": {
+            "iteration_no": "IT-XXX-0001",
+            "reason": "中止原因（必填，非空）",
+            "owner_confirmed": True,
+            "owner_confirmation_note": "项目负责人在会话中的明确中止授权表述",
+            "idempotency_key": "...",
+            "说明": ("仅项目负责人所属 Agent 可用，且需项目开启 allow_abort_proxy（默认关闭）。"
+                     "仅可中止草案 / 待评审 / 已通过 / 执行中 / 研发完成的迭代；已发布或已中止返回 "
+                     "ITERATION_CLOSED。缺少原因返回 ABORT_REASON_REQUIRED；缺 owner_confirmed=true 或"
+                     "确认表述返回 ABORT_CONFIRMATION_REQUIRED；项目关闭开关返回 AGENT_ABORT_DISABLED。"
+                     "条目处置沿用人工中止规则，审计记 iteration_abort，mode=AGENT_PROXY，"
+                     "记录中止前状态、原因、Agent、所属自然人、授权凭据、时间与开关状态；"
+                     "被拒绝的调用另记 iteration_abort_denied。"),
         },
         "C5": {"name": "迭代条目登记", "method": "POST", "path": "/commands/c5",
                "body": {"iteration_no": "IT-XXX-0001", "item_no": "可选，池中已有条目编号",

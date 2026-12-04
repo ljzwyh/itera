@@ -333,6 +333,13 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "reason": row["abort_reason"],
             "aborted_by": member_summary(conn, row["aborted_by"]),
             "aborted_at": row["aborted_at"],
+            "mode": row["abort_mode"] or ("HUMAN" if row["aborted_at"] else None),
+            "is_agent_proxy": row["abort_mode"] == "AGENT_PROXY",
+            "agent": member_summary(conn, row["abort_agent_member_id"]),
+            "owner": member_summary(conn, row["abort_owner_member_id"]),
+            "confirmation_note": row["abort_confirmation_note"],
+            "allow_abort_proxy": (None if row["abort_switch_state"] is None
+                                  else bool(row["abort_switch_state"])),
         },
         "created_by": member_summary(conn, row["created_by"]),
         "created_at": row["created_at"],
@@ -365,6 +372,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "allow_completion_confirm_proxy": bool(row["allow_completion_confirm_proxy"]),
         "allow_release_proxy": bool(row["allow_release_proxy"]),
         "allow_self_review": bool(row["allow_self_review"]),
+        "allow_abort_proxy": bool(row["allow_abort_proxy"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }

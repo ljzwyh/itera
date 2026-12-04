@@ -2,7 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-当前公开版本：**1.6.1**（2026-12-05），镜像 `ljz89922771/itera:1.6.1`。1.6.1 将 `C4 SUBMIT_REPORT` 的完成报告与记忆评估合并为同一次原子提交：`memory_review` 必填，缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告不落库；`C7 EVALUATE` 仅作历史补录与异常兜底。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.7.0**（2026-12-05），镜像 `ljz89922771/itera:1.7.0`。1.7.0 修复状态变更后页面未即时刷新的问题：提交评审、接取、评审、确认研发完成、发布、重置、更换主理、阶段切换、进展更新、追加/移出条目与中止等写操作在接口返回前提交，页面无需手动刷新即可看到最新状态；新增 `C4 ABORT`，项目负责人所属 Agent 可在项目开关 `allow_abort_proxy`（默认关闭）开启且本人明确授权后代为中止非终态迭代，审计记录原因、操作者、所属自然人、授权凭据、时间与开关状态。1.6.1 将 `C4 SUBMIT_REPORT` 的完成报告与记忆评估合并为同一次原子提交：`memory_review` 必填，缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告不落库；`C7 EVALUATE` 仅作历史补录与异常兜底。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -86,7 +86,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.6.1
+  ljz89922771/itera:1.7.0
 ```
 
 或用仓库内的 compose 文件：
@@ -240,16 +240,17 @@ python demo_flow.py
 
 ### 项目配置与评审
 
-「项目配置 → 基础配置」包含四个相互独立的开关：
+「项目配置 → 基础配置」包含五个相互独立的开关：
 
 - `allow_iteration_review_proxy`（Agent 代评审，默认允许）：开启后，评审人所属自然人在会话中明确确认，Agent 可用 `C4 REVIEW` 代提交评审结论（`APPROVE` / `REJECT`）。当评审需要完全独立、或团队要求评审必须本人操作时关闭。
 - `allow_completion_confirm_proxy`（Agent 代确认，默认允许）：开启后，责任主理所属自然人在会话中明确确认，Agent 可用 `C4 CONFIRM` 代确认研发完成。确认前须已有六节齐全的完成报告；当验收必须本人逐项确认、或合规要求本人留痕时关闭。
 - `allow_release_proxy`（Agent 代发布，默认允许）：开启后，项目负责人在会话中明确确认可以发布，其 Agent 可用 `C4 RELEASE` 代发布研发完成的迭代。当发布必须由负责人本人点击时关闭。
+- `allow_abort_proxy`（Agent 代中止，默认不允许）：开启后，项目负责人在会话中明确授权，其 Agent 可用 `C4 ABORT` 代为中止草案、待评审、已通过、执行中或研发完成的迭代；已发布与已中止不可再中止。当应急处置必须由负责人本人操作时保持关闭。
 - `allow_self_review`（创建者自评审，默认不允许）：开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时保持关闭。关闭时创建者提交 `APPROVE` 返回 `SELF_REVIEW_DISABLED`，提交 `REJECT` 不受限。
 
-三个 Agent 代操作开关关闭时只限制 Agent 代操作，自然人本人界面操作不受影响。Agent 被项目配置拒绝时返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED`，与「权限不足」区分。`allow_self_review` 关闭时，迭代创建者本人评审通过自己创建的迭代会返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。开关变更写入项目审计，记录操作人、时间、开关名、旧值与新值。
+四个 Agent 代操作开关关闭时只限制 Agent 代操作，自然人本人界面操作不受影响。Agent 被项目配置拒绝时返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED`，与「权限不足」区分。`allow_self_review` 关闭时，迭代创建者本人评审通过自己创建的迭代会返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。开关变更写入项目审计，记录操作人、时间、开关名、旧值与新值。
 
-评审、确认与发布都区分来源：自然人本人点击记为 `HUMAN`；Agent 代提交记为 `AGENT_PROXY`，并记录 Agent、所属自然人、时间与确认表述。实际评审人写入 `reviewed_by_member_id`（Agent 代评审记所属自然人），评审记录额外用 `self_review` 标识评审人是否为迭代创建人本人，与 `HUMAN` / `AGENT_PROXY` 并存。代评审须显式传 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，否则返回 `REVIEW_CONFIRMATION_REQUIRED`；代发布须显式传 `owner_confirmed=true` 且 `owner_confirmation_note` 非空，否则返回 `RELEASE_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。
+评审、确认、发布与中止都区分来源：自然人本人点击记为 `HUMAN`；Agent 代提交记为 `AGENT_PROXY`，并记录 Agent、所属自然人、时间与确认表述。实际评审人写入 `reviewed_by_member_id`（Agent 代评审记所属自然人），评审记录额外用 `self_review` 标识评审人是否为迭代创建人本人，与 `HUMAN` / `AGENT_PROXY` 并存。代评审须显式传 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，否则返回 `REVIEW_CONFIRMATION_REQUIRED`；代发布须显式传 `owner_confirmed=true` 且 `owner_confirmation_note` 非空，否则返回 `RELEASE_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。代中止同样须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，并填写中止原因；审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 
 ### 成员、账号与项目治理
 
@@ -286,9 +287,10 @@ python demo_flow.py
 - `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
 - 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C4 CONFIRM`、`C4 SUBMIT_REPORT`、`C5`、`C6` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
 - `C4 SUBMIT_REPORT` 由执行主理一次提交完成报告、更新说明草稿与记忆评估结论，不改状态、不算确认；报告须六节齐全，并逐条登记实现差异（`items_diff`：一致/差异，选差异必须写说明）；`memory_review` 必填（`UPDATED` 列出本轮记忆编号，或 `SKIPPED` 写明理由），缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告与评估整体不落库。报告提交后新增条目或需求原文被源头修改，报告会变为过期，需重新提交。
-- `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，计划于 1.7.0 移除。
+- `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，计划于 1.8.0 移除。
 - `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
 - `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、时间与确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
+- `C4 ABORT` 只在项目负责人明确授权后，由其名下 Agent 使用：须项目开启 `allow_abort_proxy`（默认关闭），传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`。仅可中止草案、待评审、已通过、执行中、研发完成的迭代；已发布或已中止返回 `ITERATION_CLOSED`。关闭开关返回 `AGENT_ABORT_DISABLED`，缺少原因返回 `ABORT_REASON_REQUIRED`，缺少授权证据返回 `ABORT_CONFIRMATION_REQUIRED`。条目处置沿用人工中止规则；迭代记录 `abort_mode=AGENT_PROXY`、代中止 Agent、所属自然人、授权凭据、开关状态与时间，时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 - 权限判定仍以负责人是否为本项目成员为准；「成员管理」页可查看名下 Agent 正在执行的迭代。
 
 MCP 配置获取：
@@ -374,6 +376,18 @@ Content-Type: application/json
 }
 ```
 
+`C4 ABORT` 的代中止字段（仅项目负责人所属 Agent 可用，需项目开启 `allow_abort_proxy`）：
+
+```json
+{
+  "iteration_no": "IT-DEMO-0001",
+  "reason": "需求范围发生重大变化，本轮暂停",
+  "owner_confirmed": true,
+  "owner_confirmation_note": "项目负责人在会话中的明确中止授权表述原文",
+  "idempotency_key": "..."
+}
+```
+
 `report_markdown` 也可传 `{ "markdown": "..." }` 对象；旧字段 `completion_report` 仍兼容。报告为空或格式非法返回 `INVALID_REPORT`，迭代不在执行中返回 `ITERATION_CLOSED`。返回中给出 `has_report`、`report_chars`、`missing_sections` / `warnings`（所缺节名数组）、`report_url` 与 `report_download_url`。
 
 #### C13 内容修改与版本历史
@@ -442,7 +456,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c1_feedback_evaluate` | C1 反馈池评估 |
 | `c2_workitem_evaluate` | C2 需求池评估 |
 | `c3_iteration_create` | C3 创建迭代 |
-| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `COMPLETE`（已废弃）） |
+| `c4_iteration_execute` | C4 执行迭代（`action`: `LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT` / `COMPLETE`（已废弃）） |
 | `c5_iteration_item_submit` | C5 迭代条目登记（新建条目，或传 `item_no` 把池中已有条目加入本轮） |
 | `c6_iteration_progress_update` | C6 更新进展说明 |
 | `c7_memory_propose` | C7 项目记忆（`action`: `LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；工具名沿用旧名） |

@@ -250,7 +250,14 @@ const AUDIT_SENTENCES = {
   },
   iteration_abort: (r, a) => {
     const after = r.after || {};
-    return `${a} 中止了迭代「${r.object_id}」${after.reason ? `，原因：${after.reason}` : ''}`;
+    const who = after.mode === 'AGENT_PROXY'
+      ? `代 ${after.owner_name || '所属自然人'} `
+      : '';
+    return `${a} ${who}中止了迭代「${r.object_id}」${after.reason ? `，原因：${after.reason}` : ''}`;
+  },
+  iteration_abort_denied: (r, a) => {
+    const after = r.after || {};
+    return `${a} 尝试代中止迭代「${r.object_id}」被拒绝：${after.message || after.code || '未知原因'}`;
   },
 
   // ---------- 项目内 ----------
@@ -292,9 +299,10 @@ const AUDIT_SENTENCES = {
     const after = r.after || {};
     const fields = { strategy_version: '策略版本', access_mode: '访问模式',
       allow_iteration_review_proxy: 'Agent 代评审', allow_completion_confirm_proxy: 'Agent 代确认',
-      allow_release_proxy: 'Agent 代发布', allow_self_review: '创建者自评审' };
+      allow_release_proxy: 'Agent 代发布', allow_self_review: '创建者自评审',
+      allow_abort_proxy: 'Agent 代中止' };
     const flags = ['allow_iteration_review_proxy', 'allow_completion_confirm_proxy',
-      'allow_release_proxy', 'allow_self_review'];
+      'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy'];
     const fmt = (key, value) => flags.includes(key) ? (value ? '允许' : '不允许') : (value ?? '—');
     const changes = Object.keys(fields)
       .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
@@ -2153,11 +2161,14 @@ async function viewIterationDetail(iterationNo) {
   } else if (it.status === 'RELEASED') {
     timeline.push({ label: '发布', at: null, by: null, note: '已发布，时间未记录', tone: 'green' });
   }
-  if (it.abort && it.abort.at) {
+  if (it.abort && it.abort.aborted_at) {
+    const aborter = it.abort.is_agent_proxy
+      ? `Agent 代 ${(it.abort.owner && it.abort.owner.name) || '所属自然人'} 中止`
+      : (it.abort.aborted_by && it.abort.aborted_by.name);
     timeline.push({
       label: '中止',
-      at: it.abort.at,
-      by: it.abort.aborted_by && it.abort.aborted_by.name,
+      at: it.abort.aborted_at,
+      by: aborter,
       note: it.abort.reason || '',
       tone: 'red',
     });
@@ -3591,6 +3602,7 @@ async function viewSettings(section = 'config') {
           <dt>Agent 代评审</dt><dd>${project.allow_iteration_review_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">评审人所属自然人明确确认后，Agent 可代提交评审结论</span></dd>
           <dt>Agent 代确认</dt><dd>${project.allow_completion_confirm_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">责任主理所属自然人明确确认后，Agent 可代确认研发完成</span></dd>
           <dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">项目负责人明确确认后，其 Agent 可代发布研发完成的迭代</span></dd>
+          <dt>Agent 代中止</dt><dd>${project.allow_abort_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确授权，其 Agent 可代中止非终态迭代</span></dd>
           <dt>创建者自评审</dt><dd>${project.allow_self_review ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">开启后创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审</span></dd>
         </dl>
         ${admin ? `
@@ -3611,6 +3623,10 @@ async function viewSettings(section = 'config') {
             <option value="1" ${project.allow_release_proxy ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_release_proxy ? '' : 'selected'}>不允许</option>
           </select><div class="hint">开启后，项目负责人在会话中明确确认可以发布，其 Agent 可代发布研发完成的迭代；当发布必须由负责人本人点击时关闭。</div></div>
+          <div class="form-row"><label>Agent 代中止</label><select id="st-abort-proxy">
+            <option value="1" ${project.allow_abort_proxy ? 'selected' : ''}>允许</option>
+            <option value="0" ${project.allow_abort_proxy ? '' : 'selected'}>不允许</option>
+          </select><div class="hint">默认关闭。开启后，项目负责人在会话中明确授权，其 Agent 可代为中止非终态迭代；中止须填写原因并记录完整审计。当应急处置必须由负责人本人操作时保持关闭。</div></div>
           <div class="form-row"><label>创建者自评审</label><select id="st-self-review">
             <option value="1" ${project.allow_self_review ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_self_review ? '' : 'selected'}>不允许</option>
@@ -3792,6 +3808,7 @@ async function viewSettings(section = 'config') {
         allow_completion_confirm_proxy: $('#st-confirm-proxy').value === '1',
         allow_release_proxy: $('#st-release-proxy').value === '1',
         allow_self_review: $('#st-self-review').value === '1',
+        allow_abort_proxy: $('#st-abort-proxy').value === '1',
       };
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
       toast('项目配置已更新', 'success');

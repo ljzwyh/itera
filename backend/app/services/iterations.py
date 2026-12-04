@@ -1304,19 +1304,19 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
-def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reason: str) -> sqlite3.Row:
-    ensure_executor_present(iteration)
-    if iteration["status"] in ("RELEASED", "ABORTED"):
-        raise ApiError("ITERATION_CLOSED", "迭代已发布或已中止，不能再中止", 409, {"status": iteration["status"]})
-    reason = (reason or "").strip()
-    if not reason:
-        raise ApiError("ABORT_REASON_REQUIRED", "中止须写明原因", 400)
+def _apply_abort(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reason: str,
+                 *, mode: str, project: sqlite3.Row, agent_id: int | None = None,
+                 owner_id: int | None = None, note: str | None = None) -> sqlite3.Row:
+    """执行中止的共用路径：人工与 Agent 代中止共用同一套状态与条目处置规则。"""
     now = utcnow()
     aborted_items = [r["item_no"] for r in _item_rows(conn, iteration["id"])]
     conn.execute(
         "UPDATE iterations SET status = 'ABORTED', abort_reason = ?, aborted_by = ?, aborted_at = ?, "
-        "ended_at = ?, updated_at = ? WHERE id = ?",
-        (reason, principal.member_id, now, now, now, iteration["id"]),
+        "abort_mode = ?, abort_agent_member_id = ?, abort_owner_member_id = ?, "
+        "abort_confirmation_note = ?, abort_switch_state = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+        (reason, principal.member_id, now, mode, agent_id, owner_id, note,
+         int(bool(project["allow_abort_proxy"])) if mode == "AGENT_PROXY" else None,
+         now, now, iteration["id"]),
     )
     conn.execute(
         "UPDATE work_items SET status = 'PENDING', iteration_id = NULL, updated_at = ? "
@@ -1328,13 +1328,95 @@ def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
         "WHERE iteration_id = ? AND status = 'DONE'",
         (now, iteration["id"]),
     )
+    owner = None
+    if owner_id:
+        row = conn.execute("SELECT name FROM members WHERE id = ?", (owner_id,)).fetchone()
+        owner = row["name"] if row else None
     audit(conn, iteration["project_id"], principal.member_id, "iteration_abort", "iteration",
           iteration["iteration_no"], {"status": iteration["status"]},
-          {"status": "ABORTED", "reason": reason, "items": aborted_items})
-    notify_project(conn, iteration["project_id"], "iteration_status",
-                   f"迭代 {iteration['iteration_no']} 已中止：{reason}",
+          {"status": "ABORTED", "reason": reason, "items": aborted_items,
+           "mode": mode, "agent_member_id": agent_id, "agent_name": principal.display_name,
+           "owner_member_id": owner_id, "owner_name": owner,
+           "authorization_note": note,
+           "allow_abort_proxy": bool(project["allow_abort_proxy"]),
+           "strategy_version": project["strategy_version"], "at": now})
+    if mode == "AGENT_PROXY":
+        message = (f"迭代 {iteration['iteration_no']} 已由 Agent 代 {owner or '所属自然人'} 中止：{reason}")
+    else:
+        message = f"迭代 {iteration['iteration_no']} 已中止：{reason}"
+    notify_project(conn, iteration["project_id"], "iteration_status", message,
                    "iteration", iteration["iteration_no"])
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
+def _audit_abort_denied(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                        project: sqlite3.Row, payload: dict, exc: ApiError) -> None:
+    """失败与拒绝的 Agent 代中止也留审计：记录调用方、目标迭代与拒绝原因。"""
+    if not principal.is_agent:
+        return
+    owner_id = principal.owner_member_id
+    owner = None
+    if owner_id:
+        row = conn.execute("SELECT name FROM members WHERE id = ?", (owner_id,)).fetchone()
+        owner = row["name"] if row else None
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_abort_denied", "iteration",
+          iteration["iteration_no"], {"status": iteration["status"]},
+          {"code": exc.code, "message": exc.message,
+           "requested_reason": str(payload.get("reason") or "")[:500],
+           "agent_member_id": principal.member_id, "agent_name": principal.display_name,
+           "owner_member_id": owner_id, "owner_name": owner,
+           "authorization_note": str(payload.get("owner_confirmation_note") or "")[:500],
+           "allow_abort_proxy": bool(project["allow_abort_proxy"]),
+           "strategy_version": project["strategy_version"], "at": utcnow()})
+    conn.commit()
+
+
+def abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, reason: str) -> sqlite3.Row:
+    ensure_executor_present(iteration)
+    if iteration["status"] in ("RELEASED", "ABORTED"):
+        raise ApiError("ITERATION_CLOSED", "迭代已发布或已中止，不能再中止", 409, {"status": iteration["status"]})
+    reason = (reason or "").strip()
+    if not reason:
+        raise ApiError("ABORT_REASON_REQUIRED", "中止须写明原因", 400)
+    return _apply_abort(conn, principal, iteration, reason, mode="HUMAN",
+                        project=_project(conn, iteration["project_id"]))
+
+
+def agent_abort_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                          payload: dict | None = None) -> sqlite3.Row:
+    """Agent 代项目负责人中止非终态迭代：开关默认关闭，须显式授权原话并全程留痕。"""
+    payload = payload or {}
+    project = _project(conn, iteration["project_id"])
+    try:
+        if not principal.is_agent:
+            raise ApiError("FORBIDDEN", "代中止仅限 Agent 凭据调用", 403)
+        if not principal.is_admin:
+            raise ApiError("FORBIDDEN", "只有项目负责人所属 Agent 可以代为中止迭代", 403,
+                           {"required_role": [ROLE_ADMIN]})
+        if not project["allow_abort_proxy"]:
+            raise ApiError("AGENT_ABORT_DISABLED",
+                           "本项目未允许 Agent 代为中止迭代，需由项目负责人在界面操作",
+                           403, {"setting": "allow_abort_proxy"})
+        if not principal.owner_member_id:
+            raise ApiError("FORBIDDEN", "Agent 缺少所属自然人，不能代为中止", 403)
+        if iteration["status"] in ("RELEASED", "ABORTED"):
+            raise ApiError("ITERATION_CLOSED", "迭代已发布或已中止，不能再中止", 409,
+                           {"status": iteration["status"]})
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise ApiError("ABORT_REASON_REQUIRED", "中止须写明原因", 400)
+        if payload.get("owner_confirmed") is not True:
+            raise ApiError("ABORT_CONFIRMATION_REQUIRED",
+                           "须项目负责人在会话中明确表示可以中止后，Agent 才能代为中止", 409)
+        note = str(payload.get("owner_confirmation_note") or "").strip()
+        if not note:
+            raise ApiError("ABORT_CONFIRMATION_REQUIRED", "代中止须记录项目负责人的明确确认表述", 400)
+        return _apply_abort(conn, principal, iteration, reason, mode="AGENT_PROXY", project=project,
+                            agent_id=principal.member_id, owner_id=principal.owner_member_id,
+                            note=note)
+    except ApiError as exc:
+        _audit_abort_denied(conn, principal, iteration, project, payload, exc)
+        raise
 
 
 def reassign_responsible(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,

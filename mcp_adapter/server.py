@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册十四个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册十六个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -197,7 +197,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
             "并传 owner_confirmed=true 与 owner_confirmation_note；"
-            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.7.0 移除；"
+            "ABORT 由项目负责人所属 Agent 代为中止非终态迭代，须项目开启 allow_abort_proxy（默认关闭），"
+            "传 reason、owner_confirmed=true 与 owner_confirmation_note；"
+            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.8.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片；"
             "SUBMIT_REPORT 与 CONFIRM 的响应都含 memory_review；CONFIRM 对无评估留痕的迭代返回 "
@@ -206,7 +208,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     )
     async def c4_iteration_execute(
         action: Literal["LIST", "SUBMIT_REVIEW", "ADD_ITEMS", "TAKE", "PACK", "REVIEW",
-                        "SUBMIT_REPORT", "CONFIRM", "RELEASE", "COMPLETE"],
+                        "SUBMIT_REPORT", "CONFIRM", "RELEASE", "ABORT", "COMPLETE"],
         iteration_no: str | None = None,
         item_nos: list[str] | None = None,
         since: str | None = None,
@@ -218,6 +220,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         decision: str | None = None,
         comment: str | None = None,
         reject_type: str | None = None,
+        reason: str | None = None,
         proxy_confirmed: bool = False,
         proxy_confirmation_note: str | None = None,
         owner_confirmed: bool = False,
@@ -230,7 +233,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
                                         "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/"
-                                                   "SUBMIT_REPORT/CONFIRM/RELEASE/COMPLETE 时必须提供 iteration_no"},
+                                                   "SUBMIT_REPORT/CONFIRM/RELEASE/ABORT/COMPLETE 时必须提供 iteration_no"},
                                        ensure_ascii=False))
         payload: dict[str, Any] = {"iteration_no": iteration_no, "idempotency_key": idempotency_key}
         path = {"SUBMIT_REVIEW": "/commands/c4/submit-review",
@@ -239,6 +242,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
                 "REVIEW": "/commands/c4/review",
                 "SUBMIT_REPORT": "/commands/c4/submit-report",
                 "CONFIRM": "/commands/c4/confirm", "RELEASE": "/commands/c4/release",
+                "ABORT": "/commands/c4/abort",
                 "COMPLETE": "/commands/c4/complete"}[action]
         if action == "ADD_ITEMS":
             payload["item_nos"] = item_nos
@@ -250,9 +254,11 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             payload["reject_type"] = reject_type
             payload["proxy_confirmed"] = proxy_confirmed
             payload["proxy_confirmation_note"] = proxy_confirmation_note
-        if action in ("CONFIRM", "RELEASE"):
+        if action in ("CONFIRM", "RELEASE", "ABORT"):
             payload["owner_confirmed"] = owner_confirmed
             payload["owner_confirmation_note"] = owner_confirmation_note
+        if action == "ABORT":
+            payload["reason"] = reason
         if action == "SUBMIT_REPORT":
             if report_markdown is not None:
                 payload["report_markdown"] = report_markdown

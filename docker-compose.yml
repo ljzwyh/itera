@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ljz89922771/itera:1.6.1
+    image: ljz89922771/itera:1.7.0
     container_name: itera-test
     restart: unless-stopped
     ports:

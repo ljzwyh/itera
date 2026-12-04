@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS projects (
   allow_completion_confirm_proxy INTEGER NOT NULL DEFAULT 1,
   allow_release_proxy INTEGER NOT NULL DEFAULT 1,
   allow_self_review INTEGER NOT NULL DEFAULT 0,
+  allow_abort_proxy INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -231,6 +232,11 @@ CREATE TABLE IF NOT EXISTS iterations (
   abort_reason TEXT,
   aborted_by INTEGER REFERENCES members(id),
   aborted_at TEXT,
+  abort_mode TEXT,
+  abort_agent_member_id INTEGER REFERENCES members(id),
+  abort_owner_member_id INTEGER REFERENCES members(id),
+  abort_confirmation_note TEXT,
+  abort_switch_state INTEGER,
   submit_channel TEXT,
   subject_type TEXT,
   subject_owner_member_id INTEGER REFERENCES members(id),

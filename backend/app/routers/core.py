@@ -728,14 +728,16 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
                                 principal.project["allow_release_proxy"])
     self_review = _proxy_flag(payload.get("allow_self_review"),
                               principal.project["allow_self_review"])
+    abort_proxy = _proxy_flag(payload.get("allow_abort_proxy"),
+                              principal.project["allow_abort_proxy"])
     next_version = int(principal.project["strategy_version"]) + 1
     now = utcnow()
     conn.execute(
         "UPDATE projects SET feedback_secret = ?, strategy_version = ?, "
         "access_mode = ?, allow_iteration_review_proxy = ?, allow_completion_confirm_proxy = ?, "
-        "allow_release_proxy = ?, allow_self_review = ? WHERE id = ?",
+        "allow_release_proxy = ?, allow_self_review = ?, allow_abort_proxy = ? WHERE id = ?",
         (feedback_secret, next_version, access_mode, review_proxy, confirm_proxy, release_proxy,
-         self_review, principal.project_id),
+         self_review, abort_proxy, principal.project_id),
     )
     conn.execute(
         "INSERT INTO strategy_versions(project_id, version, item_limit, min_fill, changed_by, created_at) "
@@ -751,13 +753,15 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
            "allow_iteration_review_proxy": bool(principal.project["allow_iteration_review_proxy"]),
            "allow_completion_confirm_proxy": bool(principal.project["allow_completion_confirm_proxy"]),
            "allow_release_proxy": bool(principal.project["allow_release_proxy"]),
-           "allow_self_review": bool(principal.project["allow_self_review"])},
+           "allow_self_review": bool(principal.project["allow_self_review"]),
+           "allow_abort_proxy": bool(principal.project["allow_abort_proxy"])},
           {"strategy_version": next_version,
            "access_mode": access_mode,
            "allow_iteration_review_proxy": bool(review_proxy),
            "allow_completion_confirm_proxy": bool(confirm_proxy),
            "allow_release_proxy": bool(release_proxy),
-           "allow_self_review": bool(self_review)})
+           "allow_self_review": bool(self_review),
+           "allow_abort_proxy": bool(abort_proxy)})
     conn.commit()
     return _ok(project_row(project))
 

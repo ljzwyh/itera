@@ -33,7 +33,7 @@
 
 Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
-- **代权限**：Agent 代你执行需要本人拍板的动作，比如评审通过、确认研发完成、发布迭代。用代权限有三个前提：你在会话里明确表过态、项目开关允许（评审、确认、发布各有独立开关）、系统留下你的原话和「谁代你做的」记录。缺任何一条，Agent 都不能替你做，也不许自己推断你的意思。
+- **代权限**：Agent 代你执行需要本人拍板的动作，比如评审通过、确认研发完成、发布迭代、中止迭代。用代权限有三个前提：你在会话里明确表过态、项目开关允许（评审、确认、发布、中止各有独立开关，中止默认关闭）、系统留下你的原话和「谁代你做的」记录。缺任何一条，Agent 都不能替你做，也不许自己推断你的意思。
 - **自权限**：Agent 以它自己的身份直接做事，比如查池子、起草迭代、登记条目、写进展、补评估意见。这类动作没有「拍板」性质，但也受两边角色约束——Agent 自己被授予的角色，和你当前的角色，取交集，超出范围就做不了。
 
 一句话区分：**要你点头的走代权限，日常跑腿的走自权限。** 转正、成员调整这类动作两种都不适用，只能你本人在界面上点。
@@ -50,7 +50,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 - 评估：C1（反馈）、C2（需求/BUG）
 - 组迭代：C3
-- 执行相关：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM / RELEASE）、C5、C6——`LIST` 谁都能看；`SUBMIT_REVIEW` 由迭代创建者或项目管理角色提交（不指定评审人）；`ADD_ITEMS` 在草案或待评审阶段追加池内待处理条目（待评审期间追加会记录范围变更痕迹）；`TAKE` 需要执行成员角色；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 还需要你是这一轮的执行主理；`SUBMIT_REPORT` 须同时提交完成报告与记忆评估结论；`REVIEW` 由任意具备评审权限成员所属自然人的 Agent 按代权限代提交评审结论；`RELEASE` 由项目负责人所属 Agent 在其明确确认后按代权限发布
+- 执行相关：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM / RELEASE / ABORT）、C5、C6——`LIST` 谁都能看；`SUBMIT_REVIEW` 由迭代创建者或项目管理角色提交（不指定评审人）；`ADD_ITEMS` 在草案或待评审阶段追加池内待处理条目（待评审期间追加会记录范围变更痕迹）；`TAKE` 需要执行成员角色；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 还需要你是这一轮的执行主理；`SUBMIT_REPORT` 须同时提交完成报告与记忆评估结论；`REVIEW` 由任意具备评审权限成员所属自然人的 Agent 按代权限代提交评审结论；`RELEASE` 由项目负责人所属 Agent 在其明确确认后按代权限发布；`ABORT` 由项目负责人所属 Agent 在项目开关开启且本人明确授权后代为中止非终态迭代
 - 提交与修改：C11、C12、C13、C16（目标描述）
 - 查询与沉淀：C7、C8、C9、C10、C15（设计信息检查）
 
@@ -136,7 +136,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 **对应命令**
 
-- 执行：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM）、C5、C6
+- 执行：C4（LIST / SUBMIT_REVIEW / ADD_ITEMS / TAKE / PACK / REVIEW / SUBMIT_REPORT / CONFIRM / RELEASE / ABORT）、C5、C6
 - 协助起草：C3
 - 提交与修改：C11、C12、C13（只能改自己创建的内容）；创建者可改自己草案/待评审迭代的目标描述（C16）
 - 查询与沉淀：C7、C8、C9、C10、C15
@@ -220,7 +220,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
-| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `COMPLETE`（已废弃）；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` 需项目负责人角色，且是项目负责人所属 Agent |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT` / `COMPLETE`（已废弃）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
 | C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；`EVALUATE` 仅用于历史数据补录或异常路径兜底 | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
@@ -282,16 +282,17 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - `C4 ADD_ITEMS`（`POST /commands/c4/add-items`）在迭代为草案、待评审或执行中（研发完成确认前）可用，参数 `item_nos: string[]`，只能追加池内待处理且不属于其他迭代的条目；条目已在其他迭代时返回 `ITEM_ALREADY_IN_ITERATION`，迭代已确认完成或闭环时返回 `ITERATION_CLOSED`；待评审期间的追加会写入 `review_scope_changes`，评审界面可看到相对提交评审时的范围变化。执行中加入的条目记为「临时加入」，已提交的完成报告会变为过期，需重新提交报告后才能确认完成。
 - 迭代详情与 `LIST` 返回的 `review.reviewed_by` 是实际评审人（Agent 代评审时为其所属自然人），旧数据回退 `reviewer` 字段；`review.self_review` 为 `true` 表示创建者本人评审。
 
-### 代评审、代确认与代发布开关
+### 代评审、代确认、代发布与代中止开关
 
 - 下面的开关管的都是**代权限**；查池子、起草、登记、报进展这类日常动作走**自权限**，不受这些开关影响。
 - `C4 REVIEW` 供具备评审权限成员（评审人或项目负责人）所属自然人的 Agent 代提交评审结论：`decision` 只能是 `APPROVE` / `REJECT`，驳回时 `reject_type` 必填、`comment` 至少 20 字。评审不要求被指定为评审人。
 - 代评审必须显式提供 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，记录所属自然人的明确评审表述；缺任一项返回 `REVIEW_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。
 - 代确认沿用 `C4 CONFIRM` 的 `owner_confirmed=true` 与 `owner_confirmation_note`。
 - 代发布沿用同样的确认证据：项目负责人所属 Agent 调用 `C4 RELEASE` 时，必须传 `owner_confirmed=true` 与 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前同样要求六节齐全的完成报告。
-- 项目级有三个独立的 Agent 代操作开关，默认都允许：`allow_iteration_review_proxy`（代评审）、`allow_completion_confirm_proxy`（代确认）、`allow_release_proxy`（代发布）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED`；自然人本人操作不受影响。
+- 代中止由项目负责人所属 Agent 调用 `C4 ABORT`：必须传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`；仅可中止草案、待评审、已通过、执行中、研发完成的迭代，已发布或已中止返回 `ITERATION_CLOSED`。中止沿用人工中止的条目处置规则，审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
+- 项目级有四个独立的 Agent 代操作开关：`allow_iteration_review_proxy`（代评审，默认允许）、`allow_completion_confirm_proxy`（代确认，默认允许）、`allow_release_proxy`（代发布，默认允许）、`allow_abort_proxy`（代中止，**默认关闭**）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED`；自然人本人操作不受影响。
 - 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
-- 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述；发布同样记录 `release_mode`、代发布 Agent、所属自然人与确认表述。
+- 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述；发布同样记录 `release_mode`、代发布 Agent、所属自然人与确认表述；中止记录 `abort_mode`、代中止 Agent、所属自然人、授权凭据、开关状态与时间。
 
 ### 完成报告与逐条实现差异
 
@@ -336,6 +337,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | 10 确认研发完成 | 责任主理本人，或按代权限代确认的 Agent | 执行中 → 研发完成 · 待发布，条目全部「已完成」 |
 | 11 修订报告（可选） | 负责人、执行主理、责任主理 | 状态不变 |
 | 12 发布 | 项目负责人本人，或本人明确确认后由 Agent 按代权限发布 | 待发布 → 已发布，闭环 |
+| 13 中止（可选） | 项目负责人本人，或在开关开启且本人明确授权后由 Agent 按代权限中止 | 非终态 → 已中止，未完成条目回待处理、已完成条目作废 |
 
 ### 1. 反馈进入：谁都可以开口
 
@@ -494,4 +496,4 @@ C11 提反馈 → C1 评估 → 界面转正
 
 ---
 
-文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-03）
+文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-05）

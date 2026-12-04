@@ -72,6 +72,7 @@ def create_iteration(project_key: str, payload: dict, request: Request,
                                                    identity=identity)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -114,6 +115,7 @@ def update_goal(iteration_no: str, payload: dict,
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     data["goal_history"] = iterations.list_goal_versions(conn, iteration)
+    conn.commit()
     return _ok(data)
 
 
@@ -126,6 +128,7 @@ def submit_review(iteration_no: str, payload: dict | None = None,
     iteration = iterations.submit_review(conn, principal, iteration)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -141,6 +144,7 @@ def review(iteration_no: str, payload: dict,
     )
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -151,6 +155,7 @@ def take(iteration_no: str, principal: Principal = Depends(current_principal),
         raise ApiError("FORBIDDEN", "该成员无权接取迭代", 403)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     pack = iterations.take_iteration(conn, principal, iteration)
+    conn.commit()
     return _ok(pack)
 
 
@@ -162,6 +167,7 @@ def switch_stage(iteration_no: str, payload: dict,
     iteration = iterations.switch_stage(conn, principal, iteration, str(payload.get("stage") or ""))
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -174,6 +180,7 @@ def update_progress(iteration_no: str, payload: dict,
     result = iterations.update_progress(conn, principal, iteration, payload.get("text") or "")
     result["available_actions"] = available_actions(principal, iteration_row(conn, get_iteration(
         conn, principal.project_id, iteration_no)))
+    conn.commit()
     return _ok(result)
 
 
@@ -185,6 +192,7 @@ def confirm_completion(iteration_no: str, payload: dict | None = None,
     iteration = iterations.confirm_completion(conn, principal, iteration, payload or {})
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -216,7 +224,9 @@ def add_iteration_report_revision(iteration_no: str, payload: dict,
     require_human(principal)
     require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    return _ok(iterations.append_report_revision(conn, principal, iteration, payload))
+    result = iterations.append_report_revision(conn, principal, iteration, payload)
+    conn.commit()
+    return _ok(result)
 
 
 @router.post("/api/iterations/{iteration_no}/submit-report")
@@ -229,6 +239,7 @@ def submit_report(iteration_no: str, payload: dict,
     iteration = iterations.submit_completion_report(conn, principal, iteration, payload)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -241,7 +252,7 @@ def complete(iteration_no: str, payload: dict | None = None,
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先提交完成报告，再由责任主理确认研发完成",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.7.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.8.0"},
     )
 
 
@@ -254,6 +265,7 @@ def release(iteration_no: str, principal: Principal = Depends(current_principal)
     iteration = iterations.release_iteration(conn, principal, iteration)
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -267,6 +279,7 @@ def abort(iteration_no: str, payload: dict,
     iteration = iterations.abort_iteration(conn, principal, iteration, payload.get("reason") or "")
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -290,6 +303,7 @@ def reassign(iteration_no: str, payload: dict,
     )
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -304,6 +318,7 @@ def reset(iteration_no: str, payload: dict | None = None,
     iteration = iterations.reset_iteration(conn, principal, iteration, (payload or {}).get("reason"))
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -315,7 +330,9 @@ def add_item(iteration_no: str, payload: dict,
     require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     item = iterations.add_iteration_item(conn, principal, iteration, payload)
-    return _ok(work_item_row(conn, item))
+    data = work_item_row(conn, item)
+    conn.commit()
+    return _ok(data)
 
 
 @router.post("/api/iterations/{iteration_no}/items/add")
@@ -327,6 +344,7 @@ def add_pool_items(iteration_no: str, payload: dict,
     iteration = iterations.add_items_to_iteration(conn, principal, iteration, payload.get("item_nos") or [])
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
+    conn.commit()
     return _ok(data)
 
 
@@ -337,4 +355,6 @@ def remove_item(iteration_no: str, item_no: str,
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     require_write_access(principal)
     item = iterations.remove_iteration_item(conn, principal, iteration, item_no)
-    return _ok(work_item_row(conn, item))
+    data = work_item_row(conn, item)
+    conn.commit()
+    return _ok(data)

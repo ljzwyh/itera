@@ -87,6 +87,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # 默认禁止创建者自评审；开启后允许创建人把自己指定为评审人。
     if "allow_self_review" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_self_review INTEGER NOT NULL DEFAULT 0")
+    # Agent 代中止默认关闭：仅项目负责人开启后，其所属 Agent 才能按代权限中止非终态迭代。
+    if "allow_abort_proxy" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_abort_proxy INTEGER NOT NULL DEFAULT 0")
     feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
     if "submitter_account_id" not in feedback_columns:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
@@ -161,6 +164,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_owner_member_id INTEGER REFERENCES members(id)")
     if "review_confirmation_note" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_confirmation_note TEXT")
+    # 中止留痕：区分人工中止与 Agent 代中止，并记录 Agent、所属自然人、授权凭据与开关状态。
+    if "abort_mode" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN abort_mode TEXT")
+    if "abort_agent_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN abort_agent_member_id INTEGER REFERENCES members(id)")
+    if "abort_owner_member_id" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN abort_owner_member_id INTEGER REFERENCES members(id)")
+    if "abort_confirmation_note" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN abort_confirmation_note TEXT")
+    if "abort_switch_state" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN abort_switch_state INTEGER")
     # 待评审期间范围变更痕迹：记录评审提交后追加的条目，供评审时对照。
     if "review_scope_changes" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_scope_changes TEXT")
