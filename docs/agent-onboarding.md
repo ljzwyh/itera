@@ -122,7 +122,7 @@ itera 服务端已经把中间层准备好了，客户端里只填地址和 toke
 连上之后，让 Agent 调一次 **`c8_usage_guide`**（使用教程命令，只读，不会改动任何数据）。这就是约定的「你在线吗」检查，不需要另外找接入测试命令。
 
 - 能正常返回：说明凭证、地址和网络都通了；返回内容里会带上教程和当前身份信息。
-- 重点核对回显里的 `identity.agent.client_id`、`identity.agent.name`、`identity.owner.name`、`environment.project.project_key` 是否符合预期，以及 `environment.available_tools` 是不是 13。
+- 重点核对回显里的 `identity.agent.client_id`、`identity.agent.name`、`identity.owner.name`、`environment.project.project_key` 是否符合预期，以及 `environment.available_tools` 是不是 16。
 - 如果返回 `UNAUTHENTICATED`、`NOT_MEMBER_OF_PROJECT`、`PROJECT_ARCHIVED` 这类错误，按《故障排查》逐项自查。
 
 直接调 HTTP 也可以验证：

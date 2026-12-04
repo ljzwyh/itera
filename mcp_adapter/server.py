@@ -197,7 +197,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
             "并传 owner_confirmed=true 与 owner_confirmation_note；"
-            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，将在 1.6.0 移除；"
+            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.7.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片；"
             "SUBMIT_REPORT 与 CONFIRM 的响应都含 memory_review；CONFIRM 对无评估留痕的迭代返回 "

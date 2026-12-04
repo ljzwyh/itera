@@ -123,7 +123,7 @@
 | `ITEM_DIFF_NOTE_REQUIRED` | 选择「差异」但没有写差异说明 | `diff=差异` 时 `note` 为空 | 按 `details.missing` 补写最终实际实现方案与需求的差异原因 |
 | `ITEM_DIFF_UNKNOWN_ITEM` | 实现差异包含不属于本迭代的条目 | 条目编号拼错，或引用已移出的条目 | 用 `C4 PACK` / 迭代详情重新取当前条目编号 |
 | `REPORT_OUTDATED` | 完成报告提交后条目有新增或原文变化 | 报告草稿提交后又加入了池内条目，或需求原文被源头修改 | 重新提交一次 `C4 SUBMIT_REPORT`（带上当前全部条目的实现差异），再确认完成 |
-| `COMPLETE_MERGED_INTO_CONFIRM` | `C4 COMPLETE` 已废弃 | 仍按旧流程调用 `action=COMPLETE` | 改为 `C4 SUBMIT_REPORT` 提交报告，再由责任主理 `C4 CONFIRM`；该入口将在 1.6.0 移除 |
+| `COMPLETE_MERGED_INTO_CONFIRM` | `C4 COMPLETE` 已废弃 | 仍按旧流程调用 `action=COMPLETE` | 改为 `C4 SUBMIT_REPORT` 提交报告，再由责任主理 `C4 CONFIRM`；该入口计划于 1.7.0 移除 |
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
 | `RELEASE_CONFIRMATION_REQUIRED` | Agent 代发布缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以发布，再补上 `owner_confirmed=true` 与确认表述原文后重试 |

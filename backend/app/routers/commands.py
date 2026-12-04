@@ -328,7 +328,7 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先 C4 SUBMIT_REPORT 提交完成报告，再由责任主理 C4 CONFIRM 确认",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.6.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.7.0"},
     )
 
 
@@ -988,7 +988,7 @@ def command_help(principal: Principal = Depends(current_principal)):
             "SUBMIT_REPORT": "POST /commands/c4/submit-report",
             "CONFIRM": "POST /commands/c4/confirm",
             "RELEASE": "POST /commands/c4/release",
-            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，1.6.0 移除）"}},
+            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.7.0 移除）"}},
         "C4_SUBMIT_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
             "idempotency_key": "...",
@@ -1045,7 +1045,7 @@ def command_help(principal: Principal = Depends(current_principal)):
         },
         "C4_COMPLETE_BODY": {
             "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
-                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口将在 1.6.0 移除。"),
+                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口计划于 1.7.0 移除。"),
         },
         "C4_RELEASE_BODY": {
             "iteration_no": "IT-XXX-0001",

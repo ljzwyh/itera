@@ -241,7 +241,7 @@ def complete(iteration_no: str, payload: dict | None = None,
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先提交完成报告，再由责任主理确认研发完成",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.6.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.7.0"},
     )
 
 
