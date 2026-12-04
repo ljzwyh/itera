@@ -2,7 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-当前公开版本：**1.6.0**（2026-12-04），镜像 `ljz89922771/itera:1.6.0`。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.6.1**（2026-12-05），镜像 `ljz89922771/itera:1.6.1`。1.6.1 将 `C4 SUBMIT_REPORT` 的完成报告与记忆评估合并为同一次原子提交：`memory_review` 必填，缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告不落库；`C7 EVALUATE` 仅作历史补录与异常兜底。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -86,7 +86,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.6.0
+  ljz89922771/itera:1.6.1
 ```
 
 或用仓库内的 compose 文件：
@@ -347,7 +347,7 @@ Content-Type: application/json
 }
 ```
 
-> 1.6.0 对外契约变更：`C4 SUBMIT_REPORT` 必须同时携带 `memory_review`，并是与完成报告同一次请求原子落库；只传报告正文的调用会返回 `MEMORY_REVIEW_REQUIRED`，报告不会被保存。`C7 EVALUATE` 保留为历史数据补录与异常路径兜底，正常流程不再单独调用。
+> 1.6.1 对外契约变更：`C4 SUBMIT_REPORT` 必须同时携带 `memory_review`，并是与完成报告同一次请求原子落库；只传报告正文的调用会返回 `MEMORY_REVIEW_REQUIRED`，报告不会被保存。`C7 EVALUATE` 保留为历史数据补录与异常路径兜底，正常流程不再单独调用。
 
 `C4 CONFIRM` 的确认字段（仅本迭代责任主理或其 Agent 可用；确认前须已有六节齐全的报告与逐条实现差异）：
 
