@@ -1,7 +1,7 @@
-"""Agent 十三条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
+"""Agent 十六条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
 C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 项目记忆、C8 使用教程、
 C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
-C13 修改条目内容。
+C13 修改条目内容、C14 通知查询、C15 迭代条目设计信息完备度检查、C16 修改迭代目标描述。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -38,6 +38,7 @@ from ..constants import (
 from ..database import get_db
 from ..presenters import feedback_row, iteration_row, work_item_row
 from ..services import agent_docs
+from ..services import design_check
 from ..services import images as image_service
 from ..services import pools
 from ..services import iterations as iteration_service
@@ -324,7 +325,7 @@ async def c4_complete(payload: dict, principal: Principal = Depends(current_prin
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先 C4 SUBMIT_REPORT 提交完成报告，再由责任主理 C4 CONFIRM 确认",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.5.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.6.0"},
     )
 
 
@@ -922,6 +923,40 @@ def c14(before_id: int | None = None, limit: int = 20,
     })
 
 
+@router.get("/commands/c15/design-check")
+def c15(iteration_no: str | None = None, detail_level: str | None = None,
+        principal: Principal = Depends(current_principal),
+        conn: sqlite3.Connection = Depends(get_db)):
+    """C15 迭代条目设计信息完备度检查：只读，不修改条目、不写审计。"""
+    _require_agent(principal)
+    iteration_no = str(iteration_no or "").strip()
+    if not iteration_no:
+        raise ApiError("MISSING_FIELDS", "必须提供 iteration_no", 400, {"missing": ["iteration_no"]})
+    iteration = _iteration_for_agent(conn, principal, iteration_no)
+    data = design_check.check_iteration(conn, iteration, detail_level or "DETAIL")
+    data["command"] = "C15"
+    data["command_name"] = "迭代条目设计信息完备度检查"
+    return _ok(data)
+
+
+@router.post("/commands/c16/goal")
+async def c16(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C16 修改迭代目标描述：与人工侧语义一致，按状态收敛权限并保留版本。"""
+    _require_agent(principal)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        result = iteration_service.update_goal_period(
+            conn, principal, iteration, payload.get("goal_period") or "", source="AGENT"
+        )
+        return {"command": "C16", "command_name": "修改迭代目标描述", **result}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c16", payload.get("idempotency_key"), run)
+    return _ok(data, replayed)
+
+
 @router.get("/commands")
 def command_help(principal: Principal = Depends(current_principal)):
     _require_agent(principal)
@@ -944,7 +979,7 @@ def command_help(principal: Principal = Depends(current_principal)):
             "SUBMIT_REPORT": "POST /commands/c4/submit-report",
             "CONFIRM": "POST /commands/c4/confirm",
             "RELEASE": "POST /commands/c4/release",
-            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，1.5.0 移除）"}},
+            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，1.6.0 移除）"}},
         "C4_SUBMIT_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
             "idempotency_key": "...",
@@ -995,7 +1030,7 @@ def command_help(principal: Principal = Depends(current_principal)):
         },
         "C4_COMPLETE_BODY": {
             "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
-                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口将在 1.5.0 移除。"),
+                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口将在 1.6.0 移除。"),
         },
         "C4_RELEASE_BODY": {
             "iteration_no": "IT-XXX-0001",
@@ -1092,4 +1127,18 @@ def command_help(principal: Principal = Depends(current_principal)):
                           "limit": "每页条数，默认 20，上限 50"},
                 "说明": ("只读本人未读通知，返回的条目自动标为已读且不影响所属自然人；"
                          "每次自动已读写入审计摘要，不记录通知正文。")},
+        "C15": {"name": "迭代条目设计信息完备度检查", "method": "GET",
+                "path": "/commands/c15/design-check",
+                "query": {"iteration_no": "迭代编号（必填）",
+                          "detail_level": "DETAIL / SUMMARY（可选，缺省 DETAIL）"},
+                "说明": ("只读：逐条检查用户/场景/期望、边界条件、验收口径、依赖与影响面四个维度，"
+                         "输出缺口清单、阻断程度（阻断开发 / 可开发但需兜底 / 无缺口）与补齐建议；"
+                         "不修改条目、不写审计。")},
+        "C16": {"name": "修改迭代目标描述", "method": "POST", "path": "/commands/c16/goal",
+                "body": {"iteration_no": "IT-XXX-0001", "goal_period": "新的目标描述",
+                         "idempotency_key": "..."},
+                "说明": ("草案与待评审阶段允许迭代创建者、项目负责人、需求管理员修改；"
+                         "已通过与执行中仅项目负责人、需求管理员可改，并通知执行主理；"
+                         "已提交完成报告或已发布后锁定；每次修改写审计并保留目标描述版本，"
+                         "非授权角色返回 FORBIDDEN 且写审计。")},
     })

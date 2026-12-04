@@ -23,7 +23,7 @@
 几点说明：
 
 - 一个自然人可以有多个 Agent。每个 Agent 都是独立身份，有自己的凭证和执行记录。
-- **Agent 只能使用自己的 `client_id.secret` 调用 C1–C14 命令接口或 MCP；不得复用所属自然人的登录态、Cookie 或会话令牌。** `/api` 下的人类接口会拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`。
+- **Agent 只能使用自己的 `client_id.secret` 调用 C1–C16 命令接口或 MCP；不得复用所属自然人的登录态、Cookie 或会话令牌。** `/api` 下的人类接口会拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`。
 - 授权与停用：角色被收回时，Agent 上对应角色即时失效，界面也不再显示；自然人被移出项目或账号被删除时，名下 Agent 一并移出、凭据立即失效。
 - Agent 能不能操作，取决于它的实际权限是「自身角色 ∩ 所属自然人当前角色」。项目负责人不能代你签发或管理你的 Agent，系统管理员也不代签。
 
@@ -93,7 +93,7 @@ itera 服务端已经把中间层准备好了，客户端里只填地址和 toke
 
 下载的本地包里有这些文件：
 
-- `server.py`：适配脚本，和云端接入共用同一份实现，十四个工具能力一致；
+- `server.py`：适配脚本，和云端接入共用同一份实现，十六个工具能力一致；
 - `requirements.txt`：依赖清单（`httpx`、`mcp`）；
 - `mcp_config.example.json`：云端接入模板，仅作对照；
 - `mcp_config.local.example.json`：本地接入模板；

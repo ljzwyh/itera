@@ -337,6 +337,21 @@ CREATE TABLE IF NOT EXISTS iteration_report_revisions (
 );
 CREATE INDEX IF NOT EXISTS idx_report_revisions ON iteration_report_revisions(iteration_id, revision_no);
 
+-- 迭代目标描述变更历史：每次修改保留一条，便于对比版本。
+CREATE TABLE IF NOT EXISTS iteration_goal_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  iteration_id INTEGER NOT NULL REFERENCES iterations(id),
+  version_no INTEGER NOT NULL,
+  goal_period TEXT,
+  editor_member_id INTEGER REFERENCES members(id),
+  note TEXT,
+  source TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(iteration_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_goal_versions ON iteration_goal_versions(iteration_id, version_no);
+
 CREATE TABLE IF NOT EXISTS project_memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id),

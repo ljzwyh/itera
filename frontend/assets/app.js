@@ -2132,6 +2132,7 @@ async function viewIterationDetail(iterationNo) {
       actionButtons.push(badge(`已确认 · ${fmtTime(it.completion.confirmed_at)}`, 'green'));
     }
     if (actions.includes('RELEASE')) actionButtons.push('<button class="btn primary" data-release>发布迭代</button>');
+    if (actions.includes('EDIT_GOAL')) actionButtons.push('<button class="btn" data-edit-goal>修改目标</button>');
     if (actions.includes('REASSIGN')) actionButtons.push('<button class="btn" data-reassign>更换主理</button>');
     if (actions.includes('RESET')) actionButtons.push('<button class="btn danger" data-reset>重置迭代</button>');
     if (actions.includes('ABORT')) actionButtons.push('<button class="btn danger" data-abort>中止迭代</button>');
@@ -2227,6 +2228,20 @@ async function viewIterationDetail(iterationNo) {
       </div></div>
     </div>`;
 
+  const goalHistory = it.goal_history || [];
+  const goalHistoryHtml = goalHistory.length > 1 ? `<div class="card section-gap">
+      <div class="card-head"><div><div class="card-title">目标描述变更</div><div class="card-sub">共 ${goalHistory.length} 个版本；追加或移出条目后可在此对照历史目标</div></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>版本</th><th>目标描述</th><th>操作人</th><th>时间</th></tr></thead>
+        <tbody>${goalHistory.map((v) => `<tr>
+          <td class="mono nowrap">v${v.version_no}</td>
+          <td style="white-space:pre-wrap">${esc(v.goal_period || '')}</td>
+          <td>${esc((v.editor && v.editor.name) || '—')}</td>
+          <td class="nowrap">${fmtTime(v.created_at)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+    </div>` : '';
+
   $('#view').innerHTML = `
     ${missingBanner}
     <div class="card">
@@ -2309,6 +2324,8 @@ async function viewIterationDetail(iterationNo) {
     </div>
 
     ${timelineHtml}
+
+    ${goalHistoryHtml}
 
     ${(it.draft_notes && it.draft_notes.length) ? `<div class="card section-gap">
       <div class="card-head"><div><div class="card-title">草案未入选说明</div><div class="card-sub">Agent C3 组草案时给出的理由</div></div></div>
@@ -2397,6 +2414,8 @@ async function viewIterationDetail(iterationNo) {
   if (submitReview) submitReview.addEventListener('click', () => openSubmitReview(it));
   const addItemsBtn = $('[data-add-items]');
   if (addItemsBtn) addItemsBtn.addEventListener('click', () => openAddItems(it));
+  const editGoalBtn = $('[data-edit-goal]');
+  if (editGoalBtn) editGoalBtn.addEventListener('click', () => openEditGoal(it));
   const reviewBtn = $('[data-review]');
   if (reviewBtn) reviewBtn.addEventListener('click', () => openReview(it));
   const takeBtn = $('[data-take]');
@@ -2565,6 +2584,48 @@ function openAddItems(it) {
           });
           closeModal();
           toast(inExecution ? '条目已加入本轮，请重新提交完成报告' : '条目已添加', 'success');
+          await refreshAfterWrite();
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+function openEditGoal(it) {
+  const history = it.goal_history || [];
+  const historyHtml = history.length > 1 ? `<div class="notice" style="margin-top:10px">
+      <div class="hint" style="margin-bottom:4px">历史版本（最近在下）</div>
+      ${history.map((v) => `<div class="hint" style="white-space:pre-wrap">v${v.version_no} · ${esc((v.editor && v.editor.name) || '—')} · ${fmtTime(v.created_at)}：${esc(v.goal_period || '（空）')}</div>`).join('')}
+    </div>` : '';
+  openModal({
+    title: '修改迭代目标描述',
+    sub: `${it.iteration_no} · 当前 ${it.status_label}`,
+    wide: true,
+    body: `<div class="form">
+      <div class="form-row"><label>目标描述<span class="req">*</span></label>
+        <textarea id="eg-goal" maxlength="1000" style="min-height:120px" placeholder="说明本轮目标与范围，例如：补齐反馈转正闭环，范围含 REQ-…、BUG-…">${esc(it.goal_period || '')}</textarea>
+      </div>
+      <div class="hint">草案与待评审阶段可由迭代创建者、项目负责人、需求管理员修改；已通过与执行中仅项目负责人、需求管理员可改，并会通知执行主理；已提交完成报告或已发布后锁定。</div>
+      ${historyHtml}
+      <div class="form-error" id="eg-error" style="display:none"></div>
+    </div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="eg-save">保存目标</button>',
+    onMount: (root) => {
+      $('#eg-save', root).addEventListener('click', async () => {
+        const goal = $('#eg-goal', root).value.trim();
+        const errorBox = $('#eg-error', root);
+        errorBox.style.display = 'none';
+        if (!goal) {
+          errorBox.textContent = '目标描述不能为空';
+          errorBox.style.display = 'block';
+          return;
+        }
+        try {
+          await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/goal`, {
+            method: 'POST', body: { goal_period: goal },
+          });
+          closeModal();
+          toast('目标描述已更新，并已保留历史版本', 'success');
           await refreshAfterWrite();
         } catch (err) { errorToast(err); }
       });

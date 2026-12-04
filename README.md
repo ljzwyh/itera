@@ -2,7 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-当前公开版本：**1.4.1**（2026-12-03），镜像 `ljz89922771/itera:1.4.1`。1.4.1 调整超管账号初始化方式：首次启动固定创建 `admin` / `admin123`，之后密码以数据库为准、重启不再被环境变量覆盖，并提供 SSH 重置命令；其余功能与 1.4.0（首个公开发布版本）一致，包含研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.5.0**（2026-12-04），镜像 `ljz89922771/itera:1.5.0`。1.5.0 新增 `C15` 迭代条目设计信息完备度检查（只读）与 `C16` 修改迭代目标描述（人工入口与 Agent 通道同步，按状态控制权限并保留历史版本）；同时保留 1.4.1 的超管账号初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -49,14 +49,14 @@
 │       ├── memory.py           # 项目记忆与进度概览接口
 │       ├── images.py           # 图片上传、访问与缩略图
 │       ├── system.py           # 系统管理接口
-│       ├── commands.py         # C1–C14 Agent 命令
+│       ├── commands.py         # C1–C16 Agent 命令
 │       └── public.py           # 公开反馈页、Agent 文档与下载
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}     # 页面与交互（含全站统一分页控件）
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（十四个工具，stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（十六个工具，stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # stdio 模式配置模板
@@ -86,7 +86,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.4.1
+  ljz89922771/itera:1.5.0
 ```
 
 或用仓库内的 compose 文件：
@@ -275,7 +275,7 @@ python demo_flow.py
 界面「使用手册」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
-- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C14 命令、参数与典型流程压缩在页尾速查表。
+- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C16 命令、参数与典型流程压缩在页尾速查表。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c8_usage_guide` 即可验证连通并取回教程与身份环境回显。
@@ -286,7 +286,7 @@ python demo_flow.py
 - `C4 TAKE` 会把执行主理记录到具体 Agent（`executor_member_id`）及其所属人（`executor_owner_member_id`）。
 - 同一负责人名下的 Agent 不能互相顶替凭证；`C4 PACK`、`C4 CONFIRM`、`C4 SUBMIT_REPORT`、`C5`、`C6` 只认接取该迭代的那个 Agent，换另一个 Agent 会返回 `NOT_ITERATION_OWNER`。
 - `C4 SUBMIT_REPORT` 由执行主理提交完成报告与更新说明草稿，不改状态、不算确认；报告须六节齐全，并逐条登记实现差异（`items_diff`：一致/差异，选差异必须写说明），否则后续确认会被拒绝。报告提交后新增条目或需求原文被源头修改，报告会变为过期，需重新提交。
-- `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，将在 1.5.0 移除。
+- `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。`C4 COMPLETE` 已废弃，调用返回 `COMPLETE_MERGED_INTO_CONFIRM`，将在 1.6.0 移除。
 - `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
 - `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、时间与确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
 - 权限判定仍以负责人是否为本项目成员为准；「成员管理」页可查看名下 Agent 正在执行的迭代。
@@ -322,8 +322,10 @@ Content-Type: application/json
 | C12 | 需求/BUG 代提交 | `POST /commands/c12/workitems` | 需求管理员/项目管理员经 Agent 提需求或 BUG；三要素必填，可带截图（规则同 C5） |
 | C13 | 内容修改与回退 | `POST /commands/c13` | 修改需求/BUG/反馈正文与属性，生成版本并留痕；只能改自己创建的内容，管理角色可改本项目全部内容 |
 | C14 | 通知查询 | `GET /commands/c14/notifications` | 只读本人未读通知，游标分页（`before_id`，单次最多 50 条），返回即标为已读，不影响所属自然人 |
+| C15 | 迭代条目设计信息完备度检查 | `GET /commands/c15/design-check` | 只读：逐条检查用户/场景/期望、边界条件、验收口径、依赖与影响面，输出缺口、阻断程度与补齐建议 |
+| C16 | 修改迭代目标描述 | `POST /commands/c16/goal` | 与人工侧「修改目标」语义一致；按迭代状态控制权限，写审计、保留历史版本，已通过/执行中通知执行主理 |
 
-除 `C4 LIST`、`C8`、`C9`、`C10`、`C14` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
+除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
 `C4 SUBMIT_REPORT` 的完成报告字段（草稿，不改状态）：
 
@@ -377,9 +379,9 @@ Content-Type: application/json
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：十四条命令原样映射成十四个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：十六条命令原样映射成十六个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
-Agent 只能使用自己的 `client_id.secret` 调用 C1–C14 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
+Agent 只能使用自己的 `client_id.secret` 调用 C1–C16 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
 
 #### 云端接入（推荐）
 
@@ -426,7 +428,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-十四个工具：
+十六个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -444,6 +446,8 @@ pip install -r mcp_adapter\requirements.txt
 | `c12_workitem_submit` | C12 需求/BUG 代提交（支持 `images`） |
 | `c13_content_update` | C13 修改需求/BUG/反馈正文与属性（生成版本，可回退） |
 | `c14_notification_list` | C14 查询本人未读通知（返回即标为已读，不影响所属自然人） |
+| `c15_iteration_design_check` | C15 迭代条目设计信息完备度检查（只读） |
+| `c16_iteration_goal_update` | C16 修改迭代目标描述（按状态控制权限，保留历史版本） |
 
 自测（需后端已启动）：
 

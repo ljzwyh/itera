@@ -15,6 +15,7 @@ from ..constants import (
     REPORT_SECTIONS,
     ROLE_ADMIN,
     ROLE_EXECUTOR,
+    ROLE_REQUIREMENT_ADMIN,
     ROLE_REVIEWER,
     STAGE_LABELS,
     quadrant_of,
@@ -757,6 +758,142 @@ def update_progress(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
           iteration["iteration_no"], {"progress_text": previous}, {"progress_text": text})
     return {"iteration_no": iteration["iteration_no"], "progress": text, "updated_at": now,
             "previous_progress": previous}
+
+
+GOAL_MAX_CHARS = 1000
+
+
+def _goal_locked_reason(iteration: sqlite3.Row) -> str | None:
+    """已完成报告或已发布后锁定目标描述，避免完成口径被改写。"""
+    if iteration["status"] in ("DEV_DONE", "RELEASED", "ABORTED"):
+        return "迭代已研发完成、已发布或已中止，目标描述已锁定"
+    if iteration["completion_report"]:
+        return "迭代已提交完成报告，目标描述已锁定；如需调整请先撤回或重置"
+    return None
+
+
+def can_edit_goal(principal, iteration: sqlite3.Row) -> bool:
+    """按迭代状态收敛权限：草案/待评审允许创建者与项目管理角色，已通过/执行中仅项目管理角色。"""
+    from ..auth import is_observer
+    if is_observer(principal) or _goal_locked_reason(iteration):
+        return False
+    status = iteration["status"]
+    if status in ("DRAFT", "PENDING_REVIEW"):
+        return (principal.member_id == iteration["created_by"] or principal.is_admin
+                or principal.has_authority(ROLE_REQUIREMENT_ADMIN))
+    if status in ("APPROVED", "IN_EXECUTION"):
+        return principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN)
+    return False
+
+
+def _goal_version_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    from ..auth import member_summary
+    return {
+        "version_no": int(row["version_no"]),
+        "goal_period": row["goal_period"],
+        "editor": member_summary(conn, row["editor_member_id"]),
+        "note": row["note"],
+        "source": row["source"],
+        "created_at": row["created_at"],
+    }
+
+
+def list_goal_versions(conn: sqlite3.Connection, iteration: sqlite3.Row) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM iteration_goal_versions WHERE iteration_id = ? ORDER BY version_no ASC",
+        (iteration["id"],),
+    ).fetchall()
+    return [_goal_version_row(conn, row) for row in rows]
+
+
+def _record_goal_version(conn: sqlite3.Connection, iteration: sqlite3.Row, goal_period: str | None,
+                         editor_member_id: int | None, note: str, source: str) -> int:
+    last = conn.execute(
+        "SELECT COALESCE(MAX(version_no), 0) AS n FROM iteration_goal_versions WHERE iteration_id = ?",
+        (iteration["id"],),
+    ).fetchone()["n"]
+    version_no = int(last) + 1
+    conn.execute(
+        "INSERT INTO iteration_goal_versions(project_id, iteration_id, version_no, goal_period, "
+        "editor_member_id, note, source, created_at) VALUES(?,?,?,?,?,?,?,?)",
+        (iteration["project_id"], iteration["id"], version_no, goal_period,
+         editor_member_id, note, source, utcnow()),
+    )
+    return version_no
+
+
+def update_goal_period(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                       goal_period: str, source: str = "HUMAN") -> dict:
+    """修改迭代目标描述：按状态收敛权限、写审计、保留版本，已通过/执行中通知执行主理。"""
+    locked = _goal_locked_reason(iteration)
+    if locked:
+        raise ApiError("ITERATION_GOAL_LOCKED", locked, 409, {"status": iteration["status"]})
+
+    text = str(goal_period or "").strip()
+    if not text:
+        raise ApiError("MISSING_FIELDS", "目标描述不能为空", 400, {"missing": ["goal_period"]})
+    if len(text) > GOAL_MAX_CHARS:
+        raise ApiError("GOAL_TOO_LONG", f"目标描述不得超过 {GOAL_MAX_CHARS} 字", 400,
+                       {"max_chars": GOAL_MAX_CHARS})
+
+    if not can_edit_goal(principal, iteration):
+        # 非授权角色也要留审计；先提交再抛错，避免事务回滚把证据一起丢掉。
+        audit(conn, iteration["project_id"], principal.member_id, "iteration_goal_update_denied",
+              "iteration", iteration["iteration_no"], None,
+              {"status": iteration["status"], "source": source,
+               "requested_goal_period": text[:GOAL_MAX_CHARS]})
+        conn.commit()
+        raise ApiError("FORBIDDEN", "当前角色或迭代状态不允许修改目标描述", 403,
+                       {"status": iteration["status"], "required_role": ["project_admin", "requirement_admin"]})
+    previous = iteration["goal_period"]
+    if previous == text:
+        return {
+            "iteration_no": iteration["iteration_no"],
+            "goal_period": text,
+            "previous_goal_period": previous,
+            "version_no": None,
+            "scope_changed": False,
+            "changed": False,
+            "history": list_goal_versions(conn, iteration),
+        }
+
+    exists = conn.execute(
+        "SELECT 1 FROM iteration_goal_versions WHERE iteration_id = ? LIMIT 1",
+        (iteration["id"],),
+    ).fetchone()
+    if not exists:
+        _record_goal_version(conn, iteration, previous, iteration["created_by"],
+                             "创建初始版本", iteration["submit_channel"] or "SYSTEM")
+
+    version_no = _record_goal_version(conn, iteration, text, principal.member_id,
+                                      "C16 修改目标描述" if source == "AGENT" else "修改目标描述", source)
+    now = utcnow()
+    conn.execute(
+        "UPDATE iterations SET goal_period = ?, updated_at = ? WHERE id = ?",
+        (text, now, iteration["id"]),
+    )
+    actor_extra: dict = {}
+    if principal.is_agent:
+        from ..auth import member_summary
+        owner = member_summary(conn, principal.owner_member_id)
+        actor_extra = {"agent": principal.display_name, "owner": owner["name"] if owner else None}
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_goal_update", "iteration",
+          iteration["iteration_no"], {"goal_period": previous},
+          {"goal_period": text, "version_no": version_no, "scope_changed": True,
+           "source": source, **actor_extra})
+    if iteration["status"] in ("APPROVED", "IN_EXECUTION") and iteration["executor_member_id"]:
+        notify_executor(conn, iteration, "iteration_goal_updated",
+                        f"迭代 {iteration['iteration_no']} 的目标描述已修改（v{version_no}），请按最新目标执行")
+    fresh = get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+    return {
+        "iteration_no": iteration["iteration_no"],
+        "goal_period": text,
+        "previous_goal_period": previous,
+        "version_no": version_no,
+        "scope_changed": True,
+        "changed": True,
+        "history": list_goal_versions(conn, fresh),
+    }
 
 
 def _release_note_groups(payload: dict) -> dict:

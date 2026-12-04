@@ -99,6 +99,21 @@ def iteration_detail(iteration_no: str, item_page: int = 1,
         ).fetchall()
     ]
     data["unassigned_pool_total"] = pool_total
+    data["goal_history"] = iterations.list_goal_versions(conn, iteration)
+    return _ok(data)
+
+
+@router.post("/api/iterations/{iteration_no}/goal")
+def update_goal(iteration_no: str, payload: dict,
+                principal: Principal = Depends(current_principal),
+                conn: sqlite3.Connection = Depends(get_db)):
+    """人工侧修改迭代目标描述：权限、审计、版本与通知与 C16 完全一致。"""
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    iterations.update_goal_period(conn, principal, iteration, payload.get("goal_period") or "", source="HUMAN")
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    data["goal_history"] = iterations.list_goal_versions(conn, iteration)
     return _ok(data)
 
 
@@ -226,7 +241,7 @@ def complete(iteration_no: str, payload: dict | None = None,
         "COMPLETE_MERGED_INTO_CONFIRM",
         "C4 COMPLETE 已并入研发完成确认：请先提交完成报告，再由责任主理确认研发完成",
         409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.5.0"},
+        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.6.0"},
     )
 
 

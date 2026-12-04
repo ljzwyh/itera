@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .auth import Principal, member_summary
+from .auth import Principal, is_observer, member_summary
 from .common import load_json
 from .constants import (
     CHANNEL_LABELS,
@@ -424,6 +424,15 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
     if (status in ("DEV_DONE", "RELEASED") and iteration.get("has_report")
             and not principal.is_agent and (principal.is_admin or is_executor or is_owner)):
         actions.append("REVISE_REPORT")
+    # 目标描述：草案/待评审允许创建者与项目管理角色；已通过/执行中仅项目管理角色。
+    goal_locked = status in ("DEV_DONE", "RELEASED", "ABORTED") or bool(iteration.get("has_report"))
+    if not is_observer(principal) and not goal_locked:
+        if status in ("DRAFT", "PENDING_REVIEW"):
+            if is_creator or principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN):
+                actions.append("EDIT_GOAL")
+        elif status in ("APPROVED", "IN_EXECUTION"):
+            if principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN):
+                actions.append("EDIT_GOAL")
     if principal.is_admin:
         if status in ("APPROVED", "IN_EXECUTION", "DEV_DONE"):
             actions.append("REASSIGN")

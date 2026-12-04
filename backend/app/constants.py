@@ -143,6 +143,16 @@ COMMAND_NAMES = {
     "C12": "需求/BUG 代提交",
     "C13": "修改条目内容",
     "C14": "通知查询",
+    "C15": "迭代条目设计信息完备度检查",
+    "C16": "修改迭代目标描述",
+}
+
+# C15 设计信息完备度：阻断程度枚举与展示名。
+DESIGN_BLOCKING_LEVELS = ("BLOCKED", "FALLBACK", "NONE")
+DESIGN_BLOCKING_LABELS = {
+    "BLOCKED": "阻断开发",
+    "FALLBACK": "可开发但需兜底",
+    "NONE": "无缺口",
 }
 
 MEMORY_KINDS = ("constraint", "rule", "lesson", "context")

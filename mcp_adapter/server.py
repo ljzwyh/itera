@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把十四条 Agent 命令映射成十四个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把十六条 Agent 命令映射成十六个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.10.0"
+__version__ = "1.11.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的十四条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的十六条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -195,7 +195,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
             "并传 owner_confirmed=true 与 owner_confirmation_note；"
-            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，将在 1.5.0 移除；"
+            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，将在 1.6.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片。"
         ),
@@ -527,6 +527,38 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         return await with_images(await request(
             "GET", "/commands/c14/notifications" + _query({"before_id": before_id, "limit": limit}), None
         ))
+
+    @mcp.tool(
+        name="c15_iteration_design_check",
+        description=(
+            "C15 迭代条目设计信息完备度检查：只读、无副作用。传入迭代编号，逐条检查用户/场景/期望、"
+            "边界条件、验收口径、依赖与影响面四个维度，输出缺口清单、阻断程度"
+            "（阻断开发 / 可开发但需兜底 / 无缺口）与补齐建议；不修改条目、不写审计。"
+            "detail_level 可选 DETAIL / SUMMARY，缺省 DETAIL。"
+        ),
+    )
+    async def c15_iteration_design_check(iteration_no: str,
+                                         detail_level: str | None = None) -> list[str | Image]:
+        path = "/commands/c15/design-check" + _query({
+            "iteration_no": iteration_no, "detail_level": detail_level,
+        })
+        return [await request("GET", path, None)]
+
+    @mcp.tool(
+        name="c16_iteration_goal_update",
+        description=(
+            "C16 修改迭代目标描述：与人工侧语义一致。草案与待评审阶段允许迭代创建者、项目负责人、"
+            "需求管理员修改；已通过与执行中仅项目负责人、需求管理员可改，并通知执行主理；"
+            "已提交完成报告或已发布后锁定。每次修改写审计并保留目标描述版本；非授权角色返回 FORBIDDEN。"
+        ),
+    )
+    async def c16_iteration_goal_update(iteration_no: str, goal_period: str,
+                                        idempotency_key: str) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c16/goal", {
+            "iteration_no": iteration_no,
+            "goal_period": goal_period,
+            "idempotency_key": idempotency_key,
+        }))
 
     return mcp
 
