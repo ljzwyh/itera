@@ -17,7 +17,7 @@ from ..auth import (
     entry_channel,
     hash_password,
     hash_secret,
-    is_observer,
+    is_read_only,
     new_session,
     require_project,
     require_human,
@@ -26,11 +26,12 @@ from ..auth import (
 from ..common import PAGE_SIZE_DEFAULT, ApiError, dump_json, load_json, page_meta, page_params, utcnow
 from ..config import PUBLIC_URL, PUBLIC_URL_ENV, SESSION_TTL_HOURS, public_url_issue
 from ..constants import (
+    LEGACY_READONLY_ROLES,
     ROLE_ADMIN,
     ROLE_AGENT,
+    ROLE_CONTRIBUTOR,
     ROLE_EXECUTOR,
     ROLE_LABELS,
-    ROLE_OBSERVER,
     ROLE_REQUIREMENT_ADMIN,
     ROLE_REVIEWER,
 )
@@ -50,9 +51,10 @@ from ..services.projects_admin import set_project_status as admin_set_project_st
 
 router = APIRouter()
 
-VALID_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_AGENT, ROLE_OBSERVER}
+VALID_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_AGENT,
+               ROLE_CONTRIBUTOR}
 # 自然人可以授予名下 Agent 的项目角色；项目负责人身份固定给自然人，系统级超管/子管理员不在此列。
-AGENT_GRANTABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER}
+AGENT_GRANTABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_CONTRIBUTOR}
 SYSTEM_ROLES = {"super_admin", "sub_admin"}
 PROJECT_KEY_PATTERN = re.compile(r"^[a-z0-9-]{2,32}$")
 DEFAULT_ITEM_LIMIT = 16
@@ -103,6 +105,11 @@ def _attach_credential_config(data: dict, request: Request, token: str, client_i
     data["public_base_url_source"] = configs["base_url_source"]
     data["public_url_warning"] = configs["base_url_warning"]
     return data
+
+
+def _display_roles(values) -> list[str]:
+    """展示用角色：忽略升级前的 observer 历史值，统一呈现为无功能角色。"""
+    return [r for r in values if r not in LEGACY_READONLY_ROLES]
 
 
 def _ok(data):
@@ -160,8 +167,8 @@ def login(payload: dict, conn: sqlite3.Connection = Depends(get_db)):
                 "project_name": m["project_name"],
                 "status": m["project_status"],
                 "member_id": m["id"],
-                "roles": load_json(m["roles"], []),
-                "role_labels": [ROLE_LABELS.get(r, r) for r in load_json(m["roles"], [])],
+                "roles": _display_roles(load_json(m["roles"], [])),
+                "role_labels": [ROLE_LABELS.get(r, r) for r in _display_roles(load_json(m["roles"], []))],
             }
             for m in memberships
         ],
@@ -188,8 +195,8 @@ def me(authorization: str | None = Header(default=None), conn: sqlite3.Connectio
                 "project_name": m["project_name"],
                 "status": m["project_status"],
                 "member_id": m["id"],
-                "roles": load_json(m["roles"], []),
-                "role_labels": [ROLE_LABELS.get(r, r) for r in load_json(m["roles"], [])],
+                "roles": _display_roles(load_json(m["roles"], [])),
+                "role_labels": [ROLE_LABELS.get(r, r) for r in _display_roles(load_json(m["roles"], []))],
             }
             for m in memberships
         ],
@@ -216,7 +223,7 @@ def list_projects(archived: bool = False, authorization: str | None = Header(def
         (account["id"], "ARCHIVED" if archived else "ACTIVE"),
     ).fetchall()
     return _ok([
-        {**project_row(r), "member_id": r["member_id"], "roles": load_json(r["roles"], [])}
+        {**project_row(r), "member_id": r["member_id"], "roles": _display_roles(load_json(r["roles"], []))}
         for r in rows
     ])
 
@@ -246,7 +253,7 @@ def list_open_projects(authorization: str | None = Header(default=None),
 def create_project(payload: dict, request: Request,
                    authorization: str | None = Header(default=None),
                    conn: sqlite3.Connection = Depends(get_db)):
-    """仅系统管理员可创建项目；必须指定项目负责人，可同时派遣零角色参与成员。"""
+    """仅系统管理员可创建项目；必须指定项目负责人，可同时派遣无功能角色成员参与。"""
     account = _account_from_token(conn, authorization)
     if not account["system_role"]:
         raise ApiError("FORBIDDEN", "只有系统管理员可以创建项目", 403, {"required_role": ["super_admin", "sub_admin"]})
@@ -493,8 +500,9 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
     """Agent 只归所属自然人管理：本人只能为自己签发，授予角色须是本人角色的子集。"""
     if principal.is_agent:
         raise ApiError("FORBIDDEN", "Agent 不能签发 Agent", 403)
-    if is_observer(principal):
-        raise ApiError("FORBIDDEN", "观察者只读，不能签发 Agent", 403, {"required_role": "非观察者"})
+    if is_read_only(principal):
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，仅可查看，不能签发 Agent", 403,
+                       {"required_role": "功能角色（含提交者）"})
     require_project(principal, project_key)
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -599,8 +607,9 @@ def set_agent_roles(project_key: str, member_id: int, payload: dict,
     """自然人只能把自己在当前项目的角色授予名下 Agent；系统级身份不可授予。"""
     if principal.is_agent:
         raise ApiError("FORBIDDEN", "Agent 不能给 Agent 授权", 403)
-    if is_observer(principal):
-        raise ApiError("FORBIDDEN", "观察者只读，不能授予或收回权限", 403, {"required_role": "非观察者"})
+    if is_read_only(principal):
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，仅可查看，不能授予或收回权限", 403,
+                       {"required_role": "功能角色（含提交者）"})
     require_project(principal, project_key)
     member = get_member(conn, member_id)
     if member["project_id"] != principal.project_id or member["kind"] != "agent":
@@ -635,7 +644,7 @@ def set_agent_roles(project_key: str, member_id: int, payload: dict,
     return _ok(member_row(conn, get_member(conn, member_id)))
 
 
-ASSIGNABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER}
+ASSIGNABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_CONTRIBUTOR}
 
 
 @router.put("/api/projects/{project_key}/members/{member_id}/roles")

@@ -431,7 +431,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         description=(
             "C11 反馈代提交：成员经 Agent 提交问题反馈，落到问题反馈池，来源记为 Agent 与其所属自然人。"
             "提交前必须补齐三要素：user_role（用户是谁）、scenario（什么场景）、expectation（要解决什么）。"
-            "观察者只读，不能提交。"
+            "有效项目成员的 Agent 均可提交，不检查功能角色；非成员 Agent 会被拒绝。"
         ),
     )
     async def c11_feedback_submit(title: str, description: str, user_role: str, scenario: str,
@@ -451,7 +451,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         name="c12_workitem_submit",
         description=(
             "C12 需求/BUG 代提交：成员经 Agent 直接新增需求或 BUG 到池子，状态待处理，"
-            "来源记为 Agent 与其所属自然人。仅需求管理员或项目管理员可用。"
+            "来源记为 Agent 与其所属自然人。需 Agent 自身与所属自然人均具备功能角色（含提交者）。"
             "提交前必须补齐三要素：user_role、scenario、expectation。"
             "images 可传 [{filename, content_base64}] 随条目上传截图，规则与 C5 一致。"
         ),

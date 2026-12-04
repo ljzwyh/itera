@@ -12,10 +12,9 @@
 
 一个项目里可以同时有多种角色，也可以一个功能角色都没有。权限按下面的口径判断：
 
-- **功能角色优先**：项目负责人、需求管理员、评审人、执行成员这四个角色，只要有一个，就按对应能力执行。
-- **观察者可以叠加**：在功能角色之外再加观察者，不会削弱已有能力。
-- **纯观察者只读**：只有「带着观察者、且除观察者外没有任何功能角色」时，才只能看、不能改。
-- **Agent 跟着人走（自权限的边界）**：Agent 既不能超出自己获授的角色，也不能超出所属自然人当前的角色（两边取交集）；所属自然人如果是纯观察者，Agent 同样只读。
+- **功能角色优先**：项目负责人、需求管理员、评审人、执行成员、提交者这五个角色，只要有一个，就按对应能力执行。
+- **无功能角色只读**：项目成员没有勾选任何功能角色时，只能看、不能改；提交反馈是唯一例外。
+- **Agent 跟着人走（自权限的边界）**：Agent 既不能超出自己获授的角色，也不能超出所属自然人当前的角色（两边取交集）；所属自然人没有功能角色时，Agent 同样只读（C11 反馈提交除外）。
 
 | 角色 | 一句话 | 主要能做什么 |
 | --- | --- | --- |
@@ -23,10 +22,10 @@
 | 需求管理员 | 管池子和需求质量 | 评估反馈与需求/BUG、转正、起草迭代、改条目内容 |
 | 评审人 | 把关这一轮值不值得做 | 查池子与迭代、在界面评审通过或驳回、提反馈 |
 | 执行成员 | 把迭代做出来 | 领迭代、登记迭代内条目、报进展、提交完成 |
-| 观察者 | 只看不改 | 查反馈池、需求/BUG 池、迭代与历史记录 |
-| 普通成员 | 没有管理角色的项目成员 | 提反馈、提需求/BUG、改自己创建的内容、查池子 |
+| 提交者 | 承接提交工作 | 提反馈、提需求/BUG、改自己创建的内容与图片 |
+| 无功能角色 | 只看不改 | 查反馈池、需求/BUG 池、迭代与历史记录；仍可提交反馈 |
 
-> 一个人可以同时是负责人和执行成员，也可以既是评审人又是观察者。表格说的是「这个角色本身能做什么」，实际权限按你身上的角色合集计算。
+> 一个人可以同时是负责人和执行成员，也可以既是评审人又是提交者。表格说的是「这个角色本身能做什么」，实际权限按你身上的角色合集计算。
 
 ---
 
@@ -158,11 +157,11 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 ---
 
-## 观察者
+## 无功能角色（只读）
 
 **能做什么**
 
-你可以看反馈池、需求/BUG 池、迭代进展和历史记录，用来了解情况或做汇报。纯观察者不能提交、不能修改，也不能执行任何写操作；如果同时具备功能角色，则以功能角色为准。
+你可以看反馈池、需求/BUG 池、迭代进展和历史记录，用来了解情况或做汇报。项目成员没有功能角色时只读，不能提交需求/BUG、不能修改、不能执行其他写操作；提交反馈是唯一例外，任何登录账号都可以提交。需要提交需求/BUG 时，请联系项目负责人分配「提交者」或其他功能角色。
 
 **对应命令**
 
@@ -218,21 +217,21 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 | 编号 | 工具名 | 用途 | 主要入参 | 谁可以用 |
 | --- | --- | --- | --- | --- |
-| C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 非纯观察者（通常由需求管理员执行） |
-| C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 非纯观察者（通常由需求管理员执行） |
+| C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
+| C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
 | C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `COMPLETE`（已废弃）；`LIST` 列出活跃迭代（草案/待评审/已通过/执行中/研发完成） | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`report_markdown`、`items_diff`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` 需项目负责人角色，且是项目负责人所属 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
-| C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM` | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余非纯观察者 |
+| C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM` | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
 | C8 | `c8_usage_guide` | 返回本教程与身份环境 | `topic`：接入 / 命令 / 流程 / 排查 | 任意 Agent |
-| C9 | `c9_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`page`、`page_size` | 任意 Agent（含观察者） |
-| C10 | `c10_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent（含观察者） |
-| C11 | `c11_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`idempotency_key` | 非纯观察者 |
-| C12 | `c12_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`idempotency_key` | 非纯观察者（零角色成员同样可提交） |
+| C9 | `c9_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`page`、`page_size` | 任意 Agent |
+| C10 | `c10_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent |
+| C11 | `c11_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`idempotency_key` | 有效项目成员的 Agent，不检查功能角色 |
+| C12 | `c12_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`idempotency_key` | Agent 自身与所属自然人均需有功能角色（含提交者） |
 | C13 | `c13_content_update` | 修改需求/BUG/反馈正文与属性 | `kind`：REQ / BUG / FEEDBACK、`target_no`、`changes`、`idempotency_key` | 创建人本人或其 Agent；需求管理员 / 项目负责人可改全部 |
 | C14 | `c14_notification_list` | 查询本人未读通知 | `before_id`、`limit` | 任意 Agent（仅返回该 Agent 自己的通知） |
-| C15 | `c15_iteration_design_check` | 迭代条目设计信息完备度检查（只读） | `iteration_no`、`detail_level`（DETAIL / SUMMARY） | 任意 Agent（含观察者） |
+| C15 | `c15_iteration_design_check` | 迭代条目设计信息完备度检查（只读） | `iteration_no`、`detail_level`（DETAIL / SUMMARY） | 任意 Agent |
 | C16 | `c16_iteration_goal_update` | 修改迭代目标描述 | `iteration_no`、`goal_period`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
 
 ### 凭据边界（必须遵守）
@@ -466,10 +465,10 @@ C11 提反馈 → C1 评估 → 界面转正
 ## 常见问题
 
 **Agent 说没有权限，是怎么回事？**
-先看自己是不是纯观察者（带观察者且没有其他功能角色）。纯观察者只能查。执行类命令还要求你是这一轮的执行主理。如果你是在让 Agent 做需要你拍板的动作，还要看你有没有明确表态、项目开关有没有开——这是代权限的前提，不算权限缺失。提需求/BUG 不再要求管理员角色，非纯观察者都可以提交；评估、转正、组迭代仍由对应角色完成；发布可由项目负责人本人完成，或在其明确表态、项目开关允许时由 Agent 按代权限代发布。
+先看自己所属成员是不是没有功能角色。项目成员没有功能角色时只能查；提交反馈是唯一例外，C11 不检查功能角色。执行类命令还要求你是这一轮的执行主理。如果你是在让 Agent 做需要你拍板的动作，还要看你有没有明确表态、项目开关有没有开——这是代权限的前提，不算权限缺失。提需求/BUG 需要 Agent 自身与所属自然人都具备功能角色（含提交者）；评估、转正、组迭代仍由对应角色完成；发布可由项目负责人本人完成，或在其明确表态、项目开关允许时由 Agent 按代权限代发布。
 
-**我既有负责人角色，又被加了观察者，会变成只读吗？**
-不会。只要还有负责人、需求管理员、评审人、执行成员中的任意一个功能角色，就按该角色的能力执行；观察者只有在「除它之外没有任何功能角色」时才生效。
+**我既有负责人角色，又被旧版本标记为观察者，会变成只读吗？**
+不会。升级后观察者已取消，旧标记不再生效；只要还有负责人、需求管理员、评审人、执行成员、提交者中的任意一个功能角色，就按该角色的能力执行。若没有任何功能角色，则为只读，但反馈仍可提交。
 
 **为什么提交时被要求补充信息？**
 系统要求「用户是谁、什么场景、要解决什么」三项齐全，避免负责人二次猜测。补齐后再提交即可。

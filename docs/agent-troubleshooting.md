@@ -101,7 +101,7 @@
 | --- | --- | --- | --- |
 | `UNAUTHENTICATED` | 凭证缺失、格式不对或已失效 | token 不完整、Agent 停用、密钥已轮换 | 用同一 token 调 `GET /commands/c8`；核对是否 `client_id.secret` 整串、Agent 是否启用 |
 | `NOT_MEMBER_OF_PROJECT` | 凭证对不上项目，或负责人不是本项目成员 | 负责人未加入项目、跨项目使用凭证 | 看 `C8` 回显的项目标识；在「自然人成员」确认负责人状态 |
-| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；观察者调 `C11`；非需求管理员/项目管理员调 `C12`；非项目负责人的 Agent 调 `C4 RELEASE` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；提交需求/BUG 换有权限的 Agent，普通成员先走 `C11` 反馈；发布需项目负责人角色及其名下 Agent |
+| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；无功能角色成员调 `C12`；Agent 或所属自然人任一方无功能角色调 `C12`；非项目负责人的 Agent 调 `C4 RELEASE` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；C11 反馈提交不检查功能角色，C12 需求/BUG 需 Agent 与所属自然人均有功能角色（含提交者）；发布需项目负责人角色及其名下 Agent |
 | `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C4 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
 | `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C8` 回显的项目；不要跨项目复用编号 |
 | `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C16 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C11/C12/C13 代提交 |

@@ -16,8 +16,8 @@ from .config import SESSION_TTL_HOURS
 from .constants import (
     ROLE_ADMIN,
     ROLE_AGENT,
+    ROLE_CONTRIBUTOR,
     ROLE_EXECUTOR,
-    ROLE_OBSERVER,
     ROLE_REQUIREMENT_ADMIN,
     ROLE_REVIEWER,
 )
@@ -158,8 +158,10 @@ def resolve_principal(conn: sqlite3.Connection, token: str, project_key: str | N
                 "LEFT JOIN accounts a ON a.id = m.account_id WHERE m.id = ?",
                 (row["owner_member_id"],),
             ).fetchone()
-            # 所属自然人被停用或移出项目时，其 Agent 凭据同步失效。
-            if not owner or not owner["active"] or (owner["account_id"] and not owner["account_active"]):
+            # 所属自然人被停用、移出项目或与 Agent 不在同一项目时，其 Agent 凭据同步失效。
+            if (not owner or not owner["active"] or owner["removed_at"]
+                    or int(owner["project_id"]) != int(row["project_id"])
+                    or (owner["account_id"] and not owner["account_active"])):
                 raise ApiError("AGENT_OWNER_INACTIVE", "所属自然人已停用或移出项目，Agent 凭据同步失效", 403)
             owner_roles = tuple(load_json(owner["roles"], []))
         return Principal(member=row, project=project, is_agent=True, owner_roles=owner_roles)
@@ -261,27 +263,32 @@ def require_super_admin(p: SystemPrincipal) -> None:
         raise ApiError("FORBIDDEN", "该操作仅限超级管理员", 403, {"required_role": "super_admin"})
 
 
-FUNCTIONAL_ROLES = frozenset({ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR})
+FUNCTIONAL_ROLES = frozenset({ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR,
+                              ROLE_CONTRIBUTOR})
 
 
-def observer_only(roles) -> bool:
-    """纯观察者：角色集合含 observer 且没有任何功能/管理角色。
+def has_functional_role(roles) -> bool:
+    """是否具备任一功能角色。
 
-    叠加 observer 不剥夺既有的负责人、需求管理员、评审人、执行成员能力。
+    「提交者」属于功能角色：可提交反馈与需求/BUG，并可编辑自己创建的内容。
+    无功能角色的项目成员只读。
     """
-    values = set(roles)
-    return ROLE_OBSERVER in values and not (values & FUNCTIONAL_ROLES)
+    return bool(set(roles) & FUNCTIONAL_ROLES)
 
 
-def is_observer(p: Principal) -> bool:
-    """纯观察者只读；任一显式功能角色优先于 observer。
+def is_read_only(p: Principal) -> bool:
+    """项目成员没有功能角色即只读；Agent 以自身与所属自然人的角色交集为准。"""
+    return not has_functional_role(p.roles)
 
-    Agent 以自身获授角色（已与所属自然人交集）为准；当所属自然人被设为纯观察者时，
-    Agent 同样只读，避免通过负责人身份绕过观察者限制。
-    """
-    if observer_only(p.roles):
-        return True
-    return p.is_agent and observer_only(p.owner_roles)
+
+def require_write_access(p: Principal, message: str | None = None) -> None:
+    if is_read_only(p):
+        raise ApiError(
+            "FORBIDDEN",
+            message or "项目成员无功能角色，仅可查看；如需提交需求/BUG，请联系项目负责人分配功能角色（含提交者）",
+            403,
+            {"required_role": "功能角色（含提交者）"},
+        )
 
 
 @dataclass
@@ -356,12 +363,7 @@ def require_project(p: Principal, project_key: str) -> None:
 
 
 def can_evaluate(p: Principal) -> bool:
-    return not is_observer(p)
-
-
-def require_not_observer(p: Principal) -> None:
-    if is_observer(p):
-        raise ApiError("FORBIDDEN", "观察者只读，不能写入", 403, {"required_role": "非观察者"})
+    return not is_read_only(p)
 
 
 def require_human(p: Principal) -> None:
@@ -370,7 +372,7 @@ def require_human(p: Principal) -> None:
 
 
 def require_role(p: Principal, *roles: str, allow_admin: bool = True) -> None:
-    require_not_observer(p)
+    require_write_access(p)
     if allow_admin and p.is_admin:
         return
     if any(p.has_authority(r) for r in roles):
@@ -384,31 +386,31 @@ def require_human_role(p: Principal, *roles: str) -> None:
 
 
 def can_promote(p: Principal) -> bool:
-    """反馈转正属于管理动作：仅负责人或需求管理员可以执行，零角色成员不可。"""
-    return (not p.is_agent) and not is_observer(p) and (p.is_admin or p.has_authority(ROLE_REQUIREMENT_ADMIN))
+    """反馈转正属于管理动作：仅负责人或需求管理员可以执行，无功能角色成员不可。"""
+    return (not p.is_agent) and (not is_read_only(p)) and (p.is_admin or p.has_authority(ROLE_REQUIREMENT_ADMIN))
 
 
 def can_create_iteration(p: Principal) -> bool:
-    if is_observer(p):
+    if is_read_only(p):
         return False
     return p.has(ROLE_EXECUTOR) or p.has_authority(ROLE_ADMIN) or p.has_authority(ROLE_REQUIREMENT_ADMIN)
 
 
 def can_review(p: Principal) -> bool:
-    return (not is_observer(p)) and (p.is_admin or p.has(ROLE_REVIEWER))
+    return (not is_read_only(p)) and (p.is_admin or p.has(ROLE_REVIEWER))
 
 
 def can_take(p: Principal) -> bool:
-    return (not is_observer(p)) and (p.is_admin or p.has(ROLE_EXECUTOR))
+    return (not is_read_only(p)) and (p.is_admin or p.has(ROLE_EXECUTOR))
 
 
 def can_manage_project(p: Principal) -> bool:
-    """项目负责人拥有本项目最大管理权；角色集合里叠加 observer 不削弱其管理权。"""
+    """项目负责人拥有本项目最大管理权；角色集合里叠加历史只读标记不削弱其管理权。"""
     return p.is_admin
 
 
 def can_submit_iteration_item(p: Principal) -> bool:
-    return not is_observer(p)
+    return not is_read_only(p)
 
 
 def member_summary(conn: sqlite3.Connection, member_id: int | None) -> dict | None:

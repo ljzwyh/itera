@@ -14,10 +14,10 @@ from ..auth import (
     current_principal,
     current_submitter,
     entry_channel,
-    observer_only,
-    require_not_observer,
+    has_functional_role,
     require_project,
     require_role,
+    require_write_access,
 )
 from ..common import PAGE_SIZE_DEFAULT, ApiError, page_meta, page_params
 from ..constants import (
@@ -86,12 +86,10 @@ def list_feedback(project_key: str, status: str | None = None, q: str | None = N
 def create_feedback(project_key: str, payload: dict, request: Request,
                     principal: Submitter = Depends(current_submitter),
                     conn: sqlite3.Connection = Depends(get_db)):
-    """开放项目允许已登录的非成员账号提交；内容记录提交人账号。"""
+    """反馈提交不受角色限制：项目成员无论有无功能角色均可提交；开放项目下非成员账号也可提交。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
                        {"use": ["C1–C14", "/commands/*", "/mcp"]})
-    if principal.member and observer_only(principal.roles):
-        raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
     source = "MEMBER" if principal.member else "ACCOUNT"
     extra = {"submitter_account_id": principal.account_id}
     if principal.account:
@@ -126,7 +124,7 @@ def change_feedback_status(feedback_no: str, payload: dict,
                            conn: sqlite3.Connection = Depends(get_db)):
     fb = get_feedback(conn, principal.project_id, feedback_no)
     _check_object_project(principal, fb["project_id"])
-    require_not_observer(principal)
+    require_write_access(principal)
     fb = pools.transition_feedback(conn, principal, fb, str(payload.get("status") or ""))
     return _ok(feedback_row(conn, fb))
 
@@ -136,7 +134,7 @@ def evaluate_feedback(feedback_no: str, payload: dict,
                       principal: Principal = Depends(current_principal),
                       conn: sqlite3.Connection = Depends(get_db)):
     if not can_evaluate(principal):
-        raise ApiError("FORBIDDEN", "观察者不能评估", 403)
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，不能评估", 403)
     data = pools.evaluate(conn, principal, "feedback", feedback_no, payload.get("evaluation") or {})
     return _ok({"evaluations": data})
 
@@ -222,13 +220,21 @@ def list_work_items(project_key: str, status: str | None = None, type: str | Non
 def create_work_item(project_key: str, payload: dict, request: Request,
                      principal: Submitter = Depends(current_submitter),
                      conn: sqlite3.Connection = Depends(get_db)):
-    """零角色成员与非成员（开放项目）都可提交需求/BUG；提交权不等于管理权。"""
+    """需求/BUG 仅限有效项目成员且具备功能角色（含提交者）；非成员一律拒绝。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
                        {"use": ["C1–C14", "/commands/*", "/mcp"]})
-    if principal.member and observer_only(principal.roles):
-        raise ApiError("FORBIDDEN", "观察者只读，不能提交", 403)
-    source = "MEMBER" if principal.member else "ACCOUNT"
+    if not principal.member:
+        raise ApiError("NOT_MEMBER_OF_PROJECT", "只有项目成员可以提交需求/BUG", 403,
+                       {"project_key": project_key})
+    if not has_functional_role(principal.roles):
+        raise ApiError(
+            "FORBIDDEN",
+            "项目成员无功能角色，仅可查看；如需提交需求/BUG，请联系项目负责人分配功能角色（含提交者）",
+            403,
+            {"required_role": "功能角色（含提交者）"},
+        )
+    source = "MEMBER"
     identity = submit_identity(principal, entry_channel(request, principal))
     item = pools.create_work_item(conn, principal.project, principal, payload, source=source,
                                   submitter_account_id=principal.account_id, identity=identity)
@@ -329,7 +335,7 @@ def evaluate_work_item(item_no: str, payload: dict,
                        principal: Principal = Depends(current_principal),
                        conn: sqlite3.Connection = Depends(get_db)):
     if not can_evaluate(principal):
-        raise ApiError("FORBIDDEN", "观察者不能评估", 403)
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，不能评估", 403)
     data = pools.evaluate(conn, principal, "work_item", item_no, payload.get("evaluation") or {})
     return _ok({"evaluations": data})
 
@@ -370,5 +376,5 @@ def meta(project_key: str, principal: Principal = Depends(current_principal),
         "reject_types": REJECT_TYPES,
         "feedback_statuses": FEEDBACK_STATUS_LABELS,
         "item_statuses": ITEM_STATUS_LABELS,
-        "roles": ["project_admin", "requirement_admin", "reviewer", "executor", "observer"],
+        "roles": ["project_admin", "requirement_admin", "reviewer", "executor", "contributor"],
     })

@@ -11,7 +11,7 @@ from ..auth import (
     can_manage_project,
     current_principal,
     require_human,
-    require_not_observer,
+    require_write_access,
     require_project,
 )
 from ..common import ApiError
@@ -40,7 +40,7 @@ def create_memory(project_key: str, payload: dict,
                   conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
     require_human(principal)
-    require_not_observer(principal)
+    require_write_access(principal)
     return _ok(memory.propose(conn, principal, payload))
 
 

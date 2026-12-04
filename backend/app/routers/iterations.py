@@ -12,9 +12,8 @@ from ..auth import (
     can_take,
     current_principal,
     entry_channel,
-    is_observer,
     require_human,
-    require_not_observer,
+    require_write_access,
     require_project,
     require_role,
 )
@@ -54,7 +53,8 @@ def list_iterations(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_
     for row in rows:
         data = iteration_row(conn, row, with_items=False)
         data["available_actions"] = available_actions(principal, data)
-        data["takeable"] = data["status"] == "APPROVED" and not running
+        data["takeable"] = (data["status"] == "APPROVED" and not running
+                            and can_take(principal))
         items.append(data)
     return _ok({**page_meta(total, page, size), "items": items})
 
@@ -121,7 +121,7 @@ def update_goal(iteration_no: str, payload: dict,
 def submit_review(iteration_no: str, payload: dict | None = None,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     iteration = iterations.submit_review(conn, principal, iteration)
     data = iteration_row(conn, iteration)
@@ -169,7 +169,7 @@ def switch_stage(iteration_no: str, payload: dict,
 def update_progress(iteration_no: str, payload: dict,
                     principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     result = iterations.update_progress(conn, principal, iteration, payload.get("text") or "")
     result["available_actions"] = available_actions(principal, iteration_row(conn, get_iteration(
@@ -214,7 +214,7 @@ def add_iteration_report_revision(iteration_no: str, payload: dict,
                                   principal: Principal = Depends(current_principal),
                                   conn: sqlite3.Connection = Depends(get_db)):
     require_human(principal)
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     return _ok(iterations.append_report_revision(conn, principal, iteration, payload))
 
@@ -224,7 +224,7 @@ def submit_report(iteration_no: str, payload: dict,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     """执行侧提交完成报告草稿：不改状态，等待责任主理确认。"""
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     iteration = iterations.submit_completion_report(conn, principal, iteration, payload)
     data = iteration_row(conn, iteration)
@@ -312,7 +312,7 @@ def add_item(iteration_no: str, payload: dict,
              principal: Principal = Depends(current_principal),
              conn: sqlite3.Connection = Depends(get_db)):
     require_human(principal)
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     item = iterations.add_iteration_item(conn, principal, iteration, payload)
     return _ok(work_item_row(conn, item))
@@ -322,7 +322,7 @@ def add_item(iteration_no: str, payload: dict,
 def add_pool_items(iteration_no: str, payload: dict,
                    principal: Principal = Depends(current_principal),
                    conn: sqlite3.Connection = Depends(get_db)):
-    require_not_observer(principal)
+    require_write_access(principal)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     iteration = iterations.add_items_to_iteration(conn, principal, iteration, payload.get("item_nos") or [])
     data = iteration_row(conn, iteration)
@@ -335,6 +335,6 @@ def remove_item(iteration_no: str, item_no: str,
                 principal: Principal = Depends(current_principal),
                 conn: sqlite3.Connection = Depends(get_db)):
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    require_not_observer(principal)
+    require_write_access(principal)
     item = iterations.remove_iteration_item(conn, principal, iteration, item_no)
     return _ok(work_item_row(conn, item))

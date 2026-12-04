@@ -8,6 +8,7 @@ from typing import Iterable
 
 from .common import ApiError, dump_json, load_json, utcnow
 from .constants import (
+    LEGACY_READONLY_ROLES,
     OPEN_ITERATION_STATUSES,
     ROLE_ADMIN,
     ROLE_REQUIREMENT_ADMIN,
@@ -191,14 +192,15 @@ def _agent_exit_snapshot(conn: sqlite3.Connection, human_member_id: int) -> list
     ).fetchall()
     result = []
     for row in rows:
-        stored = load_json(row["roles"], [])
+        stored = [r for r in load_json(row["roles"], []) if r not in LEGACY_READONLY_ROLES]
         result.append({
             "member_id": int(row["id"]),
             "name": row["name"],
             "client_id": row["client_id"],
             "created_at": row["created_at"],
             "roles": stored,
-            "effective_roles": [r for r in stored if r == "agent_member" or r in owner_roles],
+            "effective_roles": [r for r in stored
+                                if r == "agent_member" or r in owner_roles],
         })
     return result
 
@@ -233,11 +235,12 @@ def effective_member_roles(conn: sqlite3.Connection, member_id: int | None) -> l
     row = conn.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
     if not row:
         return []
-    stored = load_json(row["roles"], [])
+    stored = [r for r in load_json(row["roles"], []) if r not in LEGACY_READONLY_ROLES]
     if row["kind"] != "agent" or not row["owner_member_id"]:
         return stored
     owner = conn.execute("SELECT roles FROM members WHERE id = ?", (row["owner_member_id"],)).fetchone()
-    owner_roles = load_json(owner["roles"], []) if owner else []
+    owner_roles = [r for r in (load_json(owner["roles"], []) if owner else [])
+                   if r not in LEGACY_READONLY_ROLES]
     return [r for r in stored if r == "agent_member" or r in owner_roles]
 
 

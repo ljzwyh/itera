@@ -14,7 +14,7 @@ from collections import defaultdict
 
 from fastapi import APIRouter, Depends
 
-from ..auth import Principal, current_principal, is_observer
+from ..auth import Principal, can_take, current_principal, has_functional_role, is_read_only
 from ..common import ApiError, dump_json, load_json, utcnow
 from ..config import (
     AGENT_CONCURRENCY,
@@ -67,10 +67,11 @@ def _require_agent_role(principal: Principal, *roles: str) -> None:
     raise ApiError("FORBIDDEN", "Agent 缺少执行该命令的角色", 403, {"required_role": list(roles)})
 
 
-def _reject_observer_agent(principal: Principal) -> None:
-    # 只有纯观察者（含 observer 且无任何功能角色）会被拒绝；显式执行/管理角色优先。
-    if is_observer(principal):
-        raise ApiError("FORBIDDEN", "观察者只读，不能执行该命令", 403, {"required_role": "非观察者"})
+def _reject_read_only_agent(principal: Principal) -> None:
+    # 项目成员无功能角色即只读；反馈提交（C11）是唯一例外，不经过此判定。
+    if is_read_only(principal):
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，仅可查看，不能执行该命令", 403,
+                       {"required_role": "功能角色（含提交者）"})
 
 
 def _idem(conn: sqlite3.Connection, principal: Principal, scope: str, key: str, fn):
@@ -142,7 +143,7 @@ def _like(term: str) -> str:
 async def c1(payload: dict, principal: Principal = Depends(current_principal),
              conn: sqlite3.Connection = Depends(get_db)):
     _require_agent(principal)
-    _reject_observer_agent(principal)
+    _reject_read_only_agent(principal)
 
     def run():
         items = payload.get("items")
@@ -170,7 +171,7 @@ async def c1(payload: dict, principal: Principal = Depends(current_principal),
 async def c2(payload: dict, principal: Principal = Depends(current_principal),
              conn: sqlite3.Connection = Depends(get_db)):
     _require_agent(principal)
-    _reject_observer_agent(principal)
+    _reject_read_only_agent(principal)
 
     def run():
         items = payload.get("items")
@@ -232,7 +233,8 @@ def c4_list(principal: Principal = Depends(current_principal), conn: sqlite3.Con
     for row in rows:
         data = iteration_row(conn, row, with_items=False)
         data["status_label"] = ITERATION_STATUS_LABELS.get(row["status"], row["status"])
-        data["takeable"] = row["status"] == "APPROVED" and not running
+        data["takeable"] = (row["status"] == "APPROVED" and not running
+                            and can_take(principal))
         data["is_executor"] = row["executor_member_id"] == principal.member_id
         items.append(data)
     brief = (f"当前项目活跃迭代 {len(items)} 个；同一时间只允许一个执行中迭代"
@@ -496,7 +498,7 @@ async def c7(payload: dict, principal: Principal = Depends(current_principal),
                     "memories": result["items"], "counts": result["counts"],
                     "pending_count": result["pending_count"], "total": result["total"],
                     "has_more": result["has_more"]})
-    _reject_observer_agent(principal)
+    _reject_read_only_agent(principal)
 
     if action == "PROPOSE":
         def run():
@@ -692,7 +694,7 @@ def c10(item_no: str | None = None, type: str | None = None, status: str | None 
 async def c11(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
     _require_agent(principal)
-    _reject_observer_agent(principal)
+    # 反馈提交不受功能角色限制：有效成员 Agent 即可，无需为 Agent 分配功能角色。
 
     def run():
         row, owner = pools.agent_submit_feedback(conn, principal.project, principal, payload)
@@ -717,8 +719,14 @@ async def c11(payload: dict, principal: Principal = Depends(current_principal),
 async def c12(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
     _require_agent(principal)
-    _reject_observer_agent(principal)
-    # 提交需求/BUG 属于成员的基础提交权：零角色成员同样可以提交，不再按管理角色设限。
+    # 需求/BUG 提交要求 Agent 自身与所属自然人均具备功能角色（含提交者），人机权限取交集。
+    if not has_functional_role(principal.roles):
+        raise ApiError(
+            "FORBIDDEN",
+            "项目成员无功能角色，仅可查看；如需提交需求/BUG，请联系项目负责人分配功能角色（含提交者）",
+            403,
+            {"required_role": "功能角色（含提交者）"},
+        )
 
     def run():
         item, owner = pools.agent_submit_work_item(conn, principal.project, principal, payload)
@@ -754,7 +762,7 @@ async def c13(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
     """C13 修改能力：代自然人修改需求/BUG/反馈内容与属性，按白名单字段生成版本并留痕。"""
     _require_agent(principal)
-    _reject_observer_agent(principal)
+    _reject_read_only_agent(principal)
 
     def run():
         kind = str(payload.get("kind") or payload.get("target") or "").strip().upper()
@@ -1103,7 +1111,8 @@ def command_help(principal: Principal = Depends(current_principal)):
                 "body": {"title": "...", "description": "...", "user_role": "用户是谁",
                          "scenario": "什么场景", "expectation": "要解决什么",
                          "contact": "可选", "idempotency_key": "..."},
-                "说明": "来源记为 Agent 与其所属自然人；三要素缺失返回 MISSING_FIELDS 中文清单。"},
+                "说明": ("任何有效项目成员的 Agent 均可提交，不检查功能角色；来源记为 Agent 与其所属自然人；"
+                         "三要素缺失返回 MISSING_FIELDS 中文清单。")},
         "C12": {"name": "需求/BUG 代提交", "method": "POST", "path": "/commands/c12/workitems",
                 "body": {"type": "REQ|BUG", "title": "...", "description": "...", "user_role": "...",
                          "scenario": "...", "expectation": "...", "domain": "可选", "acceptance": "可选",
@@ -1111,7 +1120,7 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "importance": False, "urgency": False,
                          "images": [{"filename": "x.png", "content_base64": "..."}],
                          "idempotency_key": "..."},
-                "说明": "仅需求管理员或项目管理员；图片规则与 C5 一致。"},
+                "说明": "需 Agent 自身与所属自然人均具备功能角色（含提交者）；图片规则与 C5 一致。"},
         "C13": {"name": "修改条目内容", "method": "POST", "path": "/commands/c13",
                 "body": {"kind": "REQ|BUG|FEEDBACK", "target_no": "REQ-XXX-0001",
                          "changes": {"title": "可选", "description": "可选", "acceptance": "可选",

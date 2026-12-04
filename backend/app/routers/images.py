@@ -13,7 +13,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import FileResponse
 
-from ..auth import Principal, current_principal, require_not_observer, require_project, resolve_principal
+from ..auth import Principal, current_principal, require_project, resolve_principal, require_write_access
 from ..common import ApiError
 from ..database import get_db
 from ..services import images as image_service
@@ -29,7 +29,7 @@ def _ok(data):
 def upload_image(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
                  conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
-    require_not_observer(principal)
+    require_write_access(principal)
     data = image_service.add_image(
         conn,
         principal.project_id,

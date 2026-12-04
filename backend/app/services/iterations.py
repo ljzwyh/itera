@@ -774,8 +774,8 @@ def _goal_locked_reason(iteration: sqlite3.Row) -> str | None:
 
 def can_edit_goal(principal, iteration: sqlite3.Row) -> bool:
     """按迭代状态收敛权限：草案/待评审允许创建者与项目管理角色，已通过/执行中仅项目管理角色。"""
-    from ..auth import is_observer
-    if is_observer(principal) or _goal_locked_reason(iteration):
+    from ..auth import is_read_only
+    if is_read_only(principal) or _goal_locked_reason(iteration):
         return False
     status = iteration["status"]
     if status in ("DRAFT", "PENDING_REVIEW"):

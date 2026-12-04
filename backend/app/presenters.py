@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .auth import Principal, is_observer, member_summary
+from .auth import Principal, is_read_only, member_summary
 from .common import load_json
 from .constants import (
     CHANNEL_LABELS,
@@ -14,6 +14,7 @@ from .constants import (
     ITEM_STATUS_LABELS,
     ITEM_TYPE_LABELS,
     ITERATION_STATUS_LABELS,
+    LEGACY_READONLY_ROLES,
     PRIORITY_BY_QUADRANT,
     QUADRANT_LABELS,
     REASON_LABELS,
@@ -373,12 +374,13 @@ def member_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     data = member_summary(conn, row["id"]) or {}
     data["active"] = bool(row["active"])
     data["client_id"] = row["client_id"]
-    stored = load_json(row["roles"], [])
+    stored = [r for r in load_json(row["roles"], []) if r not in LEGACY_READONLY_ROLES]
     data["stored_roles"] = stored
     if row["kind"] == "agent" and row["owner_member_id"]:
         # Agent 界面只显示当前生效的角色：自身角色 ∩ 所属自然人当前角色，失权后即时消失。
         owner = conn.execute("SELECT roles FROM members WHERE id = ?", (row["owner_member_id"],)).fetchone()
-        owner_roles = load_json(owner["roles"], []) if owner else []
+        owner_roles = [r for r in (load_json(owner["roles"], []) if owner else [])
+                       if r not in LEGACY_READONLY_ROLES]
         data["roles"] = [r for r in stored if r == "agent_member" or r in owner_roles]
     else:
         data["roles"] = stored
@@ -417,8 +419,9 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
         # 责任主理确认完成前都能新增条目或加入池内条目；加入后需重新提交完成报告。
         if (is_executor or is_owner) and not completion.get("confirmed_by"):
             actions.append("ADD_ITEMS")
-        actions.append("WRITE_PROGRESS")
-        actions.append("ADD_ITEM")
+        if not is_read_only(principal):
+            actions.append("WRITE_PROGRESS")
+            actions.append("ADD_ITEM")
     if status == "DEV_DONE" and principal.is_admin:
         actions.append("RELEASE")
     if (status in ("DEV_DONE", "RELEASED") and iteration.get("has_report")
@@ -426,7 +429,7 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
         actions.append("REVISE_REPORT")
     # 目标描述：草案/待评审允许创建者与项目管理角色；已通过/执行中仅项目管理角色。
     goal_locked = status in ("DEV_DONE", "RELEASED", "ABORTED") or bool(iteration.get("has_report"))
-    if not is_observer(principal) and not goal_locked:
+    if not is_read_only(principal) and not goal_locked:
         if status in ("DRAFT", "PENDING_REVIEW"):
             if is_creator or principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN):
                 actions.append("EDIT_GOAL")

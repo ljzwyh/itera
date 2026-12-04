@@ -7,12 +7,12 @@ ROLE_REQUIREMENT_ADMIN = "requirement_admin"
 ROLE_REVIEWER = "reviewer"
 ROLE_EXECUTOR = "executor"
 ROLE_AGENT = "agent_member"
-ROLE_OBSERVER = "observer"
+ROLE_CONTRIBUTOR = "contributor"
 
 # 项目角色全集、可授予 Agent 的角色（项目负责人身份固定给自然人，不授予 Agent）与系统级角色。
 ALL_PROJECT_ROLES = (ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR,
-                     ROLE_AGENT, ROLE_OBSERVER)
-AGENT_GRANTABLE_ROLES = (ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_OBSERVER)
+                     ROLE_AGENT, ROLE_CONTRIBUTOR)
+AGENT_GRANTABLE_ROLES = (ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_CONTRIBUTOR)
 SYSTEM_ROLES = ("super_admin", "sub_admin")
 
 ROLE_LABELS = {
@@ -21,8 +21,11 @@ ROLE_LABELS = {
     ROLE_REVIEWER: "评审人",
     ROLE_EXECUTOR: "执行成员",
     ROLE_AGENT: "Agent 成员",
-    ROLE_OBSERVER: "观察者",
+    ROLE_CONTRIBUTOR: "提交者",
 }
+
+# 历史数据兼容：升级前保存的 observer 值不再生效，读取时统一忽略。
+LEGACY_READONLY_ROLES = ("observer",)
 
 FEEDBACK_STATUS_LABELS = {
     "RECEIVED": "已接收",

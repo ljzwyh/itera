@@ -8,7 +8,7 @@ const ROLE_LABELS = {
   reviewer: '评审人',
   executor: '执行成员',
   agent_member: 'Agent 成员',
-  observer: '观察者',
+  contributor: '提交者',
 };
 
 /* 角色说明：按后端实际生效的权限撰写，面向非技术成员，用于分配角色时随选项展示。 */
@@ -17,7 +17,7 @@ const ROLE_HINTS = {
   requirement_admin: '负责需求侧：把反馈转正为需求或 BUG、结案反馈、关闭或合并条目，也能创建迭代并提交评审。',
   reviewer: '负责评审：迭代提交评审后，决定通过或驳回；也可以提交反馈与条目。',
   executor: '承接并执行迭代：接取迭代、推进阶段、提交进度与评审、确认研发完成。',
-  observer: '只读旁观：仅能查看，不能提交或修改任何内容；如果同时还拥有其他角色，观察者不会削弱那些角色的能力。',
+  contributor: '承接提交工作：提交反馈、提交需求/BUG，并可编辑自己创建的内容；不等同管理或执行权限。没有勾选任何功能角色的成员只读。',
 };
 
 const ITERATION_CLASS = {
@@ -588,15 +588,14 @@ function isAdmin() {
   return roles().includes('project_admin');
 }
 
-function isObserverOnly() {
+function isReadOnly() {
   const list = roles();
-  return list.includes('observer')
-    && !list.some((r) => ['project_admin', 'requirement_admin', 'reviewer', 'executor'].includes(r));
+  return !list.some((r) => ['project_admin', 'requirement_admin', 'reviewer', 'executor', 'contributor'].includes(r));
 }
 
 function canPromote() {
   const list = roles();
-  return !isObserverOnly() && (list.includes('project_admin') || list.includes('requirement_admin'));
+  return !isReadOnly() && (list.includes('project_admin') || list.includes('requirement_admin'));
 }
 
 function isSystemAdmin() {
@@ -1055,7 +1054,7 @@ async function viewDashboard() {
         <div class="empty-title">当前没有活跃迭代</div>
         <div style="margin-bottom:14px">可以从需求/BUG 池挑选条目，人工创建；也可以由 Agent 通过 C3 命令创建草案。</div>
         <div class="btn-row" style="justify-content:center">
-          <button class="btn primary" id="dash-create-iteration">创建迭代</button>
+          ${hasRole('executor', 'requirement_admin') ? '<button class="btn primary" id="dash-create-iteration">创建迭代</button>' : ''}
           <a class="btn" href="#/items">查看需求/BUG 池</a>
         </div>
       </div>
@@ -1309,7 +1308,7 @@ async function openFeedback(feedbackNo) {
   try {
     const fb = await api(`/api/feedback/${encodeURIComponent(feedbackNo)}`);
     const terminal = ['PROMOTED', 'CLOSED'].includes(fb.status);
-    const canWrite = !isArchived() && !isObserverOnly();
+    const canWrite = !isArchived() && !isReadOnly();
     const actions = [];
     if (!terminal && canWrite) {
       actions.push('<button class="btn" data-eval>写入评估</button>');
@@ -1550,7 +1549,7 @@ async function viewItems() {
       </div>
       <div class="filters">
         <input class="search" id="item-search" placeholder="搜索编号、标题或描述" value="${esc(itemFilter.q)}">
-        ${!isObserverOnly() && !isArchived() ? '<button class="btn primary" id="item-new">录入条目</button>' : ''}
+        ${!isReadOnly() && !isArchived() ? '<button class="btn primary" id="item-new">录入条目</button>' : ''}
       </div>
     </div>
     <div class="card">
@@ -1594,7 +1593,7 @@ async function openItem(itemNo) {
   try {
     const item = await api(`/api/work-items/${encodeURIComponent(itemNo)}`);
     const editable = Boolean(item.can_edit);
-    const canWrite = !isArchived() && !isObserverOnly();
+    const canWrite = !isArchived() && !isReadOnly();
     const canMerge = editable || (item.iteration_no && item.owner && item.owner.member_id === state.me.member_id);
     openModal({
       title: item.title,
@@ -1620,14 +1619,15 @@ async function openItem(itemNo) {
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">图片附件</div>${imageGalleryHtml(item.images, canWrite)}</div>
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(item.evaluations)}</div>`,
       footer: `<div class="left btn-row">
-        <button class="btn" data-eval>写入评估</button>
         <button class="btn" data-versions>版本历史</button>
+        ${canWrite ? '<button class="btn" data-eval>写入评估</button>' : ''}
         ${editable ? '<button class="btn" data-edit>编辑字段</button>' : ''}
         ${canMerge ? '<button class="btn" data-merge>标记重复</button>' : ''}
         ${editable && !['CLOSED', 'DONE'].includes(item.status) ? '<button class="btn danger" data-close-item>关闭条目</button>' : ''}
       </div><button class="btn ghost" data-close>关闭</button>`,
       onMount: (root) => {
-        $('[data-eval]', root).addEventListener('click', () => openEvaluationForm('work_item', item.item_no, () => openItem(item.item_no)));
+        const evalBtn = $('[data-eval]', root);
+        if (evalBtn) evalBtn.addEventListener('click', () => openEvaluationForm('work_item', item.item_no, () => openItem(item.item_no)));
         $('[data-versions]', root).addEventListener('click',
           () => openVersions('work-items', item.item_no, item.title, item.can_edit, () => openItem(item.item_no)));
         const editBtn = $('[data-edit]', root);
@@ -1818,59 +1818,8 @@ function openOpenFeedback(projectKey, projectName) {
   });
 }
 
-function openOpenItem(projectKey, projectName) {
-  openModal({
-    title: `提交需求 / BUG · ${projectName}`,
-    sub: '直接进入该项目的需求/BUG 池，来源记录为你的登录账号',
-    wide: true,
-    body: `<form class="form" id="oi-form">
-      <div class="form-row two">
-        <div class="form-row"><label>类型<span class="req">*</span></label><select id="oi-type"><option value="REQ">需求</option><option value="BUG">缺陷</option></select></div>
-        <div class="form-row"><label>功能域<span class="req">*</span></label><input type="text" id="oi-domain"></div>
-      </div>
-      <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="oi-title"></div>
-      <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="oi-description"></textarea></div>
-      <div class="form-row three">
-        <div class="form-row"><label>影响面</label><select id="oi-impact"><option value="SOME">部分用户</option><option value="MOST">多数用户</option><option value="ALL">全部用户</option><option value="SINGLE">单个用户</option></select></div>
-        <div class="form-row"><label>严重度</label><select id="oi-severity"><option value="MEDIUM">一般</option><option value="HIGH">严重</option><option value="BLOCKER">阻断</option><option value="LOW">轻微</option></select></div>
-        <div class="form-row"><label>标签</label><div style="display:flex;gap:12px;padding-top:7px"><label class="check"><input type="checkbox" id="oi-important">重要</label><label class="check"><input type="checkbox" id="oi-urgent">紧急</label></div></div>
-      </div>
-      <div class="form-row"><label>验收口径</label><textarea id="oi-acceptance" placeholder="可选，由需求管理员后续补齐"></textarea></div>
-      <div class="form-error" id="oi-error" style="display:none"></div>
-    </form>`,
-    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="oi-save">提交</button>',
-    onMount: (root) => {
-      $('#oi-save', root).addEventListener('click', async () => {
-        const errorBox = $('#oi-error', root);
-        errorBox.style.display = 'none';
-        const body = {
-          type: $('#oi-type', root).value,
-          domain: $('#oi-domain', root).value.trim(),
-          title: $('#oi-title', root).value.trim(),
-          description: $('#oi-description', root).value.trim(),
-          impact: $('#oi-impact', root).value,
-          severity: $('#oi-severity', root).value,
-          importance: $('#oi-important', root).checked,
-          urgency: $('#oi-urgent', root).checked,
-          acceptance: $('#oi-acceptance', root).value.trim(),
-        };
-        if (!body.title || !body.description) return toast('标题与描述必填', 'error');
-        try {
-          const item = await api(`/api/projects/${encodeURIComponent(projectKey)}/work-items`, { method: 'POST', body });
-          closeModal();
-          toast(`已提交 ${item.item_no}`, 'success');
-          await refreshAfterWrite();
-        } catch (err) {
-          errorBox.textContent = err.message;
-          errorBox.style.display = 'block';
-        }
-      });
-    },
-  });
-}
-
 async function viewOpenProjects() {
-  setPage('公共反馈项目', '这些项目开放了提交入口：任意已登录账号都可提交反馈与需求/BUG');
+  setPage('公共反馈项目', '这些项目开放了提交入口：任意已登录账号都可提交反馈');
   const projects = await api('/api/projects/open');
   $('#view').innerHTML = `
     <div class="card">
@@ -1883,7 +1832,6 @@ async function viewOpenProjects() {
           <td>${p.is_member ? badge('已加入', 'green') : badge('非成员', 'gray')}</td>
           <td class="nowrap">
             <button class="btn sm" data-open-feedback="${esc(p.project_key)}">提交反馈</button>
-            <button class="btn sm ghost" data-open-item="${esc(p.project_key)}">提交需求/BUG</button>
           </td>
         </tr>`).join('')}</tbody>
       </table></div>` : empty('暂无开放项目', '项目在「成员与设置」中改为开放后，会出现在这里。')}</div>
@@ -1891,10 +1839,6 @@ async function viewOpenProjects() {
   $$('[data-open-feedback]').forEach((el) => el.addEventListener('click', () => {
     const project = projects.find((p) => p.project_key === el.dataset.openFeedback);
     if (project) openOpenFeedback(project.project_key, project.name);
-  }));
-  $$('[data-open-item]').forEach((el) => el.addEventListener('click', () => {
-    const project = projects.find((p) => p.project_key === el.dataset.openItem);
-    if (project) openOpenItem(project.project_key, project.name);
   }));
 }
 
@@ -1990,7 +1934,7 @@ async function viewIterations() {
       <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
         <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
           ${['DEV_DONE', 'RELEASED'].includes(row.status) ? `<div class="cell-sub">${row.has_report ? badge('已附报告', 'green') : badge('未附报告', 'gray')}</div>` : ''}</td>
-        <td>${iterationBadge(row)}${row.status === 'APPROVED' ? (row.takeable ? ` <span title="已评审通过，可接取执行">${badge('可接取', 'green')}</span>` : ` ${badge('等待执行名额', 'amber')}`) : ''}${(row.availability || []).length ? `<div style="margin-top:6px" title="${esc(row.availability.map((w) => `${w.name}：${w.reason}`).join('；'))}">${badge('执行主理不可用（仅提示）', 'amber')}</div>` : ''}</td>
+        <td>${iterationBadge(row)}${row.status === 'APPROVED' ? (row.takeable ? ` <span title="已评审通过，可接取执行">${badge('可接取', 'green')}</span>` : (hasRole('executor') ? ` ${badge('等待执行名额', 'amber')}` : '')) : ''}${(row.availability || []).length ? `<div style="margin-top:6px" title="${esc(row.availability.map((w) => `${w.name}：${w.reason}`).join('；'))}">${badge('执行主理不可用（仅提示）', 'amber')}</div>` : ''}</td>
         <td>${row.counts.total}</td>
         <td>${executorCell(row)}</td>
         <td>${(() => { const rb = (row.review && row.review.reviewed_by) || row.reviewer; return rb ? `${esc(rb.name)}${row.review && row.review.at ? `<div class="cell-sub">${fmtTime(row.review.at)}</div>` : ''}` : '—'; })()}</td>
@@ -2141,11 +2085,11 @@ async function viewIterationDetail(iterationNo) {
   // 条目级动作归属「迭代条目」区域，不放在迭代级操作区
   const itemActions = [];
   if (actions.includes('ADD_ITEMS')) itemActions.push(`<button class="btn sm" data-add-items>${it.status === 'IN_EXECUTION' ? '加入池内条目' : '添加条目'}</button>`);
-  if (it.status === 'IN_EXECUTION') itemActions.push(`<a class="btn sm" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">成员登记条目</a>`);
+  if (it.status === 'IN_EXECUTION' && !isReadOnly()) itemActions.push(`<a class="btn sm" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">成员登记条目</a>`);
 
   const releaseNote = it.release_note && it.release_note.content;
   const canReviseReport = actions.includes('REVISE_REPORT');
-  const canWrite = !isArchived() && !isObserverOnly();
+  const canWrite = !isArchived() && !isReadOnly();
   const memReview = it.memory_review || { status: 'PENDING', status_label: '待评估', last_review: null, pending_count: 0 };
   const memReviewClass = memReview.status === 'UPDATED' ? 'green' : memReview.status === 'SKIPPED' ? 'gray' : 'amber';
   const showMemReview = ['DEV_DONE', 'RELEASED'].includes(it.status) || !!memReview.last_review;
@@ -2271,10 +2215,10 @@ async function viewIterationDetail(iterationNo) {
           ${confirmBlockedHint}
         </div>
       </div>
-      ${it.status === 'IN_EXECUTION' ? `<div class="card-body it-progress">
+      ${it.status === 'IN_EXECUTION' && !isReadOnly() ? `<div class="card-body it-progress">
         <div class="grid cols-2">
           <div>
-            <div class="hint" style="margin-bottom:5px">一句话进展（任何人可写，覆盖上一句）</div>
+            <div class="hint" style="margin-bottom:5px">一句话进展（由执行主理维护，覆盖上一句）</div>
             <div class="progress-form">
               <input type="text" id="progress-input" maxlength="200" value="${esc(it.progress.text || '')}" placeholder="例如：主链路开发完成，联调自测中">
               <button class="btn primary" id="progress-save">保存</button>
@@ -2939,7 +2883,8 @@ async function viewIterationFeedback(iterationNo) {
   setPage('迭代反馈', `${it.iteration_no} · 成员在迭代内登记 BUG 或需求变更`);
   const extras = (it.items || []).filter((item) => item.is_extra);
   const pool = it.unassigned_pool || [];
-  const open = it.status === 'IN_EXECUTION' && !(it.completion && it.completion.confirmed_at);
+  const openBase = it.status === 'IN_EXECUTION' && !(it.completion && it.completion.confirmed_at);
+  const open = openBase && !isReadOnly();
   $('#view').innerHTML = `
     <div class="card">
       <div class="card-head"><div><div class="card-title">${esc(it.iteration_no)} · 迭代条目登记</div><div class="card-sub">池内创建后加入本轮；池中已有条目可直接加入，避免重复登记</div></div><a class="btn sm ghost" href="#/iterations/${encodeURIComponent(it.iteration_no)}">返回迭代</a></div>
@@ -2955,7 +2900,7 @@ async function viewIterationFeedback(iterationNo) {
           <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="if-description" placeholder="现象、影响与期望结果"></textarea></div>
           <div class="form-row"><label>验收口径</label><textarea id="if-acceptance" placeholder="可选，但建议写明可判定的标准"></textarea></div>
           <div class="btn-row"><button class="btn primary" type="submit">创建并加入本轮</button></div>
-        </form>` : `<div class="notice warn">${(it.availability || []).length ? '执行主理当前不可用（不改变迭代状态）；失去执行角色时新增条目会被拒绝，如需新增请先更换主理或恢复成员。' : '迭代不在执行中或已完成研发确认，不能新增条目。'}</div>`}
+        </form>` : `<div class="notice warn">${isReadOnly() ? '项目成员无功能角色，仅可查看，不能登记条目；反馈仍可提交。' : (it.availability || []).length ? '执行主理当前不可用（不改变迭代状态）；失去执行角色时新增条目会被拒绝，如需新增请先更换主理或恢复成员。' : '迭代不在执行中或已完成研发确认，不能新增条目。'}</div>`}
       </div>
     </div>
     ${open && pool.length ? `<div class="card section-gap">
@@ -3109,7 +3054,7 @@ async function viewMemory() {
   const counts = data.counts || {};
   const manual = overview.manual || {};
   const snapshot = overview.snapshot || {};
-  const canWrite = !isArchived() && !isObserverOnly();
+  const canWrite = !isArchived() && !isReadOnly();
   const canManage = isAdmin();
   // 待确认记忆可由项目负责人或提案 Agent 的所属自然人本人确认。
   const canConfirmMemory = (m) => m.status === 'pending'
@@ -3567,14 +3512,16 @@ async function viewSettings(section = 'config') {
     settingsMemberFilter.page = 1;
     memberExitFilter.page = 1;
   }
+  const admin = isAdmin() && !isArchived();
   const [projects, archivedProjects, memberData, audit, agentExec, memberExitData] = await Promise.all([
     api('/api/projects'),
     api('/api/projects?archived=1'),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/members?page=${settingsMemberFilter.page}&page_size=${settingsMemberFilter.size}`),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/audit?${logQuery(projectLogState)}`),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/agent-executions`).catch(() => ({ agents: [] })),
-    api(`/api/projects/${encodeURIComponent(state.projectKey)}/member-exits?page=${memberExitFilter.page}&page_size=${memberExitFilter.size}`)
-      .catch(() => ({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })),
+    admin ? api(`/api/projects/${encodeURIComponent(state.projectKey)}/member-exits?page=${memberExitFilter.page}&page_size=${memberExitFilter.size}`)
+      .catch(() => ({ items: [], total: 0, page: 1, page_size: 20, pages: 1 }))
+      : Promise.resolve({ items: [], total: 0, page: 1, page_size: 20, pages: 1 }),
   ]);
   projectLogState.items = audit.items;
   projectLogState.total = audit.total;
@@ -3590,7 +3537,8 @@ async function viewSettings(section = 'config') {
   const memberExits = memberExitData.items || [];
   const humanMembers = members.filter((m) => m.kind === 'human');
   const agentMembers = members.filter((m) => m.kind === 'agent');
-  const admin = isAdmin() && !isArchived();
+  const functionalRoles = ['project_admin', 'requirement_admin', 'reviewer', 'executor', 'contributor'];
+  const noRoleMembers = humanMembers.filter((m) => m.active && !(m.roles || []).some((r) => functionalRoles.includes(r)));
   const canArchive = isSystemAdmin() && !isArchived();
   const canRestore = isSystemAdmin() && isArchived();
   const settingsTabs = [
@@ -3611,7 +3559,7 @@ async function viewSettings(section = 'config') {
         <dl class="kv">
           <dt>项目名称</dt><dd>${esc(project.name)}</dd>
           <dt>项目标识</dt><dd class="mono">${esc(project.project_key)}</dd>
-          <dt>访问模式</dt><dd>${project.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}<span class="hint" style="margin-left:8px">${project.access_mode === 'OPEN' ? '任意已登录账号可提交反馈与需求/BUG' : '仅项目成员可提交'}</span></dd>
+          <dt>访问模式</dt><dd>${project.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}<span class="hint" style="margin-left:8px">${project.access_mode === 'OPEN' ? '任意已登录账号可提交反馈' : '仅项目成员可提交'}</span></dd>
           <dt>Agent 代评审</dt><dd>${project.allow_iteration_review_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">评审人所属自然人明确确认后，Agent 可代提交评审结论</span></dd>
           <dt>Agent 代确认</dt><dd>${project.allow_completion_confirm_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">责任主理所属自然人明确确认后，Agent 可代确认研发完成</span></dd>
           <dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">项目负责人明确确认后，其 Agent 可代发布研发完成的迭代</span></dd>
@@ -3621,7 +3569,7 @@ async function viewSettings(section = 'config') {
         <form class="form section-gap" id="settings-form">
           <div class="form-row"><label>访问模式</label><select id="st-access">
             <option value="CLOSED" ${project.access_mode !== 'OPEN' ? 'selected' : ''}>封闭：仅项目成员可提交</option>
-            <option value="OPEN" ${project.access_mode === 'OPEN' ? 'selected' : ''}>开放：任意已登录账号可提交反馈与需求/BUG</option>
+            <option value="OPEN" ${project.access_mode === 'OPEN' ? 'selected' : ''}>开放：任意已登录账号可提交反馈</option>
           </select><div class="hint">开放只放宽提交入口，不影响项目内查看与其他权限；公开反馈页不受此设置影响。</div></div>
           <div class="form-row"><label>Agent 代评审</label><select id="st-review-proxy">
             <option value="1" ${project.allow_iteration_review_proxy ? 'selected' : ''}>允许</option>
@@ -3663,6 +3611,13 @@ async function viewSettings(section = 'config') {
       </div>
     </div>
 
+    ${noRoleMembers.length ? `<div class="card section-gap" data-sec="members">
+      <div class="card-body">
+        <div class="notice warn">有 ${noRoleMembers.length} 名成员还没有功能角色，无法提交需求/BUG；反馈仍可提交。${noRoleMembers.length ? `<div class="hint" style="margin-top:6px">${noRoleMembers.map((m) => esc(m.name)).join('、')}</div>` : ''}</div>
+        ${admin ? '<div class="btn-row" style="margin-top:10px"><button class="btn primary" id="bulk-assign-contributor">批量分配「提交者」</button></div>' : ''}
+      </div>
+    </div>` : ''}
+
     <div class="card section-gap" data-sec="members">
       <div class="card-head"><div><div class="card-title">自然人成员</div><div class="card-sub">成员由系统管理员派遣；项目角色由负责人分配</div></div>
         <div class="hint">${isSystemAdmin() ? '可在系统管理 → 项目管理中派遣或移出成员' : '如需增删成员，请联系系统管理员'}</div>
@@ -3681,7 +3636,7 @@ async function viewSettings(section = 'config') {
               r,
               r === 'project_admin' ? '项目负责人' : ((m.role_labels || [])[i] || ROLE_LABELS[r] || r),
               r === 'project_admin' ? 'blue' : 'gray'
-            )).join(' ') : badge('未分配角色', 'gray')}</td>
+            )).join(' ') : badge('无角色（只读）', 'gray')}</td>
             <td class="mono">${esc(m.account_username || '—')}</td>
             <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
             <td class="nowrap">
@@ -3728,7 +3683,7 @@ async function viewSettings(section = 'config') {
       </table></div>
     </div>
 
-    <div class="card section-gap" data-sec="members">
+    ${admin ? `<div class="card section-gap" data-sec="members">
       <div class="card-head"><div><div class="card-title">历史成员</div><div class="card-sub">一次「进入 → 退出」记一条；重新加入后再退出另记一条，停用不算退出</div></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>姓名</th><th>角色</th><th>名下 Agent</th><th>受影响迭代</th><th>进入</th><th>退出</th><th>方式 / 操作人</th></tr></thead>
@@ -3743,7 +3698,7 @@ async function viewSettings(section = 'config') {
         </tr>`).join('') : `<tr><td colspan="7">${empty('还没有成员退出记录', '成员被移出项目或账号被删除后会出现在这里。')}</td></tr>`}</tbody>
       </table></div>
       ${pagerHtml('member-exits', memberExitData)}
-    </div>
+    </div>` : ''}
 
     <div class="card section-gap" data-sec="config" data-settings-sec="logs">
       <div class="card-head"><div><div class="card-title">操作日志</div><div class="card-sub">按时间倒序展示项目内关键动作，可筛选与翻页</div></div></div>
@@ -3845,6 +3800,20 @@ async function viewSettings(section = 'config') {
     const member = state.members.find((m) => m.member_id === Number(el.dataset.memberRoles));
     if (member) openMemberRolesModal(member);
   }));
+  const bulkAssign = $('#bulk-assign-contributor');
+  if (bulkAssign) bulkAssign.addEventListener('click', async () => {
+    if (!noRoleMembers.length) return;
+    if (!confirm(`确认把 ${noRoleMembers.length} 名无功能角色成员一次性分配为「提交者」？`)) return;
+    try {
+      for (const member of noRoleMembers) {
+        const nextRoles = Array.from(new Set([...(member.roles || []), 'contributor']));
+        await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}/roles`,
+          { method: 'PUT', body: { roles: nextRoles } });
+      }
+      toast(`已为 ${noRoleMembers.length} 名成员分配「提交者」`, 'success');
+      await refreshAfterWrite({ context: true });
+    } catch (err) { errorToast(err); }
+  });
   $$('[data-member-toggle]').forEach((el) => el.addEventListener('click', async () => {
     const member = state.members.find((m) => m.member_id === Number(el.dataset.memberToggle));
     if (!member) return;
@@ -3900,13 +3869,13 @@ function roleOption(prefix, key, label, selected) {
 function roleCheckboxes(prefix, selected) {
   const roles = [
     ['requirement_admin', '需求管理员'], ['reviewer', '评审人'],
-    ['executor', '执行成员'], ['observer', '观察者'],
+    ['executor', '执行成员'], ['contributor', '提交者'],
   ];
   return roles.map(([key, label]) => roleOption(prefix, key, label, selected)).join('');
 }
 
 function agentSelfManage() {
-  return Boolean(state.me) && !isArchived() && !isObserverOnly();
+  return Boolean(state.me) && !isArchived() && !isReadOnly();
 }
 
 function openMemberRolesModal(member) {
@@ -3918,7 +3887,7 @@ function openMemberRolesModal(member) {
       <div class="form-row"><label>登录账号</label><div class="mono">${esc(member.account_username || '—')}</div></div>
       ${(member.roles || []).includes('project_admin') ? `<div class="notice"><strong>项目负责人</strong>（身份固定）：${esc(ROLE_HINTS.project_admin)}</div>` : ''}
       <div class="form-row"><label>项目角色</label><div class="role-option-list">${roleCheckboxes('mr', selected)}</div>
-        <div class="hint">不勾选任何角色即为零角色成员：可提交反馈与需求/BUG、可修改自己创建的条目，不可管理与执行。</div></div>
+        <div class="hint">不勾选任何功能角色即为只读：仅可查看，不能提交需求/BUG；反馈仍可提交。「提交者」可提交反馈与需求/BUG，并编辑自己创建的内容。</div></div>
       <div class="form-error" id="mr-error" style="display:none"></div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="mr-save">保存角色</button>',
@@ -3987,7 +3956,7 @@ function openAddAgent() {
           ? owned.map((r) => roleOption('ag', r, ROLE_LABELS[r] || r, r === 'executor' ? ['executor'] : [])).join('')
           : '<div class="hint">你当前没有可授予的项目角色。</div>'
       }</div><div class="hint">只能授予你自己当前拥有的角色；Agent 的实际权限 = 已授予角色与你当前角色的交集。</div></div>
-      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11/C12 非观察者即可；C13 需需求管理员或项目负责人；C14 查询本人未读通知。负责人失权时 Agent 同步收敛。</div>
+      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11 有效成员 Agent 即可（不检查功能角色）；C12 需 Agent 与所属自然人均具备功能角色（含提交者）；C13 需功能角色且只能改自己创建的内容；C14 查询本人未读通知。负责人失权时 Agent 同步收敛。</div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ag-save">签发</button>',
     onMount: (root) => {
@@ -4154,7 +4123,7 @@ function systemAccountRows(accounts, filter) {
     <td class="mono">${esc(a.username)}</td>
     <td>${badge(a.system_role_label, a.system_role === 'super_admin' ? 'purple' : a.system_role === 'sub_admin' ? 'blue' : 'gray')}</td>
     <td>${esc(a.org_unit_name || '—')}</td>
-    <td>${a.memberships.length ? a.memberships.map((m) => `${esc(m.project_name)}<span class="hint">（${(m.roles || []).map((r) => `<span${ROLE_HINTS[r] ? ` title="${esc(ROLE_HINTS[r])}"` : ''}>${esc(ROLE_LABELS[r] || r)}</span>`).join(' / ') || '未分配角色'}${m.active ? '' : ' · 已停用'}）</span>`).join('<br>') : '<span class="hint">—</span>'}</td>
+    <td>${a.memberships.length ? a.memberships.map((m) => `${esc(m.project_name)}<span class="hint">（${(m.roles || []).map((r) => `<span${ROLE_HINTS[r] ? ` title="${esc(ROLE_HINTS[r])}"` : ''}>${esc(ROLE_LABELS[r] || r)}</span>`).join(' / ') || '无角色（只读）'}${m.active ? '' : ' · 已停用'}）</span>`).join('<br>') : '<span class="hint">—</span>'}</td>
     <td>${a.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
     <td class="nowrap">${systemAccountActions(a)}</td>
   </tr>`).join('');
@@ -4312,7 +4281,7 @@ async function openSystemProjectMembers(projectKey) {
       <tbody>${members.length ? members.map((m) => `<tr>
         <td class="cell-title">${esc(m.name)}</td>
         <td class="mono">${esc(m.account_username || '—')}</td>
-        <td>${(m.role_labels || []).map((r) => badge(r, 'gray')).join(' ') || badge('未分配角色', 'gray')}</td>
+        <td>${(m.role_labels || []).map((r) => badge(r, 'gray')).join(' ') || badge('无角色（只读）', 'gray')}</td>
         <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
         <td class="nowrap">${!(m.roles || []).includes('project_admin') ? `<button class="btn sm ghost" data-sp-remove="${m.member_id}">移出</button>` : ''}</td>
       </tr>`).join('') : `<tr><td colspan="5">${empty('还没有成员', '在下方选择账号派遣。')}</td></tr>`}</tbody>

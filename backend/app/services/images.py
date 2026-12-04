@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image as PILImage
 from PIL import ImageOps, UnidentifiedImageError
 
-from ..auth import is_observer
+from ..auth import is_read_only
 from ..common import ApiError, utcnow
 from ..config import (
     IMAGE_SIGN_TTL_SECONDS,
@@ -294,8 +294,8 @@ def delete_image(conn: sqlite3.Connection, principal, image_id: str) -> dict:
     row = get_image(conn, image_id)
     if int(row["project_id"]) != principal.project_id:
         raise ApiError("PROJECT_MISMATCH", "不能删除其他项目的图片", 403)
-    if is_observer(principal):
-        raise ApiError("FORBIDDEN", "观察者只读，不能删除图片", 403)
+    if is_read_only(principal):
+        raise ApiError("FORBIDDEN", "项目成员无功能角色，不能删除图片", 403)
     conn.execute("UPDATE images SET deleted_at = ? WHERE id = ?", (utcnow(), image_id))
     audit(conn, principal.project_id, principal.member_id, "image_delete", row["owner_type"],
           row["owner_no"], {"image_id": image_id}, None)

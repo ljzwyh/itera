@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from ..auth import Principal, is_observer, member_summary
+from ..auth import Principal, is_read_only, member_summary
 from ..common import ApiError, dump_json, load_json, utcnow
 from ..constants import ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN
 from ..store import audit
@@ -142,8 +142,8 @@ def list_versions(conn: sqlite3.Connection, project_id: int, target_type: str, t
 
 
 def can_edit(conn: sqlite3.Connection, principal: Principal, target_type: str, row: sqlite3.Row) -> bool:
-    """管理角色可改全部；其他人只能改自己创建（含自己 Agent 代提）的内容；纯观察者只读。"""
-    if is_observer(principal):
+    """管理角色可改全部；其他人只能改自己创建（含自己 Agent 代提）的内容；无功能角色成员只读。"""
+    if is_read_only(principal):
         return False
     if principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN):
         return True
