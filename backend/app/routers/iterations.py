@@ -18,7 +18,7 @@ from ..auth import (
     require_role,
 )
 from ..common import PAGE_SIZE_DEFAULT, ApiError, page_meta, page_params
-from ..constants import ROLE_ADMIN
+from ..constants import ITERATION_STATUS_LABELS, ITERATION_STATUS_ORDER, ROLE_ADMIN
 from ..database import get_db
 from ..presenters import available_actions, iteration_row, work_item_row
 from ..services import iterations
@@ -33,17 +33,33 @@ def _ok(data):
 
 @router.get("/api/projects/{project_key}/iterations")
 def list_iterations(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                    status: str = "ALL",
                     principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
     page, size = page_params(page, page_size)
+    status = (status or "ALL").upper()
+    if status != "ALL" and status not in ITERATION_STATUS_LABELS:
+        raise ApiError("INVALID_ITERATION_STATUS", "迭代状态筛选值不合法", 400,
+                       {"allowed": ["ALL", *ITERATION_STATUS_ORDER]})
+    status_clause = "" if status == "ALL" else " AND status = ?"
+    status_params = () if status == "ALL" else (status,)
     total = int(conn.execute(
-        "SELECT COUNT(*) FROM iterations WHERE project_id = ?",
-        (principal.project_id,),
+        "SELECT COUNT(*) FROM iterations WHERE project_id = ?" + status_clause,
+        (principal.project_id, *status_params),
     ).fetchone()[0])
+    # 每个 tab 内按“实际研发时间”倒序：发布/研发完成/中止/执行中各有自己的时间字段，
+    # 草案、待评审、已通过尚未开始研发，按创建时间倒序；编号仅作标识，不参与排序。
     rows = conn.execute(
-        "SELECT * FROM iterations WHERE project_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
-        (principal.project_id, size, (page - 1) * size),
+        "SELECT * FROM iterations WHERE project_id = ?" + status_clause + " ORDER BY "
+        "CASE status "
+        "  WHEN 'RELEASED' THEN COALESCE(released_at, updated_at, created_at) "
+        "  WHEN 'DEV_DONE' THEN COALESCE(completion_confirmed_at, updated_at, created_at) "
+        "  WHEN 'ABORTED' THEN COALESCE(aborted_at, updated_at, created_at) "
+        "  WHEN 'IN_EXECUTION' THEN COALESCE(progress_updated_at, started_at, updated_at, created_at) "
+        "  ELSE COALESCE(created_at, updated_at) "
+        "END DESC, created_at DESC, id DESC LIMIT ? OFFSET ?",
+        (principal.project_id, *status_params, size, (page - 1) * size),
     ).fetchall()
     running = conn.execute(
         "SELECT 1 FROM iterations WHERE project_id = ? AND status = 'IN_EXECUTION' LIMIT 1",
@@ -56,7 +72,16 @@ def list_iterations(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_
         data["takeable"] = (data["status"] == "APPROVED" and not running
                             and can_take(principal))
         items.append(data)
-    return _ok({**page_meta(total, page, size), "items": items})
+    count_rows = conn.execute(
+        "SELECT status, COUNT(*) AS n FROM iterations WHERE project_id = ? GROUP BY status",
+        (principal.project_id,),
+    ).fetchall()
+    counts = {row["status"]: int(row["n"]) for row in count_rows}
+    tabs = [{"status": "ALL", "label": "全部", "count": sum(counts.values())}]
+    tabs.extend({"status": code, "label": ITERATION_STATUS_LABELS[code],
+                 "count": counts.get(code, 0)} for code in ITERATION_STATUS_ORDER)
+    return _ok({**page_meta(total, page, size), "items": items,
+                "status": status, "tabs": tabs})
 
 
 @router.post("/api/projects/{project_key}/iterations")
@@ -258,11 +283,12 @@ def complete(iteration_no: str, payload: dict | None = None,
 
 @router.post("/api/iterations/{iteration_no}/release")
 @router.post("/iterations/{iteration_no}/release")
-def release(iteration_no: str, principal: Principal = Depends(current_principal),
+def release(iteration_no: str, payload: dict | None = None,
+            principal: Principal = Depends(current_principal),
             conn: sqlite3.Connection = Depends(get_db)):
     require_role(principal, ROLE_ADMIN)
     iteration = get_iteration(conn, principal.project_id, iteration_no)
-    iteration = iterations.release_iteration(conn, principal, iteration)
+    iteration = iterations.release_iteration(conn, principal, iteration, payload or {})
     data = iteration_row(conn, iteration)
     data["available_actions"] = available_actions(principal, data)
     conn.commit()

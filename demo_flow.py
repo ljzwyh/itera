@@ -229,9 +229,11 @@ def main() -> None:
           "条目数:", confirmed["counts"]["total"])
     print("更新说明纯文本:\n" + confirmed["release_note"]["content"]["text"])
 
-    step("14. 项目管理员发布，迭代闭环")
-    released = human(admin, "POST", f"/api/iterations/{iteration_no}/release")
-    print("迭代状态:", released["status_label"], "发布时间:", released["release"]["released_at"])
+    step("14. 项目管理员发布并登记发布版本号，迭代闭环")
+    released = human(admin, "POST", f"/api/iterations/{iteration_no}/release",
+                     json={"release_version": "1.0.0"})
+    print("迭代状态:", released["status_label"], "发布时间:", released["release"]["released_at"],
+          "版本:", released["release"]["version"])
 
     step("15. 追加一次报告修订，原文保留")
     fetched = human(admin, "GET", f"/api/iterations/{iteration_no}/report")

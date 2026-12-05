@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -10,6 +11,7 @@ from ..constants import (
     IMPL_DIFF_LABELS,
     ITERATION_STATUS_LABELS,
     REASON_LABELS,
+    RELEASE_VERSION_PATTERN,
     REJECT_TYPES,
     REPORT_SECTION_ALIASES,
     REPORT_SECTIONS,
@@ -1240,6 +1242,33 @@ def append_report_revision(conn: sqlite3.Connection, principal, iteration: sqlit
     return report_payload(conn, get_iteration(conn, iteration["project_id"], iteration["iteration_no"]))
 
 
+def _require_release_version(conn: sqlite3.Connection, iteration: sqlite3.Row,
+                             payload: dict) -> str:
+    """校验发布版本号：必填、语义化格式、同项目内唯一；返回规范化文本。"""
+    raw = payload.get("release_version")
+    version = str(raw).strip() if raw is not None else ""
+    if not version:
+        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.8.0）", 400,
+                       {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH"})
+    if not re.fullmatch(RELEASE_VERSION_PATTERN, version):
+        raise ApiError("INVALID_RELEASE_VERSION",
+                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.8.0）", 400,
+                       {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH",
+                        "value": version})
+    duplicate = conn.execute(
+        "SELECT iteration_no FROM iterations WHERE project_id = ? AND status = 'RELEASED' "
+        "AND release_version = ? AND id <> ? LIMIT 1",
+        (iteration["project_id"], version, iteration["id"]),
+    ).fetchone()
+    if duplicate:
+        raise ApiError("RELEASE_VERSION_DUPLICATED",
+                       f"版本号 {version} 已被迭代 {duplicate['iteration_no']} 使用；"
+                       "同一项目内发布版本号不可重复",
+                       409, {"field": "release_version", "value": version,
+                             "iteration_no": duplicate["iteration_no"]})
+    return version
+
+
 def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
                       payload: dict | None = None) -> sqlite3.Row:
     payload = payload or {}
@@ -1270,6 +1299,7 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
         mode, agent_member_id = "AGENT_PROXY", principal.member_id
     else:
         owner_id, agent_member_id, mode, note = None, None, "HUMAN", None
+    release_version = _require_release_version(conn, iteration, payload)
     # 发布前必须有完成报告且六节齐全：以最新修订为准。
     stored = load_json(iteration["completion_report"], None) or {}
     latest = conn.execute(
@@ -1289,16 +1319,18 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
     now = utcnow()
     conn.execute(
         "UPDATE iterations SET status = 'RELEASED', stage = NULL, released_by = ?, released_at = ?, "
-        "release_mode = ?, release_agent_member_id = ?, release_owner_member_id = ?, "
+        "release_version = ?, release_mode = ?, release_agent_member_id = ?, release_owner_member_id = ?, "
         "release_confirmation_note = ?, release_note_adopted = 1, updated_at = ? WHERE id = ?",
-        (principal.member_id, now, mode, agent_member_id, owner_id, note, now, iteration["id"]),
+        (principal.member_id, now, release_version, mode, agent_member_id, owner_id, note, now,
+         iteration["id"]),
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_release", "iteration",
-          iteration["iteration_no"], {"status": "DEV_DONE", "stage": iteration["stage"]},
-          {"status": "RELEASED", "stage": None, "released_at": now, "mode": mode,
-           "agent_member_id": agent_member_id, "owner_member_id": owner_id, "note": note})
+          iteration["iteration_no"],
+          {"status": "DEV_DONE", "stage": iteration["stage"], "release_version": None},
+          {"status": "RELEASED", "stage": None, "released_at": now, "release_version": release_version,
+           "mode": mode, "agent_member_id": agent_member_id, "owner_member_id": owner_id, "note": note})
     notify_project(conn, iteration["project_id"], "iteration_status",
-                   f"迭代 {iteration['iteration_no']} 已发布，迭代闭环",
+                   f"迭代 {iteration['iteration_no']} 已发布（版本 {release_version}），迭代闭环",
                    "iteration", iteration["iteration_no"])
     memory_service.refresh_overview(conn, iteration["project_id"])
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])

@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -196,7 +196,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "报告提交后条目有新增或内容变化会返回 REPORT_OUTDATED；"
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
-            "并传 owner_confirmed=true 与 owner_confirmation_note；"
+            "并传 owner_confirmed=true 与 owner_confirmation_note；发布须同时传 release_version"
+            "（MAJOR.MINOR.PATCH，如 1.8.0，同项目内不可重复，发布后不可修改）；"
             "ABORT 由项目负责人所属 Agent 代为中止非终态迭代，须项目开启 allow_abort_proxy（默认关闭），"
             "传 reason、owner_confirmed=true 与 owner_confirmation_note；"
             "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.8.0 移除；"
@@ -217,6 +218,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         items_diff: list[dict[str, Any]] | None = None,
         memory_review: dict[str, Any] | None = None,
         release_note: dict[str, Any] | str | None = None,
+        release_version: str | None = None,
         decision: str | None = None,
         comment: str | None = None,
         reject_type: str | None = None,
@@ -257,6 +259,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         if action in ("CONFIRM", "RELEASE", "ABORT"):
             payload["owner_confirmed"] = owner_confirmed
             payload["owner_confirmation_note"] = owner_confirmation_note
+        if action == "RELEASE":
+            payload["release_version"] = release_version
         if action == "ABORT":
             payload["reason"] = reason
         if action == "SUBMIT_REPORT":

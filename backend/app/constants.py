@@ -64,6 +64,11 @@ ITERATION_STATUS_LABELS = {
     "ABORTED": "已中止",
 }
 OPEN_ITERATION_STATUSES = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE")
+# 迭代列表 tab 顺序：与状态枚举一致，另加「全部」。
+ITERATION_STATUS_ORDER = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION",
+                          "DEV_DONE", "RELEASED", "ABORTED")
+# 发布版本号格式：MAJOR.MINOR.PATCH，纯数字三段，例如 1.8.0。
+RELEASE_VERSION_PATTERN = r"^\d+\.\d+\.\d+$"
 
 STAGE_LABELS = {
     "IN_DEV": "开发中",

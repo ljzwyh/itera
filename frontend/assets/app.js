@@ -118,7 +118,7 @@ const AUDIT_MIGRATION_RESULTS = { COMPLETED: '完成', FAILED: '失败', RUNNING
 
 const systemLogState = { page: 1, size: 20, start: '', end: '', items: [], total: 0 };
 const projectLogState = { page: 1, size: 20, start: '', end: '', items: [], total: 0, projectKey: '' };
-const iterationFilter = { page: 1, size: 20 };
+const iterationFilter = { status: 'ALL', page: 1, size: 20 };
 const iterationItemPage = { value: 1 };
 const settingsMemberFilter = { page: 1, size: 20 };
 const memberExitFilter = { page: 1, size: 20 };
@@ -1931,13 +1931,27 @@ async function closeWorkItem(itemNo) {
 /* ============================== 迭代列表与创建 ============================== */
 
 async function viewIterations() {
-  setPage('迭代管理', '同一项目同时只允许一个执行中迭代');
-  const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/iterations?page=${iterationFilter.page}&page_size=${iterationFilter.size}`);
+  setPage('迭代管理', '按状态分 tab 展示；每个 tab 内按实际研发时间倒序，编号仅作标识');
+  const active = iterationFilter.status || 'ALL';
+  const statusQuery = active === 'ALL' ? '' : `&status=${encodeURIComponent(active)}`;
+  const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/iterations?page=${iterationFilter.page}&page_size=${iterationFilter.size}${statusQuery}`);
   const rows = data.items || [];
-  const open = rows.filter((row) => !['RELEASED', 'ABORTED'].includes(row.status));
-  const closed = rows.filter((row) => ['RELEASED', 'ABORTED'].includes(row.status));
+  const tabs = data.tabs || [];
+  const tabLabel = (code) => {
+    const hit = tabs.find((t) => t.status === code);
+    return (hit && hit.label) || ITERATION_LABEL[code] || code;
+  };
+  const closeTime = (row) => {
+    if (row.status === 'ABORTED') {
+      return row.aborted_at
+        ? `<span class="error-text">中止 ${fmtTime(row.aborted_at)}</span>`
+        : '<span class="hint">中止时间未记录</span>';
+    }
+    if (!(row.release && row.release.released_at)) return '<span class="hint">未发布</span>';
+    return `${fmtTime(row.release.released_at)}${row.release_version ? `<div class="cell-sub mono">v${esc(row.release_version)}</div>` : ''}`;
+  };
   const table = (list) => `<div class="table-wrap"><table>
-    <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>评审人</th><th>创建时间</th></tr></thead>
+    <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>评审人</th><th>研发完成</th><th>发布 / 中止</th></tr></thead>
     <tbody>${list.length ? list.map((row) => `
       <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
         <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
@@ -1946,26 +1960,31 @@ async function viewIterations() {
         <td>${row.counts.total}</td>
         <td>${executorCell(row)}</td>
         <td>${(() => { const rb = (row.review && row.review.reviewed_by) || row.reviewer; return rb ? `${esc(rb.name)}${row.review && row.review.at ? `<div class="cell-sub">${fmtTime(row.review.at)}</div>` : ''}` : '—'; })()}</td>
-        <td class="nowrap">${fmtTime(row.created_at)}</td>
-      </tr>`).join('') : `<tr><td colspan="6">${empty('暂无迭代', '')}</td></tr>`}</tbody>
+        <td class="nowrap">${row.dev_completed_at ? fmtTime(row.dev_completed_at) : '<span class="hint">未完成</span>'}</td>
+        <td class="nowrap">${closeTime(row)}</td>
+      </tr>`).join('') : `<tr><td colspan="7">${empty(`${tabLabel(active)} tab 暂无迭代`, '可切换其他状态 tab 查看')}</td></tr>`}</tbody>
   </table></div>`;
 
   $('#view').innerHTML = `
     <div class="toolbar">
-      <div class="filters"><span class="hint">共 ${data.total || 0} 个迭代 · 本页活跃 ${open.length} 个 · 已闭环 ${closed.length} 个</span></div>
+      <div class="filters"><span class="hint">共 ${data.total || 0} 个迭代 · 当前 tab：${esc(tabLabel(active))} · 同一时间只有一个执行中迭代</span></div>
       <div class="filters">
         ${hasRole('executor', 'requirement_admin') ? '<button class="btn primary" id="it-new">创建迭代</button>' : ''}
       </div>
     </div>
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">活跃迭代</div><div class="card-sub">草案、待评审、已通过、执行中、研发完成；同一时间只有一个执行中迭代</div></div></div>
-      ${table(open)}
+    <div class="tabs" id="it-tabs">
+      ${tabs.map((t) => `<button data-status="${esc(t.status)}" class="${t.status === active ? 'active' : ''}">${esc(t.label)} <span class="hint">${t.count}</span></button>`).join('')}
     </div>
     <div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">已闭环迭代</div><div class="card-sub">已发布或已中止，不再占用执行名额</div></div></div>
-      ${table(closed)}
+      ${table(rows)}
       ${pagerHtml('iterations', data)}
     </div>`;
+
+  $$('#it-tabs button').forEach((btn) => btn.addEventListener('click', () => {
+    iterationFilter.status = btn.dataset.status;
+    iterationFilter.page = 1;
+    viewIterations().catch(errorToast);
+  }));
 
   bindPager('iterations', data, (page) => {
     iterationFilter.page = page;
@@ -2149,13 +2168,16 @@ async function viewIterationDetail(iterationNo) {
     });
   }
   if (it.release && it.release.released_at) {
+    const releaseBits = [];
+    if (it.release.version) releaseBits.push(`版本 ${it.release.version}`);
+    if (it.release.is_agent_proxy) {
+      releaseBits.push(`Agent 代发布${it.release.owner ? ` · 负责人 ${it.release.owner.name}` : ''}`);
+    }
     timeline.push({
       label: '发布',
       at: it.release.released_at,
       by: it.release.released_by && it.release.released_by.name,
-      note: it.release.is_agent_proxy
-        ? `Agent 代发布${it.release.owner ? ` · 负责人 ${it.release.owner.name}` : ''}`
-        : '',
+      note: releaseBits.join(' · '),
       tone: 'green',
     });
   } else if (it.status === 'RELEASED') {
@@ -2268,6 +2290,9 @@ async function viewIterationDetail(iterationNo) {
         <div class="hint" style="margin-top:4px">建议 Agent：${esc((it.suggested_agent && it.suggested_agent.name) || '无（不强制）')}</div>
         <div class="hint" style="margin-top:8px">开始：${fmtTime(it.started_at)}</div>
         <div class="hint">结束：${fmtTime(it.ended_at)}</div>
+        <div class="hint">研发完成：${it.dev_completed_at ? fmtTime(it.dev_completed_at) : '—'}</div>
+        <div class="hint">发布：${it.release && it.release.released_at ? `${fmtTime(it.release.released_at)}${it.release_version ? ` · v${esc(it.release_version)}` : ''}` : '—'}</div>
+        ${it.status === 'ABORTED' ? `<div class="error-text" style="margin-top:4px">中止：${it.aborted_at ? fmtTime(it.aborted_at) : '时间未记录'}</div>` : ''}
       </div></div>
       <div class="card"><div class="card-body">
         <div class="stat-label">研发完成确认</div>
@@ -2810,12 +2835,34 @@ function openSubmitReport(it, report) {
 }
 
 async function releaseIteration(it) {
-  if (!confirm(`确认发布迭代 ${it.iteration_no}？发布后迭代闭环，不能修改。`)) return;
-  try {
-    await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release`, { method: 'POST', body: {} });
-    toast('迭代已发布', 'success');
-    await refreshAfterWrite();
-  } catch (err) { errorToast(err); }
+  openModal({
+    title: '发布迭代',
+    sub: `${it.iteration_no} · 发布后迭代闭环，发布版本号不可修改`,
+    body: `<div class="form">
+      <div class="form-row"><label>发布版本号<span class="req">*</span></label>
+        <input type="text" id="rel-version" placeholder="例如 1.8.0" autocomplete="off">
+      </div>
+      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.8.0）；同一项目内不可重复；发布后不可修改，填写错误须通过下一次发布修正。</div>
+    </div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rel-save">确认发布</button>',
+    onMount: (root) => {
+      const input = $('#rel-version', root);
+      input.focus();
+      $('#rel-save', root).addEventListener('click', async () => {
+        const version = input.value.trim();
+        if (!version) return toast('请填写发布版本号', 'error');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.8.0）', 'error');
+        try {
+          await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release`, {
+            method: 'POST', body: { release_version: version },
+          });
+          closeModal();
+          toast(`迭代已发布（版本 ${version}）`, 'success');
+          await refreshAfterWrite();
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
 }
 
 function openAbort(it) {

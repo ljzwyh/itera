@@ -127,6 +127,9 @@
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
 | `RELEASE_CONFIRMATION_REQUIRED` | Agent 代发布缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以发布，再补上 `owner_confirmed=true` 与确认表述原文后重试 |
+| `RELEASE_VERSION_REQUIRED` | 发布迭代未填写发布版本号 | `C4 RELEASE` 或界面发布时 `release_version` 为空 | 填写符合 `MAJOR.MINOR.PATCH` 的版本号（如 `1.8.0`）后重试；版本号随发布记录保存，发布后不可修改 |
+| `INVALID_RELEASE_VERSION` | 发布版本号格式不正确 | 传了 `1.8`、`v1.8.0`、`1.8.0-beta` 等非三段数字格式 | 改为纯数字三段 `MAJOR.MINOR.PATCH`（如 `1.8.0`）后重试 |
+| `RELEASE_VERSION_DUPLICATED` | 同一项目内发布版本号重复 | 本项目已有其他已发布迭代使用同一版本号 | 换一个未使用过的版本号；`details.iteration_no` 会给出占用该版本号的迭代 |
 | `PROJECT_PROXY_REVIEW_DISABLED` | 本项目已关闭 Agent 代评审 | 项目设置中 `allow_iteration_review_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请评审人本人在界面完成评审，或由项目负责人确认是否开启该开关 |
 | `PROJECT_PROXY_CONFIRM_DISABLED` | 本项目已关闭 Agent 代确认研发完成 | 项目设置中 `allow_completion_confirm_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请执行主理所属自然人在界面确认，或由项目负责人确认是否开启该开关 |
 | `PROJECT_PROXY_RELEASE_DISABLED` | 本项目已关闭 Agent 代发布 | 项目设置中 `allow_release_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请项目负责人在界面发布，或由项目负责人确认是否开启该开关 |

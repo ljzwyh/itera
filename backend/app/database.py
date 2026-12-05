@@ -155,6 +155,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN release_owner_member_id INTEGER REFERENCES members(id)")
     if "release_confirmation_note" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN release_confirmation_note TEXT")
+    # 发布版本号：随发布记录保存，同一项目内唯一，发布后不可修改。
+    if "release_version" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN release_version TEXT")
     # 评审留痕：区分本人评审与 Agent 代评审，并记录 Agent、所属自然人与确认表述。
     if "review_mode" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_mode TEXT")

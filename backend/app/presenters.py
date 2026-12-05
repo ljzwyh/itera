@@ -290,6 +290,11 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "executor_missing_reason": row["executor_missing_reason"],
         "started_at": row["started_at"],
         "ended_at": row["ended_at"],
+        # 研发完成、发布、中止时间：列表与详情统一按这三个字段展示。
+        "dev_completed_at": row["completion_confirmed_at"],
+        "released_at": row["released_at"],
+        "aborted_at": row["aborted_at"],
+        "release_version": row["release_version"],
         "stage": row["stage"],
         "stage_label": STAGE_LABELS.get(row["stage"], row["stage"]) if row["stage"] else None,
         "progress": {
@@ -323,6 +328,7 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "release": {
             "released_by": member_summary(conn, row["released_by"]),
             "released_at": row["released_at"],
+            "version": row["release_version"],
             "mode": row["release_mode"] or ("HUMAN" if row["released_at"] else None),
             "is_agent_proxy": row["release_mode"] == "AGENT_PROXY",
             "agent": member_summary(conn, row["release_agent_member_id"]),

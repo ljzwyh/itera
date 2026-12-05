@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS iterations (
   release_confirmation_note TEXT,
   released_by INTEGER REFERENCES members(id),
   released_at TEXT,
+  release_version TEXT,
   abort_reason TEXT,
   aborted_by INTEGER REFERENCES members(id),
   aborted_at TEXT,

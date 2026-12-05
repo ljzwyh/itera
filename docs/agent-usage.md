@@ -220,7 +220,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
-| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT` / `COMPLETE`（已废弃）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT` / `COMPLETE`（已废弃）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`RELEASE` 发布时须登记 `release_version`；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`release_version`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
 | C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；`EVALUATE` 仅用于历史数据补录或异常路径兜底 | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
@@ -336,7 +336,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | 9 提交完成报告 | 执行主理或责任主理 | 状态不变，只多一份报告草稿 |
 | 10 确认研发完成 | 责任主理本人，或按代权限代确认的 Agent | 执行中 → 研发完成 · 待发布，条目全部「已完成」 |
 | 11 修订报告（可选） | 负责人、执行主理、责任主理 | 状态不变 |
-| 12 发布 | 项目负责人本人，或本人明确确认后由 Agent 按代权限发布 | 待发布 → 已发布，闭环 |
+| 12 发布 | 项目负责人本人，或本人明确确认后由 Agent 按代权限发布 | 待发布 → 已发布（须填发布版本号，同项目唯一且不可改），闭环 |
 | 13 中止（可选） | 项目负责人本人，或在开关开启且本人明确授权后由 Agent 按代权限中止 | 非终态 → 已中止，未完成条目回待处理、已完成条目作废 |
 
 ### 1. 反馈进入：谁都可以开口
@@ -433,9 +433,11 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 ### 12. 发布：负责人收口
 
-发布只对「研发完成 · 待发布」的迭代开放。项目负责人本人在界面点「发布迭代」，或在本人明确表态后由其 Agent 用 `C4 RELEASE` 按代权限发布（需要项目开关允许，并留下本人确认的原话）。发布后迭代变「已发布」，记录发布人和时间与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
+发布只对「研发完成 · 待发布」的迭代开放。项目负责人本人在界面点「发布迭代」，或在本人明确表态后由其 Agent 用 `C4 RELEASE` 按代权限发布（需要项目开关允许，并留下本人确认的原话）。
 
-> **硬约束三：发布前必须有完成报告。** 没有报告或报告缺节时发布会失败；补齐报告后重新发布即可。
+发布时必须填写发布版本号 `release_version`：格式为 `MAJOR.MINOR.PATCH`（如 `1.8.0`），为空或格式不符会被拒绝（`RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION`）；同一项目内不允许重复（`RELEASE_VERSION_DUPLICATED`）。版本号随发布记录保存，在迭代详情、列表与时间线展示，发布后不可修改，填写错误只能通过下一次发布修正。发布后迭代变「已发布」，记录发布人、发布时间、版本号与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
+
+> **硬约束三：发布前必须有完成报告，且必须填写发布版本号。** 没有报告、报告缺节或版本号缺失/格式不符/重复时发布会失败；补齐后重新发布即可。
 
 > **你**：这轮可以发了，帮我发布。
 >
@@ -459,7 +461,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 C11 提反馈 → C1 评估 → 界面转正
 → C2 评估 → C3 建迭代 → 界面评审
 → C4 TAKE → C5 登记 → C6 报进展 → C4 SUBMIT_REPORT（完成报告草稿 + 记忆评估结论）→ C4 CONFIRM（责任主理本人确认或按代权限代确认）
-→ C4 RELEASE（负责人本人发布或按代权限代发布）
+→ C4 RELEASE（负责人本人或按代权限代发布，须登记发布版本号）
 ```
 
 `C7 PROPOSE / CONFIRM` 用于在提交报告前准备和确认具体记忆；`C7 EVALUATE` 仅在历史数据补录或异常恢复时兜底。
