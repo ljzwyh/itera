@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import DB_PATH, UPLOAD_DIR
-from .common import utcnow
+from .common import dump_json, utcnow
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -41,6 +41,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE accounts ADD COLUMN org_unit_id INTEGER REFERENCES org_units(id)")
     if "active" not in account_columns:
         conn.execute("ALTER TABLE accounts ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+    # 自助改密失败计数与锁定截止时间（BUG-itera-0010）：连续失败 5 次锁定 15 分钟。
+    if "failed_password_attempts" not in account_columns:
+        conn.execute("ALTER TABLE accounts ADD COLUMN failed_password_attempts INTEGER NOT NULL DEFAULT 0")
+    if "password_locked_until" not in account_columns:
+        conn.execute("ALTER TABLE accounts ADD COLUMN password_locked_until TEXT")
     # 系统内有且只有一个超管：部分唯一索引挡住第二个超管。
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_single_super_admin "
@@ -90,6 +95,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # Agent 代中止默认关闭：仅项目负责人开启后，其所属 Agent 才能按代权限中止非终态迭代。
     if "allow_abort_proxy" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_abort_proxy INTEGER NOT NULL DEFAULT 0")
+    # Agent 自主转正默认关闭（REQ-itera-0062）：开启后具备转正权限的 Agent 才能把反馈转为需求/BUG。
+    if "allow_agent_feedback_promote" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0")
     feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
     if "submitter_account_id" not in feedback_columns:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
@@ -228,6 +236,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "subject_owner_member_id" not in memory_columns:
         conn.execute(
             "ALTER TABLE project_memories ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)"
+        )
+
+    # 编号规则切换（REQ-itera-0063）：存量编号不重编，仅记录一次规则切换点供审计回溯。
+    # 该记录只写一次，重复启动不会重复写入，因此迁移幂等、无需回滚数据。
+    if not conn.execute(
+        "SELECT 1 FROM migration_reports WHERE kind = 'work_item_numbering' LIMIT 1"
+    ).fetchone():
+        max_seq = conn.execute("SELECT COALESCE(MAX(seq), 0) AS n FROM work_items").fetchone()["n"]
+        conn.execute(
+            "INSERT INTO migration_reports(kind, status, summary, created_at) VALUES(?,?,?,?)",
+            ("work_item_numbering", "COMPLETED", dump_json({
+                "rule": "WI-<project_key>-<四位补零序号>",
+                "existing_untouched": True,
+                "next_seq": int(max_seq) + 1,
+                "source": "REQ-itera-0063",
+            }), utcnow()),
         )
 
 

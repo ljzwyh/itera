@@ -40,6 +40,25 @@ def get_feedback(conn: sqlite3.Connection, project_id: int, feedback_no: str) ->
     return row
 
 
+def append_scope_change(conn: sqlite3.Connection, iteration: sqlite3.Row, change_type: str,
+                        item_no: str, actor_member_id: int | None, reason: str | None = None) -> None:
+    """把迭代范围变更追加到 review_scope_changes，供详情与评审对照。"""
+    changes = load_json(iteration["review_scope_changes"], [])
+    if not isinstance(changes, list):
+        changes = []
+    changes.append({
+        "type": change_type,
+        "item_no": item_no,
+        "reason": reason,
+        "actor_member_id": actor_member_id,
+        "at": utcnow(),
+    })
+    conn.execute(
+        "UPDATE iterations SET review_scope_changes = ?, updated_at = ? WHERE id = ?",
+        (dump_json(changes), utcnow(), iteration["id"]),
+    )
+
+
 def get_work_item(conn: sqlite3.Connection, project_id: int, item_no: str) -> sqlite3.Row:
     row = conn.execute(
         "SELECT * FROM work_items WHERE project_id = ? AND item_no = ?",

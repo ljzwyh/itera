@@ -39,6 +39,19 @@ _NON_EMPTY_FIELDS = {
 
 KEEP_RECENT = 5
 
+# 已完成/已关闭条目锁定：正文、评估与版本回退一律只读，避免历史验收结果被改写。
+LOCKED_ITEM_STATUSES = ("DONE", "CLOSED")
+
+
+def ensure_item_unlocked(row: sqlite3.Row) -> None:
+    if row["status"] in LOCKED_ITEM_STATUSES:
+        raise ApiError(
+            "WORK_ITEM_LOCKED",
+            "条目已完成或已关闭，内容、评估与版本回退均已锁定；确需更正请补充说明或新建条目",
+            409,
+            {"item_no": row["item_no"], "status": row["status"]},
+        )
+
 
 def target_no_of(row: sqlite3.Row, target_type: str) -> str:
     return row[_TARGET_SCHEMA[target_type][1]]
@@ -217,6 +230,8 @@ def _normalize(target_type: str, payload: dict, current: sqlite3.Row) -> dict[st
 def apply_update(conn: sqlite3.Connection, principal: Principal, target_type: str, row: sqlite3.Row,
                  payload: dict, note: str = "") -> tuple[sqlite3.Row, int | None, list[str]]:
     """按白名单修改正文并生成版本；返回最新行、版本号与变更字段。"""
+    if target_type == TARGET_WORK_ITEM:
+        ensure_item_unlocked(row)
     changes = _normalize(target_type, payload, row)
     ensure_initial_version(conn, row, target_type)
     table, _ = _TARGET_SCHEMA[target_type]

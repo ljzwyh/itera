@@ -1,7 +1,8 @@
-"""Agent 十六条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
+"""Agent 二十条命令：C1 反馈池评估、C2 需求池评估、C3 创建迭代、
 C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 项目记忆、C8 使用教程、
 C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
-C13 修改条目内容、C14 通知查询、C15 迭代条目设计信息完备度检查、C16 修改迭代目标描述。
+C13 修改条目内容、C14 通知查询、C15 迭代条目设计信息完备度检查、C16 修改迭代目标描述、
+C17 反馈转正、C18 关闭条目、C19 合并条目、C20 移出迭代。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -319,19 +320,6 @@ async def c4_submit_report(payload: dict, principal: Principal = Depends(current
         data, replayed = _idem(conn, principal, "c4_submit_report", payload.get("idempotency_key"), run)
     conn.commit()
     return _ok(data, replayed)
-
-
-@router.post("/commands/c4/complete")
-async def c4_complete(payload: dict, principal: Principal = Depends(current_principal),
-                      conn: sqlite3.Connection = Depends(get_db)):
-    """C4 COMPLETE 已废弃：明确拒绝并指引新流程，下一版本移除。"""
-    _require_agent(principal)
-    raise ApiError(
-        "COMPLETE_MERGED_INTO_CONFIRM",
-        "C4 COMPLETE 已并入研发完成确认：请先 C4 SUBMIT_REPORT 提交完成报告，再由责任主理 C4 CONFIRM 确认",
-        409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.8.0"},
-    )
 
 
 @router.post("/commands/c4/confirm")
@@ -995,6 +983,133 @@ async def c16(payload: dict, principal: Principal = Depends(current_principal),
     return _ok(data, replayed)
 
 
+@router.post("/commands/c17")
+async def c17(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C17 反馈转正：Agent 代所属自然人把反馈转为需求/BUG，语义与人工转正一致。
+
+    项目级开关 allow_agent_feedback_promote 默认关闭；关闭时明确拒绝，仍由自然人在页面转正。
+    权限口径与人工转正一致：项目负责人或需求管理员；Agent 角色与所属自然人角色取交集。
+    """
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
+
+    def run():
+        if not principal.project["allow_agent_feedback_promote"]:
+            raise ApiError(
+                "AGENT_FEEDBACK_PROMOTE_DISABLED",
+                "本项目未允许 Agent 自主转正反馈，请由具备转正权限的自然人在页面操作",
+                403,
+                {"setting": "allow_agent_feedback_promote"},
+            )
+        feedback_no = str(payload.get("feedback_no") or "").strip()
+        if not feedback_no:
+            raise ApiError("MISSING_FIELDS", "必须提供 feedback_no", 400, {"missing": ["feedback_no"]})
+        feedback = get_feedback(conn, principal.project_id, feedback_no)
+        identity = {"channel": "MCP", "subject_type": "AGENT",
+                    "subject_owner_member_id": principal.owner_member_id}
+        item = pools.promote_feedback(conn, principal, feedback, payload, identity=identity)
+        feedback = get_feedback(conn, principal.project_id, feedback_no)
+        return {
+            "command": "C17", "command_name": "反馈转正",
+            "feedback": feedback_row(conn, feedback),
+            "work_item": work_item_row(conn, item),
+            "agent": {"member_id": principal.member_id, "name": principal.display_name},
+            "owner": ({"member_id": principal.owner_member_id,
+                       "name": (conn.execute("SELECT name FROM members WHERE id = ?",
+                                             (principal.owner_member_id,)).fetchone() or {"name": None})["name"]}
+                      if principal.owner_member_id else None),
+            "brief": f"已把反馈 {feedback_no} 转正为 {item['item_no']}。",
+        }
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c17", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c18")
+async def c18(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C18 关闭条目：关闭未交付条目；action=REOPEN 时由需求管理员重开并写审计。"""
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
+    action = str(payload.get("action") or "CLOSE").strip().upper()
+    if action not in ("CLOSE", "REOPEN"):
+        raise ApiError("INVALID_ACTION", "action 只能是 CLOSE 或 REOPEN", 400,
+                       {"allowed": ["CLOSE", "REOPEN"]})
+
+    def run():
+        item_no = str(payload.get("item_no") or "").strip()
+        if not item_no:
+            raise ApiError("MISSING_FIELDS", "必须提供 item_no", 400, {"missing": ["item_no"]})
+        item = get_work_item(conn, principal.project_id, item_no)
+        if action == "REOPEN":
+            item = pools.reopen_work_item(conn, principal, item)
+        else:
+            item = pools.close_work_item(conn, principal, item, payload.get("reason"))
+        return {"command": "C18", "command_name": "关闭条目", "action": action,
+                "item": work_item_row(conn, item),
+                "brief": f"条目 {item_no} 已{'重开' if action == 'REOPEN' else '关闭'}。"}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c18", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c19")
+async def c19(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C19 合并条目：一次完成关闭源条目、写入 merged_into 并迁移关联数据。"""
+    _require_agent(principal)
+    _require_agent_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
+
+    def run():
+        item_no = str(payload.get("item_no") or "").strip()
+        target_no = str(payload.get("target_no") or payload.get("merged_into") or "").strip()
+        if not item_no or not target_no:
+            raise ApiError("MISSING_FIELDS", "必须提供 item_no 与 target_no", 400,
+                           {"missing": [f for f, v in (("item_no", item_no), ("target_no", target_no)) if not v]})
+        item = get_work_item(conn, principal.project_id, item_no)
+        item = pools.mark_duplicate(conn, principal, item, target_no)
+        return {"command": "C19", "command_name": "合并条目",
+                "item": work_item_row(conn, item),
+                "target": work_item_row(conn, get_work_item(conn, principal.project_id, target_no)),
+                "brief": f"条目 {item_no} 已合并到 {target_no}，源条目保留只读快照。"}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c19", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c20")
+async def c20(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C20 移出迭代：按迭代状态与角色收敛权限，执行中移出会记录范围变更并通知执行主理。"""
+    _require_agent(principal)
+
+    def run():
+        iteration_no = str(payload.get("iteration_no") or "").strip()
+        item_no = str(payload.get("item_no") or "").strip()
+        if not iteration_no or not item_no:
+            raise ApiError("MISSING_FIELDS", "必须提供 iteration_no 与 item_no", 400,
+                           {"missing": [f for f, v in (("iteration_no", iteration_no), ("item_no", item_no)) if not v]})
+        iteration = _iteration_for_agent(conn, principal, iteration_no)
+        updated = iteration_service.remove_iteration_item(
+            conn, principal, iteration, item_no, reason=payload.get("reason")
+        )
+        data = iteration_row(conn, updated)
+        return {"command": "C20", "command_name": "移出迭代", "iteration": data,
+                "brief": f"条目 {item_no} 已从迭代 {iteration_no} 移出，状态回到待处理。"}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c20", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
 @router.get("/commands")
 def command_help(principal: Principal = Depends(current_principal)):
     _require_agent(principal)
@@ -1017,8 +1132,7 @@ def command_help(principal: Principal = Depends(current_principal)):
             "SUBMIT_REPORT": "POST /commands/c4/submit-report",
             "CONFIRM": "POST /commands/c4/confirm",
             "RELEASE": "POST /commands/c4/release",
-            "ABORT": "POST /commands/c4/abort",
-            "COMPLETE": "POST /commands/c4/complete（已废弃，返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.8.0 移除）"}},
+            "ABORT": "POST /commands/c4/abort"}},
         "C4_SUBMIT_REVIEW_BODY": {
             "iteration_no": "IT-XXX-0001",
             "idempotency_key": "...",
@@ -1072,10 +1186,6 @@ def command_help(principal: Principal = Depends(current_principal)):
                      "仅本迭代执行主理的 Agent 可代其所属自然人确认；owner_confirmed 必须为 true 且确认表述非空。"
                      "审计只记一条 iteration_completion_confirm，含 Agent、所属自然人与确认时间。"
                      "响应含 memory_review 回显；确认前若该迭代无评估留痕返回 MEMORY_REVIEW_REQUIRED。"),
-        },
-        "C4_COMPLETE_BODY": {
-            "说明": ("已废弃：返回 409 COMPLETE_MERGED_INTO_CONFIRM。正确顺序为先 C4 SUBMIT_REPORT 提交完成报告，"
-                     "再由责任主理 C4 CONFIRM 确认研发完成。该入口计划于 1.8.0 移除。"),
         },
         "C4_RELEASE_BODY": {
             "iteration_no": "IT-XXX-0001",
@@ -1202,4 +1312,31 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "已通过与执行中仅项目负责人、需求管理员可改，并通知执行主理；"
                          "已提交完成报告或已发布后锁定；每次修改写审计并保留目标描述版本，"
                          "非授权角色返回 FORBIDDEN 且写审计。")},
+        "C17": {"name": "反馈转正", "method": "POST", "path": "/commands/c17",
+                "body": {"feedback_no": "FB-XXX-0001", "type": "REQ|BUG", "domain": "功能域",
+                         "acceptance": "验收口径", "title": "可选，缺省沿用反馈标题",
+                         "description": "可选，缺省沿用反馈描述", "idempotency_key": "..."},
+                "说明": ("Agent 代所属自然人转正反馈，语义与人工转正一致：生成条目、建立与源反馈关联、"
+                         "反馈置为已转正并记录目标编号。需项目开启 allow_agent_feedback_promote（默认关闭），"
+                         "且 Agent 与所属自然人均具备项目负责人或需求管理员角色。关闭时返回 "
+                         "AGENT_FEEDBACK_PROMOTE_DISABLED；已转正返回 FEEDBACK_ALREADY_PROMOTED，"
+                         "已关闭返回 FEEDBACK_CLOSED；相同 idempotency_key 重放返回首次结果。")},
+        "C18": {"name": "关闭条目", "method": "POST", "path": "/commands/c18",
+                "body": {"action": "CLOSE|REOPEN（默认 CLOSE）", "item_no": "WI-XXX-0001",
+                         "reason": "可选，关闭原因", "idempotency_key": "..."},
+                "说明": ("仅未交付条目可关闭：待处理、已排期、执行中未提交报告；已完成、已合并、"
+                         "已进入验收阶段的条目拒绝关闭。重开仅限需求管理员/项目负责人并写审计；"
+                         "非授权角色返回 FORBIDDEN 且写审计。")},
+        "C19": {"name": "合并条目", "method": "POST", "path": "/commands/c19",
+                "body": {"item_no": "WI-XXX-0001（源）", "target_no": "WI-XXX-0002（目标）",
+                         "idempotency_key": "..."},
+                "说明": ("一次完成关闭源条目、写入 merged_into、解除源条目迭代关联，并迁移图片、"
+                         "评估意见与反馈关联；允许跨类型合并；源条目保留只读快照；重复合并返回明确错误。")},
+        "C20": {"name": "移出迭代", "method": "POST", "path": "/commands/c20",
+                "body": {"iteration_no": "IT-XXX-0001", "item_no": "WI-XXX-0001",
+                         "reason": "可选，移出原因", "idempotency_key": "..."},
+                "说明": ("已研发完成/已发布/已中止迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定。"
+                         "草案/待评审：迭代创建者、项目负责人、需求管理员可移出；已通过/执行中：仅"
+                         "项目负责人、需求管理员可移出并记录范围变更、通知执行主理；执行主理只能发起"
+                         "移出请求（REMOVE_REQUEST_REQUIRED）。移出后条目回到待处理。")},
     })

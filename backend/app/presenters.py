@@ -379,6 +379,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "allow_release_proxy": bool(row["allow_release_proxy"]),
         "allow_self_review": bool(row["allow_self_review"]),
         "allow_abort_proxy": bool(row["allow_abort_proxy"]),
+        "allow_agent_feedback_promote": bool(row["allow_agent_feedback_promote"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }

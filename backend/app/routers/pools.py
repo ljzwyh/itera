@@ -247,7 +247,9 @@ def work_item_detail(item_no: str, principal: Principal = Depends(current_princi
     item = get_work_item(conn, principal.project_id, item_no)
     _check_object_project(principal, item["project_id"])
     data = work_item_row(conn, item)
-    data["can_edit"] = version_service.can_edit(conn, principal, version_service.TARGET_WORK_ITEM, item)
+    data["locked"] = item["status"] in ("DONE", "CLOSED")
+    data["can_edit"] = (not data["locked"]) and version_service.can_edit(
+        conn, principal, version_service.TARGET_WORK_ITEM, item)
     return _ok(data)
 
 
@@ -348,6 +350,17 @@ def close_work_item(item_no: str, payload: dict,
     item = get_work_item(conn, principal.project_id, item_no)
     _check_object_project(principal, item["project_id"])
     item = pools.close_work_item(conn, principal, item, payload.get("reason"))
+    return _ok(work_item_row(conn, item))
+
+
+@router.post("/api/work-items/{item_no}/reopen")
+def reopen_work_item(item_no: str, principal: Principal = Depends(current_principal),
+                     conn: sqlite3.Connection = Depends(get_db)):
+    """重开已关闭条目：仅需求管理员/项目负责人，写入项目审计。"""
+    require_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
+    item = get_work_item(conn, principal.project_id, item_no)
+    _check_object_project(principal, item["project_id"])
+    item = pools.reopen_work_item(conn, principal, item)
     return _ok(work_item_row(conn, item))
 
 

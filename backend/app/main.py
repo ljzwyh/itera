@@ -98,8 +98,8 @@ async def reject_agent_credentials_on_natural_api(request: Request, call_next):
                         status_code=403,
                         content={"ok": False, "error": {
                             "code": "AGENT_CREDENTIAL_NOT_ALLOWED",
-                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C16 命令接口或 MCP",
-                            "details": {"use": ["C1–C16", "/commands/*", "/mcp"]},
+                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C20 命令接口或 MCP",
+                            "details": {"use": ["C1–C20", "/commands/*", "/mcp"]},
                         }},
                     )
     return await call_next(request)

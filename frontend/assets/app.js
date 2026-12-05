@@ -300,9 +300,9 @@ const AUDIT_SENTENCES = {
     const fields = { strategy_version: '策略版本', access_mode: '访问模式',
       allow_iteration_review_proxy: 'Agent 代评审', allow_completion_confirm_proxy: 'Agent 代确认',
       allow_release_proxy: 'Agent 代发布', allow_self_review: '创建者自评审',
-      allow_abort_proxy: 'Agent 代中止' };
+      allow_abort_proxy: 'Agent 代中止', allow_agent_feedback_promote: 'Agent 自主转正' };
     const flags = ['allow_iteration_review_proxy', 'allow_completion_confirm_proxy',
-      'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy'];
+      'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy', 'allow_agent_feedback_promote'];
     const fmt = (key, value) => flags.includes(key) ? (value ? '允许' : '不允许') : (value ?? '—');
     const changes = Object.keys(fields)
       .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
@@ -888,6 +888,16 @@ function renderShell() {
           <div><div class="page-title" id="page-title">${hasProject ? '项目看板' : isSystemAdmin() ? '系统管理' : '公共反馈项目'}</div><div class="page-sub" id="page-sub"></div></div>
           <div class="topbar-actions">
             ${hasProject ? '<button class="btn sm" id="notify-btn">通知 <span id="notify-count" class="badge gray" style="display:none">0</span></button>' : ''}
+            <div class="user-menu" id="user-menu">
+              <button class="btn sm" id="user-menu-btn" aria-haspopup="true" aria-expanded="false">
+                ${esc((state.account && (state.account.display_name || state.account.username)) || '账号')} ▾
+              </button>
+              <div class="user-menu-panel" id="user-menu-panel" hidden>
+                <div class="user-menu-meta">${esc((state.account && state.account.username) || '')}</div>
+                <button class="btn sm ghost user-menu-item" id="change-password-btn">修改密码</button>
+                <button class="btn sm ghost user-menu-item" id="menu-logout-btn">退出登录</button>
+              </div>
+            </div>
           </div>
         </header>
         ${hasProject && isArchived() ? `<div class="notice" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;justify-content:space-between"><span>该项目已归档，页面为只读。可在「项目配置」中恢复，或切换到其他项目。</span>${isSystemAdmin() ? '<a class="btn sm" href="#/system/projects">去系统管理恢复</a>' : ''}</div>` : ''}
@@ -917,6 +927,36 @@ function renderShell() {
     renderLogin();
   });
   $('#notify-btn')?.addEventListener('click', openNotifications);
+  const userMenuBtn = $('#user-menu-btn');
+  const userMenuPanel = $('#user-menu-panel');
+  if (userMenuBtn && userMenuPanel) {
+    userMenuBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const open = userMenuPanel.hidden;
+      userMenuPanel.hidden = !open;
+      userMenuBtn.setAttribute('aria-expanded', String(open));
+    });
+    if (!document.body.dataset.userMenuBound) {
+      document.body.dataset.userMenuBound = '1';
+      document.addEventListener('click', (event) => {
+        const panel = document.getElementById('user-menu-panel');
+        const button = document.getElementById('user-menu-btn');
+        if (panel && !panel.hidden && !event.target.closest('#user-menu')) {
+          panel.hidden = true;
+          button?.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+  }
+  $('#change-password-btn')?.addEventListener('click', () => {
+    if (userMenuPanel) userMenuPanel.hidden = true;
+    openChangePassword();
+  });
+  $('#menu-logout-btn')?.addEventListener('click', async () => {
+    try { await api('/api/auth/logout', { method: 'POST' }); } catch (err) { /* 忽略 */ }
+    clearSession();
+    renderLogin();
+  });
 }
 
 async function loadContext() {
@@ -1323,7 +1363,7 @@ async function openFeedback(feedbackNo) {
       if (fb.can_edit) actions.push('<button class="btn" data-edit-feedback>编辑内容</button>');
       if (['RECEIVED', 'NEED_INFO'].includes(fb.status)) actions.push('<button class="btn" data-triaging>开始评估</button>');
       if (fb.status === 'TRIAGING') actions.push('<button class="btn" data-needinfo>标记待补充</button>');
-      if (['TRIAGING', 'NEED_INFO'].includes(fb.status) && canPromote()) {
+      if (['RECEIVED', 'TRIAGING', 'NEED_INFO'].includes(fb.status) && canPromote()) {
         actions.push('<button class="btn primary" data-promote>转正为需求/BUG</button>');
       }
       actions.push('<button class="btn danger" data-close>结案</button>');
@@ -1600,9 +1640,10 @@ async function viewItems() {
 async function openItem(itemNo) {
   try {
     const item = await api(`/api/work-items/${encodeURIComponent(itemNo)}`);
-    const editable = Boolean(item.can_edit);
+    const locked = Boolean(item.locked) || ['DONE', 'CLOSED'].includes(item.status);
+    const editable = Boolean(item.can_edit) && !locked;
     const canWrite = !isArchived() && !isReadOnly();
-    const canMerge = editable || (item.iteration_no && item.owner && item.owner.member_id === state.me.member_id);
+    const canMerge = !locked && (editable || (item.iteration_no && item.owner && item.owner.member_id === state.me.member_id));
     openModal({
       title: item.title,
       sub: `${item.item_no} · ${item.type_label} · ${item.source_label}`,
@@ -1613,6 +1654,7 @@ async function openItem(itemNo) {
           ${item.importance ? badge('重要', 'red') : ''} ${item.urgency ? badge('紧急', 'amber') : ''}
           ${item.merged_into ? badge(`已合并至 ${item.merged_into}`, 'gray') : ''}
         </div>
+        ${locked ? `<div class="notice" style="margin-bottom:12px">条目已${item.status === 'DONE' ? '完成' : '关闭'}，正文、评估与版本回退均已锁定；确需更正请补充说明或新建条目。</div>` : ''}
         <dl class="kv">
           <dt>描述</dt><dd style="white-space:pre-wrap">${esc(item.description)}</dd>
           <dt>功能域</dt><dd>${esc(item.domain || '—')}</dd>
@@ -1628,16 +1670,27 @@ async function openItem(itemNo) {
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(item.evaluations)}</div>`,
       footer: `<div class="left btn-row">
         <button class="btn" data-versions>版本历史</button>
-        ${canWrite ? '<button class="btn" data-eval>写入评估</button>' : ''}
+        ${canWrite && !locked ? '<button class="btn" data-eval>写入评估</button>' : ''}
         ${editable ? '<button class="btn" data-edit>编辑字段</button>' : ''}
         ${canMerge ? '<button class="btn" data-merge>标记重复</button>' : ''}
         ${editable && !['CLOSED', 'DONE'].includes(item.status) ? '<button class="btn danger" data-close-item>关闭条目</button>' : ''}
+        ${canWrite && item.status === 'CLOSED' && !item.merged_into && hasRole('requirement_admin') ? '<button class="btn" data-reopen-item>重开条目</button>' : ''}
       </div><button class="btn ghost" data-close>关闭</button>`,
       onMount: (root) => {
+        const reopenBtn = $('[data-reopen-item]', root);
+        if (reopenBtn) reopenBtn.addEventListener('click', async () => {
+          if (!confirm('确认重开该条目？重开后状态回到待处理，并写入审计。')) return;
+          try {
+            await api(`/api/work-items/${encodeURIComponent(item.item_no)}/reopen`, { method: 'POST' });
+            closeModal();
+            toast('条目已重开', 'success');
+            await refreshAfterWrite();
+          } catch (err) { errorToast(err); }
+        });
         const evalBtn = $('[data-eval]', root);
         if (evalBtn) evalBtn.addEventListener('click', () => openEvaluationForm('work_item', item.item_no, () => openItem(item.item_no)));
         $('[data-versions]', root).addEventListener('click',
-          () => openVersions('work-items', item.item_no, item.title, item.can_edit, () => openItem(item.item_no)));
+          () => openVersions('work-items', item.item_no, item.title, editable, () => openItem(item.item_no)));
         const editBtn = $('[data-edit]', root);
         if (editBtn) editBtn.addEventListener('click', () => openEditItem(item));
         const mergeBtn = $('[data-merge]', root);
@@ -1742,6 +1795,53 @@ function openEditFeedback(fb) {
   });
 }
 
+const SNAPSHOT_FIELD_LABELS = {
+  title: '标题', description: '描述', type: '类型', domain: '功能域', impact: '影响面',
+  severity: '严重度', acceptance: '验收口径', prereq_note: '前置说明',
+  importance: '重要', urgency: '紧急', contact: '联系人', environment: '环境信息',
+};
+const SNAPSHOT_FIELD_ORDER = [
+  'title', 'type', 'description', 'domain', 'impact', 'severity', 'acceptance',
+  'prereq_note', 'importance', 'urgency', 'contact', 'environment',
+];
+
+function snapshotValueHtml(value) {
+  if (value === null || value === undefined || value === '') return '<span class="hint">—</span>';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (Array.isArray(value)) {
+    return value.length
+      ? value.map((item) => `<div>· ${snapshotValueHtml(item)}</div>`).join('')
+      : '<span class="hint">—</span>';
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value);
+    return entries.length
+      ? entries.map(([key, item]) => `<div>${esc(SNAPSHOT_FIELD_LABELS[key] || key)}：${snapshotValueHtml(item)}</div>`).join('')
+      : '<span class="hint">—</span>';
+  }
+  return esc(String(value));
+}
+
+function snapshotFieldsHtml(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return `<div class="snapshot-box">${snapshotValueHtml(snapshot)}</div>`;
+  }
+  const keys = Object.keys(snapshot);
+  const ordered = [
+    ...SNAPSHOT_FIELD_ORDER.filter((key) => keys.includes(key)),
+    ...keys.filter((key) => !SNAPSHOT_FIELD_ORDER.includes(key)),
+  ];
+  if (!ordered.length) return '<div class="hint">该版本没有可展示的字段。</div>';
+  const display = (key, value) => {
+    if (key === 'type') return esc({ REQ: '需求', BUG: '缺陷' }[value] || value);
+    if (key === 'impact') return esc(IMPACT_LABELS[value] || value);
+    if (key === 'severity') return esc(SEVERITY_LABELS[value] || value);
+    return snapshotValueHtml(value);
+  };
+  return `<dl class="kv snapshot-box">${ordered.map((key) =>
+    `<dt>${esc(SNAPSHOT_FIELD_LABELS[key] || key)}</dt><dd>${display(key, snapshot[key])}</dd>`).join('')}</dl>`;
+}
+
 async function openVersions(resource, targetNo, title, canEdit, refresh) {
   let versions;
   try {
@@ -1758,7 +1858,7 @@ async function openVersions(resource, targetNo, title, canEdit, refresh) {
       <div style="min-width:0">
         <div class="list-title">v${v.version_no}${v.version_no === 1 ? '（初始版本）' : ''}${v.version_no === latest ? ' · 当前' : ''}</div>
         <div class="list-meta">${fmtTime(v.created_at)} · ${esc(editor)}${v.note ? ` · ${esc(v.note)}` : ''}</div>
-        <details style="margin-top:6px"><summary class="hint">查看快照</summary><pre class="md-code">${esc(JSON.stringify(v.snapshot, null, 2))}</pre></details>
+        <details style="margin-top:6px"><summary class="hint">查看快照</summary>${snapshotFieldsHtml(v.snapshot)}</details>
       </div>
       ${canEdit && v.version_no !== latest ? `<button class="btn sm" data-restore="${v.version_no}">回退到此版本</button>` : ''}
     </div>`;
@@ -2059,7 +2159,11 @@ async function viewIterationDetail(iterationNo) {
       ${availability.map((w) => `<div style="margin-top:4px">${esc(w.name)}：${esc(w.reason)}${w.since ? ` · ${fmtTime(w.since)}` : ''}</div>`).join('')}
       <div style="margin-top:4px">迭代状态与内容保持不变。若责任主理或实际执行者已失去执行角色，切换阶段、写进展、提交报告、确认研发完成、迭代内加/移出条目会被拒绝（EXECUTOR_ROLE_REQUIRED）；发布、中止、更换主理、重置、报告修订与评审不受影响。项目负责人可随时使用「更换主理」「重置迭代」「中止迭代」应急处置。</div>
     </div>` : '';
-  const canRemove = actions.includes('SWITCH_STAGE') || hasRole('requirement_admin');
+  const isIterationCreator = Boolean(it.created_by && it.created_by.member_id === state.me.member_id);
+  const removableStage = ['DRAFT', 'PENDING_REVIEW', 'APPROVED', 'IN_EXECUTION'].includes(it.status);
+  const removalLocked = Boolean(it.has_report) || it.stage === 'READY_RELEASE';
+  const canRemove = removableStage && !removalLocked
+    && (hasRole('requirement_admin') || (isIterationCreator && ['DRAFT', 'PENDING_REVIEW'].includes(it.status)));
 
   const renderItemRow = (item) => `
     <tr>
@@ -2073,7 +2177,7 @@ async function viewIterationDetail(iterationNo) {
       <td class="nowrap">${fmtTime(item.added_at)}</td>
       <td class="nowrap">
         <button class="btn sm ghost" data-open-item="${esc(item.item_no)}">详情</button>
-        ${(canRemove && it.status === 'IN_EXECUTION') ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
+        ${canRemove ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
       </td>
     </tr>`;
 
@@ -2491,9 +2595,10 @@ async function switchStage(iterationNo, stage) {
 }
 
 async function removeIterationItem(iterationNo, itemNo) {
-  if (!confirm(`确认将 ${itemNo} 移出当前迭代？条目会回到待处理。`)) return;
+  const reason = prompt(`确认将 ${itemNo} 移出当前迭代？条目会回到待处理。可填写原因（执行中迭代会记录范围变更并通知执行主理）：`, '');
+  if (reason === null) return;
   try {
-    await api(`/api/iterations/${encodeURIComponent(iterationNo)}/items/${encodeURIComponent(itemNo)}/remove`, { method: 'POST', body: {} });
+    await api(`/api/iterations/${encodeURIComponent(iterationNo)}/items/${encodeURIComponent(itemNo)}/remove`, { method: 'POST', body: { reason: reason || null } });
     toast('条目已移出迭代', 'success');
     await refreshAfterWrite();
   } catch (err) { errorToast(err); }
@@ -2840,9 +2945,9 @@ async function releaseIteration(it) {
     sub: `${it.iteration_no} · 发布后迭代闭环，发布版本号不可修改`,
     body: `<div class="form">
       <div class="form-row"><label>发布版本号<span class="req">*</span></label>
-        <input type="text" id="rel-version" placeholder="例如 1.8.0" autocomplete="off">
+        <input type="text" id="rel-version" placeholder="例如 1.9.0" autocomplete="off">
       </div>
-      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.8.0）；同一项目内不可重复；发布后不可修改，填写错误须通过下一次发布修正。</div>
+      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.9.0）；同一项目内不可重复；发布后不可修改，填写错误须通过下一次发布修正。</div>
     </div>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rel-save">确认发布</button>',
     onMount: (root) => {
@@ -2851,7 +2956,7 @@ async function releaseIteration(it) {
       $('#rel-save', root).addEventListener('click', async () => {
         const version = input.value.trim();
         if (!version) return toast('请填写发布版本号', 'error');
-        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.8.0）', 'error');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.9.0）', 'error');
         try {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release`, {
             method: 'POST', body: { release_version: version },
@@ -3650,6 +3755,7 @@ async function viewSettings(section = 'config') {
           <dt>Agent 代确认</dt><dd>${project.allow_completion_confirm_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">责任主理所属自然人明确确认后，Agent 可代确认研发完成</span></dd>
           <dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">项目负责人明确确认后，其 Agent 可代发布研发完成的迭代</span></dd>
           <dt>Agent 代中止</dt><dd>${project.allow_abort_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确授权，其 Agent 可代中止非终态迭代</span></dd>
+          <dt>Agent 自主转正</dt><dd>${project.allow_agent_feedback_promote ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后具备转正权限的 Agent 可把反馈转为需求/BUG</span></dd>
           <dt>创建者自评审</dt><dd>${project.allow_self_review ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">开启后创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审</span></dd>
         </dl>
         ${admin ? `
@@ -3678,6 +3784,10 @@ async function viewSettings(section = 'config') {
             <option value="1" ${project.allow_self_review ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_self_review ? '' : 'selected'}>不允许</option>
           </select><div class="hint">开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时关闭。</div></div>
+          <div class="form-row"><label>Agent 自主转正</label><select id="st-agent-promote">
+            <option value="1" ${project.allow_agent_feedback_promote ? 'selected' : ''}>允许</option>
+            <option value="0" ${project.allow_agent_feedback_promote ? '' : 'selected'}>不允许</option>
+          </select><div class="hint">默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C17 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。</div></div>
           <div class="form-error" id="st-error" style="display:none"></div>
           <div><button class="btn primary" type="submit">保存配置</button><span class="hint" style="margin-left:8px">保存会生成新的策略版本</span></div>
         </form>` : '<div class="hint section-gap">仅项目负责人可以修改项目配置。</div>'}
@@ -3856,6 +3966,7 @@ async function viewSettings(section = 'config') {
         allow_release_proxy: $('#st-release-proxy').value === '1',
         allow_self_review: $('#st-self-review').value === '1',
         allow_abort_proxy: $('#st-abort-proxy').value === '1',
+        allow_agent_feedback_promote: $('#st-agent-promote').value === '1',
       };
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
       toast('项目配置已更新', 'success');
@@ -4836,17 +4947,55 @@ function openSystemAccountModal(orgs, account = null) {
   });
 }
 
-function openResetPasswordModal(accountId) {
-  const isSelfSuper = Boolean(state.account && state.account.id === accountId
-    && state.account.system_role === 'super_admin');
+function openChangePassword() {
   openModal({
-    title: isSelfSuper ? '修改密码' : '重置密码',
-    sub: isSelfSuper ? '保存后当前会话会失效，请用新密码重新登录' : '重置后该账号的现有会话立即失效',
+    title: '修改密码',
+    sub: '修改本人登录密码；成功后保留当前会话，其他设备上的会话全部失效',
+    body: `<form class="form" id="cp-form">
+      <div class="form-row"><label>原密码<span class="req">*</span></label><input type="password" id="cp-old" autocomplete="current-password"></div>
+      <div class="form-row"><label>新密码<span class="req">*</span></label><input type="password" id="cp-new" placeholder="至少 6 位，且不能与原密码相同" autocomplete="new-password"></div>
+      <div class="form-row"><label>确认新密码<span class="req">*</span></label><input type="password" id="cp-confirm" autocomplete="new-password"></div>
+      <div class="hint">连续输错原密码 5 次将锁定 15 分钟。超级管理员可在「系统管理 → 账号」重置他人密码。</div>
+      <div class="form-error" id="cp-error" style="display:none"></div>
+    </form>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="cp-save">保存新密码</button>',
+    onMount: (root) => {
+      $('#cp-save', root).addEventListener('click', async () => {
+        const oldPassword = $('#cp-old', root).value;
+        const newPassword = $('#cp-new', root).value;
+        const confirmPassword = $('#cp-confirm', root).value;
+        const errorBox = $('#cp-error', root);
+        errorBox.style.display = 'none';
+        const fail = (message) => { errorBox.textContent = message; errorBox.style.display = 'block'; };
+        if (!oldPassword) return fail('请输入原密码');
+        if (newPassword.length < 6) return fail('新密码至少 6 位');
+        if (newPassword === oldPassword) return fail('新密码不能与原密码相同');
+        if (newPassword !== confirmPassword) return fail('两次输入的新密码不一致');
+        try {
+          await api('/api/auth/change-password', {
+            method: 'POST',
+            body: { old_password: oldPassword, new_password: newPassword },
+          });
+          closeModal();
+          toast('密码已修改，其他设备上的会话已失效', 'success');
+        } catch (err) { fail(err.message); }
+      });
+    },
+  });
+}
+
+function openResetPasswordModal(accountId) {
+  // 修改本人密码统一走自助入口（校验原密码）；只有重置他人密码才走系统管理员重置。
+  if (state.account && state.account.id === accountId) return openChangePassword();
+  openModal({
+    title: '重置密码',
+    sub: '重置后该账号的现有会话立即失效',
     body: `<form class="form" id="rp-form">
       <div class="form-row"><label>新密码<span class="req">*</span></label><input type="password" id="rp-password" placeholder="至少 6 位"></div>
+      <div class="hint">超级管理员重置他人密码无需原密码，操作会写入账号级系统审计。</div>
       <div class="form-error" id="rp-error" style="display:none"></div>
     </form>`,
-    footer: `<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rp-save">${isSelfSuper ? '保存新密码' : '重置密码'}</button>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rp-save">重置密码</button>',
     onMount: (root) => {
       $('#rp-save', root).addEventListener('click', async () => {
         const password = $('#rp-password', root).value;

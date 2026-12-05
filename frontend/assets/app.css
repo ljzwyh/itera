@@ -492,3 +492,14 @@ pre.report {
 .diff-item-controls { display: flex; gap: 8px; align-items: center; }
 .diff-item-controls select { width: 96px; flex: none; }
 .diff-item-controls input { flex: 1; min-width: 0; }
+
+/* 顶栏用户菜单 */
+.user-menu { position: relative; }
+.user-menu-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 168px; padding: 8px; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .16); display: flex; flex-direction: column; gap: 4px; }
+.user-menu-meta { padding: 4px 8px 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; border-bottom: 1px solid var(--line); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; }
+.user-menu-item { width: 100%; justify-content: flex-start; text-align: left; }
+
+/* 版本历史快照：结构化渲染，容器内滚动，长文本换行，不出现横向溢出 */
+.snapshot-box { max-height: 320px; overflow-y: auto; overflow-x: hidden; padding: 10px 12px; margin-top: 8px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; }
+.snapshot-box dt { padding-top: 2px; }
+.snapshot-box dd { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }

@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   system_role TEXT CHECK(system_role IN ('super_admin', 'sub_admin')),
   org_unit_id INTEGER REFERENCES org_units(id),
   active INTEGER NOT NULL DEFAULT 1,
+  failed_password_attempts INTEGER NOT NULL DEFAULT 0,
+  password_locked_until TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS projects (
   allow_release_proxy INTEGER NOT NULL DEFAULT 1,
   allow_self_review INTEGER NOT NULL DEFAULT 0,
   allow_abort_proxy INTEGER NOT NULL DEFAULT 0,
+  allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 

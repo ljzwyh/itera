@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把十六条 Agent 命令映射成十六个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把二十条 Agent 命令映射成二十个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的十六条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的二十条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册十六个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册二十个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -197,10 +197,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
             "并传 owner_confirmed=true 与 owner_confirmation_note；发布须同时传 release_version"
-            "（MAJOR.MINOR.PATCH，如 1.8.0，同项目内不可重复，发布后不可修改）；"
+            "（MAJOR.MINOR.PATCH，如 1.9.0，同项目内不可重复，发布后不可修改）；"
             "ABORT 由项目负责人所属 Agent 代为中止非终态迭代，须项目开启 allow_abort_proxy（默认关闭），"
             "传 reason、owner_confirmed=true 与 owner_confirmation_note；"
-            "COMPLETE 已废弃，调用返回 409 COMPLETE_MERGED_INTO_CONFIRM，计划于 1.8.0 移除；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
             "images 可传 [{filename, content_base64}] 作为完成报告图片；"
             "SUBMIT_REPORT 与 CONFIRM 的响应都含 memory_review；CONFIRM 对无评估留痕的迭代返回 "
@@ -209,7 +208,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     )
     async def c4_iteration_execute(
         action: Literal["LIST", "SUBMIT_REVIEW", "ADD_ITEMS", "TAKE", "PACK", "REVIEW",
-                        "SUBMIT_REPORT", "CONFIRM", "RELEASE", "ABORT", "COMPLETE"],
+                        "SUBMIT_REPORT", "CONFIRM", "RELEASE", "ABORT"],
         iteration_no: str | None = None,
         item_nos: list[str] | None = None,
         since: str | None = None,
@@ -235,7 +234,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
                                         "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/"
-                                                   "SUBMIT_REPORT/CONFIRM/RELEASE/ABORT/COMPLETE 时必须提供 iteration_no"},
+                                                   "SUBMIT_REPORT/CONFIRM/RELEASE/ABORT 时必须提供 iteration_no"},
                                        ensure_ascii=False))
         payload: dict[str, Any] = {"iteration_no": iteration_no, "idempotency_key": idempotency_key}
         path = {"SUBMIT_REVIEW": "/commands/c4/submit-review",
@@ -244,8 +243,7 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
                 "REVIEW": "/commands/c4/review",
                 "SUBMIT_REPORT": "/commands/c4/submit-report",
                 "CONFIRM": "/commands/c4/confirm", "RELEASE": "/commands/c4/release",
-                "ABORT": "/commands/c4/abort",
-                "COMPLETE": "/commands/c4/complete"}[action]
+                "ABORT": "/commands/c4/abort"}[action]
         if action == "ADD_ITEMS":
             payload["item_nos"] = item_nos
         if action == "PACK":
@@ -269,12 +267,6 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             payload["completion_report"] = completion_report
             payload["items_diff"] = items_diff
             payload["memory_review"] = memory_review
-            payload["release_note"] = release_note
-            payload["images"] = images
-        if action == "COMPLETE":
-            if report_markdown is not None:
-                payload["report_markdown"] = report_markdown
-            payload["completion_report"] = completion_report
             payload["release_note"] = release_note
             payload["images"] = images
         return await with_images(await request("POST", path, payload))
@@ -574,6 +566,97 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         return await with_images(await request("POST", "/commands/c16/goal", {
             "iteration_no": iteration_no,
             "goal_period": goal_period,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c17_feedback_promote",
+        description=(
+            "C17 反馈转正：Agent 代所属自然人把指定反馈转为需求（REQ）或 BUG，语义与人工转正一致。"
+            "需项目开启 allow_agent_feedback_promote（默认关闭），且 Agent 与所属自然人均具备项目负责人"
+            "或需求管理员权限。成功后生成条目、建立与源反馈的关联、反馈置为已转正并记录目标编号。"
+            "开关关闭返回 AGENT_FEEDBACK_PROMOTE_DISABLED；已转正返回 FEEDBACK_ALREADY_PROMOTED，"
+            "已关闭返回 FEEDBACK_CLOSED；相同 idempotency_key 重放返回首次结果。"
+        ),
+    )
+    async def c17_feedback_promote(
+        feedback_no: str,
+        type: Literal["REQ", "BUG"],
+        domain: str,
+        acceptance: str,
+        idempotency_key: str,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c17", {
+            "feedback_no": feedback_no,
+            "type": type,
+            "domain": domain,
+            "acceptance": acceptance,
+            "title": title,
+            "description": description,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c18_workitem_close",
+        description=(
+            "C18 关闭条目：action=CLOSE 关闭未交付条目（待处理、已排期、执行中未提交报告）；"
+            "已完成条目、已合并条目与进入验收阶段的条目会被拒绝。action=REOPEN 由需求管理员重开"
+            "已关闭条目并写审计。权限同转正规则；非授权角色返回 FORBIDDEN 并写审计。"
+        ),
+    )
+    async def c18_workitem_close(
+        item_no: str,
+        idempotency_key: str,
+        action: Literal["CLOSE", "REOPEN"] = "CLOSE",
+        reason: str | None = None,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c18", {
+            "action": action,
+            "item_no": item_no,
+            "reason": reason,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c19_workitem_merge",
+        description=(
+            "C19 合并条目：把源条目合并到目标条目，一次完成关闭源条目、写入 merged_into、"
+            "解除源条目迭代关联，并迁移图片、评估意见与反馈关联；不同条目类型之间也可合并。"
+            "源条目保留只读快照且不可再编辑；重复合并返回明确错误且不产生重复数据。"
+        ),
+    )
+    async def c19_workitem_merge(
+        item_no: str,
+        target_no: str,
+        idempotency_key: str,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c19", {
+            "item_no": item_no,
+            "target_no": target_no,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c20_iteration_item_remove",
+        description=(
+            "C20 移出迭代：把条目从指定迭代移出并回到待处理。已研发完成/已发布/已中止的迭代禁止移出；"
+            "条目已提交完成报告或进入验收阶段后锁定。草案/待评审由迭代创建者、项目负责人、需求管理员操作；"
+            "已通过/执行中仅项目负责人、需求管理员操作，执行主理只能发起移出请求。"
+            "执行中移出会记录范围变更并通知执行主理。"
+        ),
+    )
+    async def c20_iteration_item_remove(
+        iteration_no: str,
+        item_no: str,
+        idempotency_key: str,
+        reason: str | None = None,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c20", {
+            "iteration_no": iteration_no,
+            "item_no": item_no,
+            "reason": reason,
             "idempotency_key": idempotency_key,
         }))
 

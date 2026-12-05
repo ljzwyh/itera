@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
@@ -23,7 +24,16 @@ from ..auth import (
     require_human,
     verify_password,
 )
-from ..common import PAGE_SIZE_DEFAULT, ApiError, dump_json, load_json, page_meta, page_params, utcnow
+from ..common import (
+    PAGE_SIZE_DEFAULT,
+    ApiError,
+    dump_json,
+    load_json,
+    page_meta,
+    page_params,
+    parse_time,
+    utcnow,
+)
 from ..config import PUBLIC_URL, PUBLIC_URL_ENV, SESSION_TTL_HOURS, public_url_issue
 from ..constants import (
     LEGACY_READONLY_ROLES,
@@ -48,6 +58,7 @@ from ..store import (
 )
 from ..services.projects_admin import create_project as admin_create_project
 from ..services.projects_admin import set_project_status as admin_set_project_status
+from ..services.system import system_audit
 
 router = APIRouter()
 
@@ -210,6 +221,72 @@ def logout(authorization: str | None = Header(default=None), conn: sqlite3.Conne
     # 退出响应返回即代表会话已失效：显式提交后再返回，避免旧 token 短暂仍可用。
     conn.commit()
     return _ok({"logged_out": True})
+
+
+@router.post("/api/auth/change-password")
+def change_password(payload: dict, request: Request,
+                    authorization: str | None = Header(default=None),
+                    conn: sqlite3.Connection = Depends(get_db)):
+    """自助改密（BUG-itera-0010）：校验原密码，保留当前会话并让其他设备会话失效。"""
+    token = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+    if not token.startswith("sess_"):
+        raise ApiError("UNAUTHENTICATED", "请先登录后再修改密码", 401)
+    row = conn.execute(
+        "SELECT s.expires_at, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token = ?",
+        (token,),
+    ).fetchone()
+    if not row or row["expires_at"] < utcnow():
+        raise ApiError("UNAUTHENTICATED", "会话已失效，请重新登录", 401)
+    if not row["active"]:
+        raise ApiError("ACCOUNT_DISABLED", "账号已停用，请联系系统管理员", 403)
+    now = utcnow()
+    locked_until = row["password_locked_until"]
+    locked_dt = parse_time(locked_until)
+    if locked_dt and locked_dt > datetime.now(timezone.utc):
+        raise ApiError("ACCOUNT_TEMPORARILY_LOCKED", "连续输错原密码 5 次，账号已锁定 15 分钟",
+                       429, {"locked_until": locked_until})
+    old_password = str(payload.get("old_password") or "")
+    new_password = str(payload.get("new_password") or "")
+    if not old_password or not new_password:
+        raise ApiError("MISSING_FIELDS", "原密码与新密码均必填", 400,
+                       {"missing": [k for k, v in (("old_password", old_password), ("new_password", new_password)) if not v]})
+    if len(new_password) < 6:
+        raise ApiError("WEAK_PASSWORD", "新密码至少 6 位", 400)
+    if new_password == old_password:
+        raise ApiError("PASSWORD_UNCHANGED", "新密码不能与当前密码相同", 400)
+    source = {"source": "SELF_SERVICE", "channel": "WEB",
+              "client": request.client.host if request.client else None, "at": now}
+    if not verify_password(old_password, row["password_hash"]):
+        attempts = int(row["failed_password_attempts"] or 0) + 1
+        if attempts >= 5:
+            until = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(
+                timespec="seconds").replace("+00:00", "Z")
+            conn.execute(
+                "UPDATE accounts SET failed_password_attempts = 0, password_locked_until = ? WHERE id = ?",
+                (until, row["id"]),
+            )
+            system_audit(conn, int(row["id"]), "account_password_locked", "account", str(row["id"]),
+                         None, {**source, "locked_until": until, "reason": "5 次原密码错误"})
+            conn.commit()
+            raise ApiError("ACCOUNT_TEMPORARILY_LOCKED", "连续输错原密码 5 次，账号已锁定 15 分钟",
+                           429, {"locked_until": until})
+        conn.execute("UPDATE accounts SET failed_password_attempts = ? WHERE id = ?", (attempts, row["id"]))
+        system_audit(conn, int(row["id"]), "account_password_change_failed", "account", str(row["id"]),
+                     None, {**source, "attempts": attempts})
+        conn.commit()
+        raise ApiError("INVALID_OLD_PASSWORD", "原密码错误", 400,
+                       {"remaining_attempts": 5 - attempts})
+    conn.execute(
+        "UPDATE accounts SET password_hash = ?, failed_password_attempts = 0, password_locked_until = NULL "
+        "WHERE id = ?",
+        (hash_password(new_password), row["id"]),
+    )
+    # 保留当前会话，其他设备上的会话全部失效。
+    conn.execute("DELETE FROM sessions WHERE account_id = ? AND token <> ?", (row["id"], token))
+    system_audit(conn, int(row["id"]), "account_password_change", "account", str(row["id"]),
+                 None, {**source, "other_sessions_revoked": True})
+    conn.commit()
+    return _ok({"changed": True, "other_sessions_revoked": True})
 
 
 @router.get("/api/projects")
@@ -730,14 +807,17 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
                               principal.project["allow_self_review"])
     abort_proxy = _proxy_flag(payload.get("allow_abort_proxy"),
                               principal.project["allow_abort_proxy"])
+    agent_feedback_promote = _proxy_flag(payload.get("allow_agent_feedback_promote"),
+                                         principal.project["allow_agent_feedback_promote"])
     next_version = int(principal.project["strategy_version"]) + 1
     now = utcnow()
     conn.execute(
         "UPDATE projects SET feedback_secret = ?, strategy_version = ?, "
         "access_mode = ?, allow_iteration_review_proxy = ?, allow_completion_confirm_proxy = ?, "
-        "allow_release_proxy = ?, allow_self_review = ?, allow_abort_proxy = ? WHERE id = ?",
+        "allow_release_proxy = ?, allow_self_review = ?, allow_abort_proxy = ?, "
+        "allow_agent_feedback_promote = ? WHERE id = ?",
         (feedback_secret, next_version, access_mode, review_proxy, confirm_proxy, release_proxy,
-         self_review, abort_proxy, principal.project_id),
+         self_review, abort_proxy, agent_feedback_promote, principal.project_id),
     )
     conn.execute(
         "INSERT INTO strategy_versions(project_id, version, item_limit, min_fill, changed_by, created_at) "
@@ -754,14 +834,16 @@ def update_settings(project_key: str, payload: dict, principal: Principal = Depe
            "allow_completion_confirm_proxy": bool(principal.project["allow_completion_confirm_proxy"]),
            "allow_release_proxy": bool(principal.project["allow_release_proxy"]),
            "allow_self_review": bool(principal.project["allow_self_review"]),
-           "allow_abort_proxy": bool(principal.project["allow_abort_proxy"])},
+           "allow_abort_proxy": bool(principal.project["allow_abort_proxy"]),
+           "allow_agent_feedback_promote": bool(principal.project["allow_agent_feedback_promote"])},
           {"strategy_version": next_version,
            "access_mode": access_mode,
            "allow_iteration_review_proxy": bool(review_proxy),
            "allow_completion_confirm_proxy": bool(confirm_proxy),
            "allow_release_proxy": bool(release_proxy),
            "allow_self_review": bool(self_review),
-           "allow_abort_proxy": bool(abort_proxy)})
+           "allow_abort_proxy": bool(abort_proxy),
+           "allow_agent_feedback_promote": bool(agent_feedback_promote)})
     conn.commit()
     return _ok(project_row(project))
 

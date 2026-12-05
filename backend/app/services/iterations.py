@@ -1248,11 +1248,11 @@ def _require_release_version(conn: sqlite3.Connection, iteration: sqlite3.Row,
     raw = payload.get("release_version")
     version = str(raw).strip() if raw is not None else ""
     if not version:
-        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.8.0）", 400,
+        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.9.0）", 400,
                        {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH"})
     if not re.fullmatch(RELEASE_VERSION_PATTERN, version):
         raise ApiError("INVALID_RELEASE_VERSION",
-                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.8.0）", 400,
+                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.9.0）", 400,
                        {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH",
                         "value": version})
     duplicate = conn.execute(
@@ -1742,9 +1742,15 @@ def add_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     return get_work_item(conn, iteration["project_id"], item["item_no"])
 
 
-def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, item_no: str) -> sqlite3.Row:
+def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite3.Row, item_no: str,
+                          reason: str | None = None) -> sqlite3.Row:
+    """移出迭代条目（REQ-itera-0065）。
+
+    边界：已研发完成/已发布/已中止的迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定。
+    权限：草案/待评审由迭代创建者、项目负责人、需求管理员操作；已通过/执行中仅项目负责人、
+    需求管理员操作，执行主理只能发起移出请求。执行中移出会记录范围变更并通知执行主理。
+    """
     ensure_executor_present(iteration)
-    assert_execution_permission(conn, iteration, principal)
     item = get_work_item(conn, iteration["project_id"], item_no)
     link = conn.execute(
         "SELECT * FROM iteration_items WHERE iteration_id = ? AND item_no = ?",
@@ -1754,16 +1760,42 @@ def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite
         raise ApiError("ITEM_NOT_IN_ITERATION", "该条目不属于此迭代", 404)
     if iteration["status"] in ("DEV_DONE", "RELEASED", "ABORTED"):
         raise ApiError("ITERATION_CLOSED", "迭代已收口，条目不可移出", 409, {"status": iteration["status"]})
-    if not link["is_extra"]:
-        raise ApiError("ITEM_NOT_EXTRA", "只能移出迭代内手动新增的条目", 409, {"item_no": item_no})
-    if principal.member_id not in (iteration["executor_member_id"], iteration["executor_owner_member_id"]):
-        raise ApiError("FORBIDDEN", "只有执行主理或其所属人可以移出条目", 403)
+    if item["status"] == "DONE":
+        raise ApiError("WORK_ITEM_LOCKED", "条目已完成，不能移出迭代", 409,
+                       {"item_no": item_no, "status": item["status"]})
+    if iteration["completion_report"] or iteration["stage"] == "READY_RELEASE":
+        raise ApiError("ITEM_LOCKED_FOR_REMOVAL", "迭代已提交完成报告或进入验收阶段，条目已锁定，不能移出",
+                       409, {"item_no": item_no, "stage": iteration["stage"]})
+    is_manager = principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN)
+    is_creator = iteration["created_by"] == principal.member_id
+    if iteration["status"] in ("DRAFT", "PENDING_REVIEW"):
+        allowed = is_manager or is_creator
+    else:
+        allowed = is_manager
+    if not allowed:
+        audit(conn, iteration["project_id"], principal.member_id, "iteration_item_remove_denied",
+              "work_item", item_no,
+              {"iteration_no": iteration["iteration_no"], "status": iteration["status"]},
+              {"reason": "forbidden", "executor_request_only": principal.member_id in (
+                  iteration["executor_member_id"], iteration["executor_owner_member_id"])})
+        if principal.member_id in (iteration["executor_member_id"], iteration["executor_owner_member_id"]):
+            raise ApiError("REMOVE_REQUEST_REQUIRED",
+                           "执行主理只能发起移出请求，请由项目负责人或需求管理员执行移出", 403,
+                           {"iteration_no": iteration["iteration_no"], "item_no": item_no})
+        raise ApiError("FORBIDDEN", "当前角色无权移出该迭代条目", 403)
+    scope_changed = iteration["status"] in ("APPROVED", "IN_EXECUTION")
     conn.execute("DELETE FROM iteration_items WHERE iteration_id = ? AND item_no = ?", (iteration["id"], item_no))
     conn.execute(
         "UPDATE work_items SET status = 'PENDING', iteration_id = NULL, updated_at = ? WHERE id = ?",
         (utcnow(), item["id"]),
     )
+    if scope_changed:
+        from ..store import append_scope_change
+        append_scope_change(conn, iteration, "REMOVE", item_no, principal.member_id, reason)
+        notify_executor(conn, iteration, "iteration_scope_change",
+                        f"迭代 {iteration['iteration_no']} 移出条目 {item_no}：{item['title']}")
     audit(conn, iteration["project_id"], principal.member_id, "iteration_item_remove", "work_item",
           item_no, {"iteration_no": iteration["iteration_no"], "status": item["status"]},
-          {"status": "PENDING"})
-    return get_work_item(conn, iteration["project_id"], item_no)
+          {"status": "PENDING", "scope_changed": scope_changed, "reason": reason})
+    conn.execute("UPDATE iterations SET updated_at = ? WHERE id = ?", (utcnow(), iteration["id"]))
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])

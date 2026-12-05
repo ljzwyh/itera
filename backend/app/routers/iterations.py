@@ -268,19 +268,6 @@ def submit_report(iteration_no: str, payload: dict,
     return _ok(data)
 
 
-@router.post("/api/iterations/{iteration_no}/complete")
-def complete(iteration_no: str, payload: dict | None = None,
-             principal: Principal = Depends(current_principal),
-             conn: sqlite3.Connection = Depends(get_db)):
-    # 兼容入口保留一个版本：明确拒绝并指引新流程，下一版本移除。
-    raise ApiError(
-        "COMPLETE_MERGED_INTO_CONFIRM",
-        "C4 COMPLETE 已并入研发完成确认：请先提交完成报告，再由责任主理确认研发完成",
-        409,
-        {"correct_flow": ["SUBMIT_REPORT", "CONFIRM"], "remove_in": "1.8.0"},
-    )
-
-
 @router.post("/api/iterations/{iteration_no}/release")
 @router.post("/iterations/{iteration_no}/release")
 def release(iteration_no: str, payload: dict | None = None,
@@ -375,12 +362,14 @@ def add_pool_items(iteration_no: str, payload: dict,
 
 
 @router.post("/api/iterations/{iteration_no}/items/{item_no}/remove")
-def remove_item(iteration_no: str, item_no: str,
+def remove_item(iteration_no: str, item_no: str, payload: dict | None = None,
                 principal: Principal = Depends(current_principal),
                 conn: sqlite3.Connection = Depends(get_db)):
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     require_write_access(principal)
-    item = iterations.remove_iteration_item(conn, principal, iteration, item_no)
-    data = work_item_row(conn, item)
+    iteration = iterations.remove_iteration_item(
+        conn, principal, iteration, item_no, reason=(payload or {}).get("reason"))
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
     conn.commit()
     return _ok(data)

@@ -16,10 +16,12 @@ from ..constants import (
 )
 from ..database import next_seq
 from ..store import (
+    append_scope_change,
     audit,
     audit_create,
     get_feedback,
     get_work_item,
+    notify,
     notify_role,
     submit_identity,
 )
@@ -128,10 +130,15 @@ def close_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, r
 
 
 def next_item_no(conn: sqlite3.Connection, project: sqlite3.Row, item_type: str) -> tuple[str, int]:
+    """分配池内统一编号 WI-<project_key>-<四位补零序号>。
+
+    编号不再携带类型语义：序号在项目内跨类型统一递增，类型只作为可变属性。
+    存量 REQ-/BUG- 编号保持不变，新旧编号并存；四位仅用于显示，超过 9999 自然扩位。
+    """
     if item_type not in ("REQ", "BUG"):
         raise ApiError("INVALID_ITEM_TYPE", "类型只能是需求（REQ）或缺陷（BUG）", 400)
-    seq = next_seq(conn, "work_items", project["id"], f" AND type = '{item_type}'")
-    return f"{item_type}-{project['project_key']}-{seq:04d}", seq
+    seq = next_seq(conn, "work_items", project["id"])
+    return f"WI-{project['project_key']}-{seq:04d}", seq
 
 
 def create_work_item(
@@ -153,7 +160,6 @@ def create_work_item(
         item_type = "REQ"
     if item_type == "缺陷":
         item_type = "BUG"
-    item_no, seq = next_item_no(conn, project, item_type)
     title = str(payload.get("title") or "").strip()
     description = str(payload.get("description") or "").strip()
     domain = str(payload.get("domain") or "").strip()
@@ -168,22 +174,31 @@ def create_work_item(
     if identity["subject_type"] == "AGENT" and not owner_for_identity:
         owner_for_identity = owner_member_id
     now = utcnow()
-    conn.execute(
-        "INSERT INTO work_items(project_id, item_no, seq, type, title, description, domain, impact, severity, "
-        "importance, urgency, acceptance, prereq_note, agent_summary, status, source, source_feedback, "
-        "submitter_account_id, iteration_id, creator_member_id, owner_member_id, submit_channel, subject_type, "
-        "subject_owner_member_id, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            project["id"], item_no, seq, item_type, title, description, domain,
-            payload.get("impact") or "SOME", payload.get("severity") or "MEDIUM",
-            1 if payload.get("importance") else 0, 1 if payload.get("urgency") else 0,
-            acceptance, payload.get("prereq_note"), payload.get("agent_summary"), status, source,
-            source_feedback, submitter_account_id, iteration_id,
-            getattr(principal, "member_id", None), owner_member_id,
-            identity["channel"], identity["subject_type"], owner_for_identity, now, now,
-        ),
-    )
+    # 并发创建时唯一约束可能命中同一序号：冲突方重新取号后重试，最终编号连续且唯一。
+    for _ in range(5):
+        item_no, seq = next_item_no(conn, project, item_type)
+        try:
+            conn.execute(
+                "INSERT INTO work_items(project_id, item_no, seq, type, title, description, domain, impact, severity, "
+                "importance, urgency, acceptance, prereq_note, agent_summary, status, source, source_feedback, "
+                "submitter_account_id, iteration_id, creator_member_id, owner_member_id, submit_channel, subject_type, "
+                "subject_owner_member_id, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    project["id"], item_no, seq, item_type, title, description, domain,
+                    payload.get("impact") or "SOME", payload.get("severity") or "MEDIUM",
+                    1 if payload.get("importance") else 0, 1 if payload.get("urgency") else 0,
+                    acceptance, payload.get("prereq_note"), payload.get("agent_summary"), status, source,
+                    source_feedback, submitter_account_id, iteration_id,
+                    getattr(principal, "member_id", None), owner_member_id,
+                    identity["channel"], identity["subject_type"], owner_for_identity, now, now,
+                ),
+            )
+            break
+        except sqlite3.IntegrityError:
+            continue
+    else:
+        raise ApiError("ITEM_NO_CONFLICT", "条目编号分配冲突，请重试", 409)
     item = get_work_item(conn, project["id"], item_no)
     audit_create(conn, project["id"], getattr(principal, "member_id", None), "work_item_create",
                  "work_item", item_no,
@@ -218,20 +233,39 @@ def promote_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row,
         (item["item_no"], principal.member_id, now, now, feedback["id"]),
     )
     audit(conn, feedback["project_id"], principal.member_id, "feedback_promote", "feedback",
-          feedback["feedback_no"], before, {"status": "PROMOTED", "promoted_to": item["item_no"]})
+          feedback["feedback_no"], before,
+          {"status": "PROMOTED", "promoted_to": item["item_no"],
+           **({"mode": "AGENT_PROXY", "agent_member_id": principal.member_id,
+               "owner_member_id": principal.owner_member_id} if getattr(principal, "is_agent", False) else {})})
     return item
 
 
 def close_work_item(conn: sqlite3.Connection, principal, item: sqlite3.Row, reason: str | None) -> sqlite3.Row:
+    """关闭未交付条目；已完成/已合并/进入验收的条目拒绝关闭（REQ-itera-0065）。"""
+    if item["merged_into"]:
+        raise ApiError("WORK_ITEM_MERGED", "条目已合并到其他条目，不能单独关闭", 409,
+                       {"item_no": item["item_no"], "merged_into": item["merged_into"]})
     if item["status"] == "CLOSED":
         raise ApiError("WORK_ITEM_CLOSED", "条目已关闭", 409)
+    if item["status"] == "DONE":
+        raise ApiError("WORK_ITEM_LOCKED", "已完成条目不允许关闭，结果随迭代结项固定", 409,
+                       {"item_no": item["item_no"], "status": item["status"]})
+    iteration = None
     if item["iteration_id"]:
-        iteration = conn.execute("SELECT status, iteration_no FROM iterations WHERE id = ?",
+        iteration = conn.execute("SELECT * FROM iterations WHERE id = ?",
                                  (item["iteration_id"],)).fetchone()
-        if iteration and iteration["status"] not in ("DRAFT", "PENDING_REVIEW"):
-            raise ApiError("ITERATION_IN_PROGRESS", "条目已进入迭代，请先在迭代内移出", 409)
-        conn.execute("DELETE FROM iteration_items WHERE iteration_id = ? AND item_no = ?",
-                     (item["iteration_id"], item["item_no"]))
+        if iteration:
+            if iteration["status"] in ("DEV_DONE", "RELEASED"):
+                raise ApiError("ITERATION_CLOSED", "迭代已研发完成或已发布，条目不可关闭", 409,
+                               {"status": iteration["status"]})
+            if iteration["status"] == "IN_EXECUTION" and iteration["completion_report"]:
+                raise ApiError("ITEM_DELIVERED", "条目已提交完成报告，进入验收阶段，不能关闭", 409,
+                               {"item_no": item["item_no"]})
+            conn.execute("DELETE FROM iteration_items WHERE iteration_id = ? AND item_no = ?",
+                         (item["iteration_id"], item["item_no"]))
+            if iteration["status"] == "IN_EXECUTION":
+                append_scope_change(conn, iteration, "CLOSE", item["item_no"], principal.member_id, reason)
+        conn.execute("UPDATE iterations SET updated_at = ? WHERE id = ?", (utcnow(), item["iteration_id"]))
     conn.execute(
         "UPDATE work_items SET status = 'CLOSED', iteration_id = NULL, updated_at = ? WHERE id = ?",
         (utcnow(), item["id"]),
@@ -241,29 +275,98 @@ def close_work_item(conn: sqlite3.Connection, principal, item: sqlite3.Row, reas
     return get_work_item(conn, item["project_id"], item["item_no"])
 
 
+def reopen_work_item(conn: sqlite3.Connection, principal, item: sqlite3.Row) -> sqlite3.Row:
+    """重开已关闭条目：仅需求管理员/项目负责人，且必须写审计（REQ-itera-0065）。"""
+    if item["merged_into"]:
+        raise ApiError("WORK_ITEM_MERGED", "已合并条目不能重开", 409,
+                       {"item_no": item["item_no"], "merged_into": item["merged_into"]})
+    if item["status"] != "CLOSED":
+        raise ApiError("WORK_ITEM_NOT_CLOSED", "只有已关闭条目可以重开", 409,
+                       {"item_no": item["item_no"], "status": item["status"]})
+    allowed = principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN)
+    if not allowed:
+        audit(conn, item["project_id"], principal.member_id, "work_item_reopen_denied", "work_item",
+              item["item_no"], {"status": item["status"]}, {"status": item["status"], "reason": "forbidden"})
+        raise ApiError("FORBIDDEN", "只有需求管理员或项目负责人可以重开条目", 403,
+                       {"required_role": [ROLE_REQUIREMENT_ADMIN, "project_admin"]})
+    conn.execute("UPDATE work_items SET status = 'PENDING', updated_at = ? WHERE id = ?",
+                 (utcnow(), item["id"]))
+    audit(conn, item["project_id"], principal.member_id, "work_item_reopen", "work_item",
+          item["item_no"], {"status": item["status"]}, {"status": "PENDING"})
+    return get_work_item(conn, item["project_id"], item["item_no"])
+
+
 def mark_duplicate(conn: sqlite3.Connection, principal, item: sqlite3.Row, target_no: str) -> sqlite3.Row:
+    """把源条目合并到目标条目：一次完成关闭、写 merged_into、解除迭代关联并迁移关联数据。"""
     if target_no == item["item_no"]:
         raise ApiError("INVALID_TARGET", "不能标记为自身重复", 400)
+    if item["merged_into"]:
+        raise ApiError("WORK_ITEM_ALREADY_MERGED", "条目已合并到其他条目，不能重复合并", 409,
+                       {"item_no": item["item_no"], "merged_into": item["merged_into"]})
+    if item["status"] == "CLOSED":
+        raise ApiError("WORK_ITEM_CLOSED", "条目已关闭，不能再次合并", 409)
+    if item["status"] == "DONE":
+        raise ApiError("WORK_ITEM_LOCKED", "已完成条目不允许合并", 409,
+                       {"item_no": item["item_no"], "status": item["status"]})
     target = get_work_item(conn, item["project_id"], target_no)
-    if target["status"] == "CLOSED":
-        raise ApiError("INVALID_TARGET", "主条目已关闭", 409)
+    if target["status"] == "CLOSED" or target["merged_into"]:
+        raise ApiError("INVALID_TARGET", "目标条目已关闭或已合并，不能作为合并目标", 409,
+                       {"target_no": target_no, "status": target["status"]})
+    now = utcnow()
     merged = load_json(target["merged_feedback"], [])
     for ref in [item["source_feedback"], *load_json(item["merged_feedback"], [])]:
         if ref and ref not in merged:
             merged.append(ref)
+    # 图片、反馈关联迁移到目标；源条目保留只读历史。
+    conn.execute(
+        "UPDATE images SET owner_no = ? WHERE project_id = ? AND owner_type = 'work_item' AND owner_no = ?",
+        (target_no, item["project_id"], item["item_no"]),
+    )
+    conn.execute(
+        "UPDATE feedbacks SET promoted_to = ? WHERE project_id = ? AND promoted_to = ?",
+        (target_no, item["project_id"], item["item_no"]),
+    )
+    # 评估意见迁移：目标已有同一评估人时保留目标意见并删除源记录，避免唯一约束冲突。
+    for row in conn.execute(
+        "SELECT id, evaluator_member_id FROM evaluations WHERE project_id = ? AND target_type = 'work_item' "
+        "AND target_no = ?",
+        (item["project_id"], item["item_no"]),
+    ).fetchall():
+        exists = conn.execute(
+            "SELECT id FROM evaluations WHERE project_id = ? AND target_type = 'work_item' "
+            "AND target_no = ? AND evaluator_member_id = ?",
+            (item["project_id"], target_no, row["evaluator_member_id"]),
+        ).fetchone()
+        if exists:
+            conn.execute("DELETE FROM evaluations WHERE id = ?", (row["id"],))
+        else:
+            conn.execute(
+                "UPDATE evaluations SET target_no = ?, updated_at = ? WHERE id = ?",
+                (target_no, now, row["id"]),
+            )
     if item["iteration_id"]:
         conn.execute("DELETE FROM iteration_items WHERE iteration_id = ? AND item_no = ?",
                      (item["iteration_id"], item["item_no"]))
+        conn.execute("UPDATE iterations SET updated_at = ? WHERE id = ?", (now, item["iteration_id"]))
     conn.execute(
         "UPDATE work_items SET status = 'CLOSED', merged_into = ?, iteration_id = NULL, updated_at = ? WHERE id = ?",
-        (target_no, utcnow(), item["id"]),
+        (target_no, now, item["id"]),
     )
     conn.execute(
         "UPDATE work_items SET merged_feedback = ?, updated_at = ? WHERE id = ?",
-        (dump_json(merged), utcnow(), target["id"]),
+        (dump_json(merged), now, target["id"]),
     )
     audit(conn, item["project_id"], principal.member_id, "work_item_mark_duplicate", "work_item",
-          item["item_no"], {"status": item["status"]}, {"status": "CLOSED", "merged_into": target_no})
+          item["item_no"], {"status": item["status"], "iteration_id": item["iteration_id"]},
+          {"status": "CLOSED", "merged_into": target_no})
+    notify(
+        conn, item["project_id"],
+        [item["owner_member_id"], item["creator_member_id"],
+         target["owner_member_id"], target["creator_member_id"]],
+        "work_item_merge",
+        f"条目 {item['item_no']} 已合并到 {target_no}，原条目仅保留只读快照",
+        "work_item", item["item_no"],
+    )
     return get_work_item(conn, item["project_id"], item["item_no"])
 
 
@@ -271,7 +374,9 @@ def evaluate(conn: sqlite3.Connection, principal, target_type: str, target_no: s
     if target_type == "feedback":
         get_feedback(conn, principal.project_id, target_no)
     elif target_type == "work_item":
-        get_work_item(conn, principal.project_id, target_no)
+        item = get_work_item(conn, principal.project_id, target_no)
+        from .versions import ensure_item_unlocked
+        ensure_item_unlocked(item)
     else:
         raise ApiError("INVALID_TARGET_TYPE", "未知评估对象类型", 400)
     if not isinstance(data, dict):

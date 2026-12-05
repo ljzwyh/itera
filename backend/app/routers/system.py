@@ -249,7 +249,11 @@ def reset_password(account_id: int, payload: dict,
         _ensure_can_manage_sensitive(principal, target)
     password = str(payload.get("password") or "")
     _validate_password(password)
-    conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", (hash_password(password), account_id))
+    conn.execute(
+        "UPDATE accounts SET password_hash = ?, failed_password_attempts = 0, password_locked_until = NULL "
+        "WHERE id = ?",
+        (hash_password(password), account_id),
+    )
     conn.execute("DELETE FROM sessions WHERE account_id = ?", (account_id,))
     system_audit(conn, principal.account_id, "account_password_reset", "account", str(account_id),
                  None, {"username": target["username"]})
