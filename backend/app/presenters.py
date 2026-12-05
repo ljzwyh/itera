@@ -196,6 +196,34 @@ def iteration_items(conn: sqlite3.Connection, iteration_id: int) -> list[dict]:
     return result
 
 
+def _release_version_history(conn: sqlite3.Connection, row: sqlite3.Row) -> list[dict]:
+    """发布版本号修正记录：来自审计，按时间正序，保留每次修正的原值、新值、原因与授权方式。"""
+    records = conn.execute(
+        "SELECT * FROM audit_logs WHERE project_id = ? AND action = 'iteration_release_version_fix' "
+        "AND object_type = 'iteration' AND object_id = ? ORDER BY id ASC",
+        (row["project_id"], row["iteration_no"]),
+    ).fetchall()
+    history = []
+    for record in records:
+        after = load_json(record["after_value"], {}) or {}
+        operator = member_summary(conn, record["actor_member_id"])
+        if not operator and record["actor_name"]:
+            operator = {"member_id": None, "name": record["actor_name"]}
+        history.append({
+            "at": record["created_at"],
+            "old_version": after.get("old_version"),
+            "new_version": after.get("release_version"),
+            "reason": after.get("reason"),
+            "mode": after.get("mode"),
+            "is_agent_proxy": after.get("mode") == "AGENT_PROXY",
+            "operator": operator,
+            "agent": member_summary(conn, after.get("agent_member_id")),
+            "owner": member_summary(conn, after.get("owner_member_id")),
+            "authorization_note": after.get("authorization_note"),
+        })
+    return history
+
+
 def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool = True) -> dict:
     project = conn.execute("SELECT * FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
     items = iteration_items(conn, row["id"]) if with_items else []
@@ -295,6 +323,7 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "released_at": row["released_at"],
         "aborted_at": row["aborted_at"],
         "release_version": row["release_version"],
+        "release_version_history": _release_version_history(conn, row),
         "stage": row["stage"],
         "stage_label": STAGE_LABELS.get(row["stage"], row["stage"]) if row["stage"] else None,
         "progress": {
@@ -380,6 +409,7 @@ def project_row(row: sqlite3.Row) -> dict:
         "allow_self_review": bool(row["allow_self_review"]),
         "allow_abort_proxy": bool(row["allow_abort_proxy"]),
         "allow_agent_feedback_promote": bool(row["allow_agent_feedback_promote"]),
+        "allow_release_version_fix_proxy": bool(row["allow_release_version_fix_proxy"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }
@@ -458,4 +488,7 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
             actions.append("RESET")
         if status in ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE"):
             actions.append("ABORT")
+        # 发布版本号修正仅项目负责人本人可操作（Agent 代修正走 C21）。
+        if status == "RELEASED":
+            actions.append("FIX_RELEASE_VERSION")
     return actions

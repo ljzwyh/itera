@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS projects (
   allow_self_review INTEGER NOT NULL DEFAULT 0,
   allow_abort_proxy INTEGER NOT NULL DEFAULT 0,
   allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0,
+  allow_release_version_fix_proxy INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -249,6 +250,10 @@ CREATE TABLE IF NOT EXISTS iterations (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_iterations_project ON iterations(project_id, status);
+-- 发布版本号同项目内唯一；仅约束非空值，历史空值允许存在多条。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_iterations_release_version
+  ON iterations(project_id, release_version)
+  WHERE release_version IS NOT NULL AND release_version <> '';
 
 CREATE TABLE IF NOT EXISTS iteration_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

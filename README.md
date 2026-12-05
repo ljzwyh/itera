@@ -2,7 +2,7 @@
 
 一个部署在服务器上的迭代管理工具：归拢问题反馈、评估转正、组成迭代、评审、由 Agent 接取执行，并在迭代内继续登记条目，最终完成、发布与闭环。系统不关联代码仓库，不涉及代码分支与权限；客户不登录系统，只通过公开反馈入口提交问题。
 
-当前公开版本：**1.9.0**（2026-12-05），镜像 `ljz89922771/itera:1.9.0`。1.9.0 新增 Agent 反馈转正命令 C17（项目开关 `allow_agent_feedback_promote`，默认关闭）、条目关闭/合并/移出迭代命令 C18–C20、自助修改密码与失败锁定、DONE/CLOSED 条目只读锁定、版本历史快照结构化展示；条目编号统一为 `WI-<project_key>-<四位补零序号>`（存量 `REQ-`/`BUG-` 编号不重编，新旧并存）；按 REQ-itera-0074 彻底移除 C4 COMPLETE 废弃入口。1.8.0 将迭代列表改为按状态分 tab（全部 / 草案 / 待评审 / 已通过 / 执行中 / 研发完成 / 已发布 / 已中止），每个 tab 内按实际研发时间倒序，编号仅作标识不参与排序；列表卡片与迭代详情补充研发完成时间、发布时间，已中止展示中止时间。发布迭代时必须登记发布版本号（`MAJOR.MINOR.PATCH`，如 `1.9.0`），同一项目内不可重复、发布后不可修改，随发布记录持久化并展示在详情、列表与时间线，填写与变更写入审计。1.7.0 修复状态变更后页面未即时刷新的问题：提交评审、接取、评审、确认研发完成、发布、重置、更换主理、阶段切换、进展更新、追加/移出条目与中止等写操作在接口返回前提交，页面无需手动刷新即可看到最新状态；新增 `C4 ABORT`，项目负责人所属 Agent 可在项目开关 `allow_abort_proxy`（默认关闭）开启且本人明确授权后代为中止非终态迭代，审计记录原因、操作者、所属自然人、授权凭据、时间与开关状态。1.6.1 将 `C4 SUBMIT_REPORT` 的完成报告与记忆评估合并为同一次原子提交：`memory_review` 必填，缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告不落库；`C7 EVALUATE` 仅作历史补录与异常兜底。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
+当前公开版本：**1.10.0**（2026-12-06），镜像 `ljz89922771/itera:1.10.0`。1.10.0 新增迭代详情与列表的发布版本展示，以及 C21 发布版本号带审计修正（仅项目负责人本人，或项目开关开启后其所属 Agent；原因必填、格式与同项目唯一性校验同发布、允许历史空值补录），版本号结构化写入并在详情、列表与时间线一致展示。1.9.0 新增 Agent 反馈转正命令 C17（项目开关 `allow_agent_feedback_promote`，默认关闭）、条目关闭/合并/移出迭代命令 C18–C20、自助修改密码与失败锁定、DONE/CLOSED 条目只读锁定、版本历史快照结构化展示；条目编号统一为 `WI-<project_key>-<四位补零序号>`（存量 `REQ-`/`BUG-` 编号不重编，新旧并存）；按 REQ-itera-0074 彻底移除 C4 COMPLETE 废弃入口。1.8.0 将迭代列表改为按状态分 tab（全部 / 草案 / 待评审 / 已通过 / 执行中 / 研发完成 / 已发布 / 已中止），每个 tab 内按实际研发时间倒序，编号仅作标识不参与排序；列表卡片与迭代详情补充研发完成时间、发布时间，已中止展示中止时间。发布迭代时必须登记发布版本号（`MAJOR.MINOR.PATCH`，如 `1.10.0`），同一项目内不可重复、发布后普通编辑不可修改（确需修正或补录历史空值走 C21 带审计修正），随发布记录持久化并展示在详情、列表与时间线，填写与变更写入审计。1.7.0 修复状态变更后页面未即时刷新的问题：提交评审、接取、评审、确认研发完成、发布、重置、更换主理、阶段切换、进展更新、追加/移出条目与中止等写操作在接口返回前提交，页面无需手动刷新即可看到最新状态；新增 `C4 ABORT`，项目负责人所属 Agent 可在项目开关 `allow_abort_proxy`（默认关闭）开启且本人明确授权后代为中止非终态迭代，审计记录原因、操作者、所属自然人、授权凭据、时间与开关状态。1.6.1 将 `C4 SUBMIT_REPORT` 的完成报告与记忆评估合并为同一次原子提交：`memory_review` 必填，缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告不落库；`C7 EVALUATE` 仅作历史补录与异常兜底。1.6.0 重构角色模型：取消 observer 观察者，新增「提交者」角色，项目成员无功能角色即只读（反馈仍可提交）；统一反馈与需求/BUG 的提交权限边界，收敛无功能角色成员的前端写操作入口，并在人员页提供服务端批量分配「提交者」的降级引导。同时保留 1.5.0 的 `C15` 设计完备度检查、`C16` 迭代目标修改，以及更早的超管初始化与重置、研发完成单次确认、`C4 RELEASE` 代发布、`C13` 内容修改与版本回退、`C14` 未读通知查询、成员进出流水与全站统一分页。部署说明见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 专用步骤见 [fnos-deploy.md](docs/fnos-deploy.md)。
 
 ## 技术选型
 
@@ -49,14 +49,14 @@
 │       ├── memory.py           # 项目记忆与进度概览接口
 │       ├── images.py           # 图片上传、访问与缩略图
 │       ├── system.py           # 系统管理接口
-│       ├── commands.py         # C1–C20 Agent 命令
+│       ├── commands.py         # C1–C21 Agent 命令
 │       └── public.py           # 公开反馈页、Agent 文档与下载
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}     # 页面与交互（含全站统一分页控件）
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（二十个工具，stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（二十一个工具，stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # stdio 模式配置模板
@@ -86,7 +86,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.9.0
+  ljz89922771/itera:1.10.0
 ```
 
 或用仓库内的 compose 文件：
@@ -240,15 +240,16 @@ python demo_flow.py
 
 ### 项目配置与评审
 
-「项目配置 → 基础配置」包含五个相互独立的开关：
+「项目配置 → 基础配置」包含六个相互独立的开关：
 
 - `allow_iteration_review_proxy`（Agent 代评审，默认允许）：开启后，评审人所属自然人在会话中明确确认，Agent 可用 `C4 REVIEW` 代提交评审结论（`APPROVE` / `REJECT`）。当评审需要完全独立、或团队要求评审必须本人操作时关闭。
 - `allow_completion_confirm_proxy`（Agent 代确认，默认允许）：开启后，责任主理所属自然人在会话中明确确认，Agent 可用 `C4 CONFIRM` 代确认研发完成。确认前须已有六节齐全的完成报告；当验收必须本人逐项确认、或合规要求本人留痕时关闭。
 - `allow_release_proxy`（Agent 代发布，默认允许）：开启后，项目负责人在会话中明确确认可以发布，其 Agent 可用 `C4 RELEASE` 代发布研发完成的迭代。当发布必须由负责人本人点击时关闭。
 - `allow_abort_proxy`（Agent 代中止，默认不允许）：开启后，项目负责人在会话中明确授权，其 Agent 可用 `C4 ABORT` 代为中止草案、待评审、已通过、执行中或研发完成的迭代；已发布与已中止不可再中止。当应急处置必须由负责人本人操作时保持关闭。
+- `allow_release_version_fix_proxy`（Agent 代修正发布版本，默认不允许）：开启后，项目负责人在会话中明确确认，其 Agent 可用 `C21` 代修正/补录已发布迭代的发布版本号；修正须填写原因并保留原值、新值、操作者、所属自然人与授权方式。
 - `allow_self_review`（创建者自评审，默认不允许）：开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时保持关闭。关闭时创建者提交 `APPROVE` 返回 `SELF_REVIEW_DISABLED`，提交 `REJECT` 不受限。
 
-四个 Agent 代操作开关关闭时只限制 Agent 代操作，自然人本人界面操作不受影响。Agent 被项目配置拒绝时返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED`，与「权限不足」区分。`allow_self_review` 关闭时，迭代创建者本人评审通过自己创建的迭代会返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。开关变更写入项目审计，记录操作人、时间、开关名、旧值与新值。
+五个 Agent 代操作开关关闭时只限制 Agent 代操作，自然人本人界面操作不受影响。Agent 被项目配置拒绝时返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED` / `PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED`，与「权限不足」区分。`allow_self_review` 关闭时，迭代创建者本人评审通过自己创建的迭代会返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。开关变更写入项目审计，记录操作人、时间、开关名、旧值与新值。
 
 评审、确认、发布与中止都区分来源：自然人本人点击记为 `HUMAN`；Agent 代提交记为 `AGENT_PROXY`，并记录 Agent、所属自然人、时间与确认表述。实际评审人写入 `reviewed_by_member_id`（Agent 代评审记所属自然人），评审记录额外用 `self_review` 标识评审人是否为迭代创建人本人，与 `HUMAN` / `AGENT_PROXY` 并存。代评审须显式传 `proxy_confirmed=true` 且 `proxy_confirmation_note` 非空，否则返回 `REVIEW_CONFIRMATION_REQUIRED`；代发布须显式传 `owner_confirmed=true` 且 `owner_confirmation_note` 非空，否则返回 `RELEASE_CONFIRMATION_REQUIRED`，Agent 不得推断或编造。代中止同样须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，并填写中止原因；审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 
@@ -276,7 +277,7 @@ python demo_flow.py
 界面「使用手册」页（`#/agent-guide`）是统一入口，用页签切换三份独立文档，页面与下载同源：
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
-- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C20 命令、参数与典型流程压缩在页尾速查表。
+- [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范；C1–C21 命令、参数与典型流程压缩在页尾速查表。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c8_usage_guide` 即可验证连通并取回教程与身份环境回显。
@@ -289,10 +290,11 @@ python demo_flow.py
 - `C4 SUBMIT_REPORT` 由执行主理一次提交完成报告、更新说明草稿与记忆评估结论，不改状态、不算确认；报告须六节齐全，并逐条登记实现差异（`items_diff`：一致/差异，选差异必须写说明）；`memory_review` 必填（`UPDATED` 列出本轮记忆编号，或 `SKIPPED` 写明理由），缺少时返回 `MEMORY_REVIEW_REQUIRED`，报告与评估整体不落库。报告提交后新增条目或需求原文被源头修改，报告会变为过期，需重新提交。
 - `C4 CONFIRM` 是全流程唯一一次状态变更：确认后迭代进入 `DEV_DONE` / 待发布，报告定稿、更新说明落库、条目置完成。须先有六节齐全的完成报告与逐条实现差异，否则返回 `COMPLETION_REPORT_REQUIRED` / `COMPLETION_REPORT_INCOMPLETE` / `ITEM_DIFF_REQUIRED` / `ITEM_DIFF_NOTE_REQUIRED`；报告提交后条目新增或原文变化返回 `REPORT_OUTDATED`。Agent 代确认只在所属自然人在会话中明确表示确认研发验收完成后使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `OWNER_CONFIRMATION_REQUIRED` 并拒绝。记录 `completion_confirm_mode=AGENT_PROXY`、代为确认的 Agent、所属自然人、确认时间与确认表述；自然人本人点击仍记为 `HUMAN`。项目关闭 `allow_completion_confirm_proxy` 时返回 `PROJECT_PROXY_CONFIRM_DISABLED`。
 - `C4 REVIEW` 只在具备评审权限成员（评审人或项目负责人）所属自然人在会话中明确给出评审意见后使用：须传 `proxy_confirmed=true` 与非空 `proxy_confirmation_note`，否则返回 `REVIEW_CONFIRMATION_REQUIRED`。迭代记录 `review_mode=AGENT_PROXY`、代评审 Agent、所属自然人、时间与确认表述；自然人本人评审仍记为 `HUMAN`。项目关闭 `allow_iteration_review_proxy` 时返回 `PROJECT_PROXY_REVIEW_DISABLED`。
-- `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`；同时必须传 `release_version`（`MAJOR.MINOR.PATCH`，如 `1.9.0`），为空、格式不符或同项目内重复分别返回 `RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION` / `RELEASE_VERSION_DUPLICATED`，版本号随发布记录保存且发布后不可修改。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、发布时间与版本号、确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
+- `C4 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`；同时必须传 `release_version`（`MAJOR.MINOR.PATCH`，如 `1.10.0`），为空、格式不符或同项目内重复分别返回 `RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION` / `RELEASE_VERSION_DUPLICATED`，版本号随发布记录保存，发布后普通编辑不可修改；确需修正或补录历史空值由项目负责人走 C21 带审计修正。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、发布时间与版本号、确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
 - `C4 ABORT` 只在项目负责人明确授权后，由其名下 Agent 使用：须项目开启 `allow_abort_proxy`（默认关闭），传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`。仅可中止草案、待评审、已通过、执行中、研发完成的迭代；已发布或已中止返回 `ITERATION_CLOSED`。关闭开关返回 `AGENT_ABORT_DISABLED`，缺少原因返回 `ABORT_REASON_REQUIRED`，缺少授权证据返回 `ABORT_CONFIRMATION_REQUIRED`。条目处置沿用人工中止规则；迭代记录 `abort_mode=AGENT_PROXY`、代中止 Agent、所属自然人、授权凭据、开关状态与时间，时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 - `C17` 反馈转正：项目设置开启 `allow_agent_feedback_promote`（默认关闭）后，具备转正权限的 Agent 可把反馈转为需求/BUG，语义与人工转正一致，审计记录 Agent 与所属自然人。
 - `C18` 关闭条目 / `C19` 合并条目 / `C20` 移出迭代：关闭仅限未交付条目；合并一次完成关闭源条目、写入 `merged_into`、解除迭代关联并迁移图片/评估/反馈关联；移出按迭代状态收敛权限，执行中移出记录范围变更并通知执行主理。详见《使用教程》命令清单。
+- `C21` 修正发布版本号：仅已发布迭代可修正；项目负责人本人可在迭代详情操作，项目开启 `allow_release_version_fix_proxy`（默认关闭）后其所属 Agent 可代修正。须填写原因，格式与同项目唯一性校验同发布，允许空值补录但不允许修正为空；审计记录原值、新值、操作者、所属自然人、时间、授权方式与原因，时间线追加修正记录并保留原发布记录。
 - 新建条目编号统一为 `WI-<project_key>-<四位补零序号>`，序号项目内跨类型递增；存量 `REQ-`/`BUG-` 编号不重编，新旧并存，排序与检索按整数序号进行。
 - 权限判定仍以负责人是否为本项目成员为准；「成员管理」页可查看名下 Agent 正在执行的迭代。
 
@@ -329,6 +331,11 @@ Content-Type: application/json
 | C14 | 通知查询 | `GET /commands/c14/notifications` | 只读本人未读通知，游标分页（`before_id`，单次最多 50 条），返回即标为已读，不影响所属自然人 |
 | C15 | 迭代条目设计信息完备度检查 | `GET /commands/c15/design-check` | 只读：逐条检查用户/场景/期望、边界条件、验收口径、依赖与影响面，输出缺口、阻断程度与补齐建议 |
 | C16 | 修改迭代目标描述 | `POST /commands/c16/goal` | 与人工侧「修改目标」语义一致；按迭代状态控制权限，写审计、保留历史版本，已通过/执行中通知执行主理 |
+| C17 | 反馈转正 | `POST /commands/c17` | Agent 代所属自然人把反馈转为需求/BUG，需项目开启 `allow_agent_feedback_promote` |
+| C18 | 关闭条目 | `POST /commands/c18` | 关闭未交付条目或由需求管理员重开条目 |
+| C19 | 合并条目 | `POST /commands/c19` | 把源条目合并到目标条目并迁移关联数据 |
+| C20 | 移出迭代 | `POST /commands/c20` | 把条目从迭代移出并回到待处理 |
+| C21 | 修正发布版本号 | `POST /commands/c21/release-version` | 修正/补录已发布迭代的发布版本号；仅项目负责人或其所属 Agent（开关开启），须填原因并完整留痕 |
 
 除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写命令都需要 `idempotency_key`。审计由内核统一记录。
 
@@ -403,9 +410,9 @@ Content-Type: application/json
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：二十条命令原样映射成二十个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：二十一条命令原样映射成二十一个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
-Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
+Agent 只能使用自己的 `client_id.secret` 调用 C1–C21 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
 
 #### 云端接入（推荐）
 
@@ -452,7 +459,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-二十个工具：
+二十一个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -476,6 +483,7 @@ pip install -r mcp_adapter\requirements.txt
 | `c18_workitem_close` | C18 关闭条目 / 重开条目（`action`: `CLOSE` / `REOPEN`） |
 | `c19_workitem_merge` | C19 合并条目到目标条目 |
 | `c20_iteration_item_remove` | C20 从迭代移出条目 |
+| `c21_iteration_release_version_fix` | C21 修正发布版本号（需项目开启 `allow_release_version_fix_proxy`） |
 
 自测（需后端已启动）：
 

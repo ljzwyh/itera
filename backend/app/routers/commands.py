@@ -2,7 +2,7 @@
 C4 执行迭代、C5 迭代条目登记、C6 更新进展说明、C7 项目记忆、C8 使用教程、
 C9 反馈清单查询、C10 需求/BUG 清单查询、C11 反馈代提交、C12 需求/BUG 代提交、
 C13 修改条目内容、C14 通知查询、C15 迭代条目设计信息完备度检查、C16 修改迭代目标描述、
-C17 反馈转正、C18 关闭条目、C19 合并条目、C20 移出迭代。
+C17 反馈转正、C18 关闭条目、C19 合并条目、C20 移出迭代、C21 修正发布版本号。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -1110,6 +1110,28 @@ async def c20(payload: dict, principal: Principal = Depends(current_principal),
     return _ok(data, replayed)
 
 
+@router.post("/commands/c21/release-version")
+async def c21(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C21 修正发布版本号：仅项目负责人所属 Agent，需项目开启代修正开关并带明确确认。"""
+    _require_agent(principal)
+
+    def run():
+        iteration = _iteration_for_agent(conn, principal, str(payload.get("iteration_no") or ""))
+        updated = iteration_service.fix_release_version(conn, principal, iteration, payload)
+        data = iteration_row(conn, updated)
+        return {"command": "C21", "command_name": "修正发布版本号", "iteration": data,
+                "release_version": data["release_version"],
+                "release_version_history": data["release_version_history"],
+                "brief": (f"迭代 {data['iteration_no']} 的发布版本号已修正为 "
+                          f"{data['release_version']}，本次修正已写入审计与时间线。")}
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c21", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
 @router.get("/commands")
 def command_help(principal: Principal = Depends(current_principal)):
     _require_agent(principal)
@@ -1339,4 +1361,17 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "草案/待评审：迭代创建者、项目负责人、需求管理员可移出；已通过/执行中：仅"
                          "项目负责人、需求管理员可移出并记录范围变更、通知执行主理；执行主理只能发起"
                          "移出请求（REMOVE_REQUEST_REQUIRED）。移出后条目回到待处理。")},
+        "C21": {"name": "修正发布版本号", "method": "POST", "path": "/commands/c21/release-version",
+                "body": {"iteration_no": "IT-XXX-0001", "release_version": "1.9.1（MAJOR.MINOR.PATCH）",
+                         "reason": "修正原因（必填，非空）",
+                         "owner_confirmed": True,
+                         "owner_confirmation_note": "项目负责人在会话中的明确确认表述",
+                         "idempotency_key": "..."},
+                "说明": ("仅已发布迭代可修正；仅项目负责人所属 Agent 可用，且需项目开启 "
+                         "allow_release_version_fix_proxy（默认关闭）。版本号格式与唯一性校验同发布，"
+                         "允许为空值补录但不允许修正为空；必须填写原因。owner_confirmed 必须为 true 且"
+                         "确认表述非空，否则返回 RELEASE_VERSION_FIX_CONFIRMATION_REQUIRED；项目关闭开关"
+                         "返回 PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED；非已发布迭代返回 "
+                         "ITERATION_NOT_RELEASED。审计记 iteration_release_version_fix，"
+                         "保留原值、新值、操作者、所属自然人、时间、授权方式与原因。")},
     })

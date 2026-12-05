@@ -101,10 +101,10 @@
 | --- | --- | --- | --- |
 | `UNAUTHENTICATED` | 凭证缺失、格式不对或已失效 | token 不完整、Agent 停用、密钥已轮换 | 用同一 token 调 `GET /commands/c8`；核对是否 `client_id.secret` 整串、Agent 是否启用 |
 | `NOT_MEMBER_OF_PROJECT` | 凭证对不上项目，或负责人不是本项目成员 | 负责人未加入项目、跨项目使用凭证 | 看 `C8` 回显的项目标识；在「自然人成员」确认负责人状态 |
-| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；无功能角色成员调 `C12`；Agent 或所属自然人任一方无功能角色调 `C12`；非项目负责人的 Agent 调 `C4 RELEASE` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；C11 反馈提交不检查功能角色，C12 需求/BUG 需 Agent 与所属自然人均有功能角色（含提交者）；发布需项目负责人角色及其名下 Agent |
+| `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；无功能角色成员调 `C12`；Agent 或所属自然人任一方无功能角色调 `C12`；非项目负责人的 Agent 调 `C4 RELEASE` 或 `C21` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；C11 反馈提交不检查功能角色，C12 需求/BUG 需 Agent 与所属自然人均有功能角色（含提交者）；发布需项目负责人角色及其名下 Agent；发布版本号修正仅项目负责人本人或其所属 Agent（开关开启） |
 | `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C4 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
 | `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C8` 回显的项目；不要跨项目复用编号 |
-| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C20 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C11/C12/C13 代提交 |
+| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C21 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C11/C12/C13 代提交 |
 | `EXECUTOR_ROLE_REQUIRED` | 责任主理或实际执行者已失去执行角色，迭代写操作被拒 | 自然人角色被收回、Agent 被停用或角色被收回 | 让本人恢复角色，或由项目负责人在迭代详情「更换主理 / 重置迭代」应急处置 |
 
 ### 状态类
@@ -133,7 +133,7 @@
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
 | `RELEASE_CONFIRMATION_REQUIRED` | Agent 代发布缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以发布，再补上 `owner_confirmed=true` 与确认表述原文后重试 |
-| `RELEASE_VERSION_REQUIRED` | 发布迭代未填写发布版本号 | `C4 RELEASE` 或界面发布时 `release_version` 为空 | 填写符合 `MAJOR.MINOR.PATCH` 的版本号（如 `1.8.0`）后重试；版本号随发布记录保存，发布后不可修改 |
+| `RELEASE_VERSION_REQUIRED` | 发布迭代未填写发布版本号 | `C4 RELEASE` 或界面发布时 `release_version` 为空 | 填写符合 `MAJOR.MINOR.PATCH` 的版本号（如 `1.8.0`）后重试；版本号随发布记录保存，发布后普通编辑不可修改，确需修正或补录走 C21 |
 | `INVALID_RELEASE_VERSION` | 发布版本号格式不正确 | 传了 `1.8`、`v1.8.0`、`1.8.0-beta` 等非三段数字格式 | 改为纯数字三段 `MAJOR.MINOR.PATCH`（如 `1.8.0`）后重试 |
 | `RELEASE_VERSION_DUPLICATED` | 同一项目内发布版本号重复 | 本项目已有其他已发布迭代使用同一版本号 | 换一个未使用过的版本号；`details.iteration_no` 会给出占用该版本号的迭代 |
 | `PROJECT_PROXY_REVIEW_DISABLED` | 本项目已关闭 Agent 代评审 | 项目设置中 `allow_iteration_review_proxy` 为不允许 | 这是项目配置限制，不是 Agent 缺角色；请评审人本人在界面完成评审，或由项目负责人确认是否开启该开关 |
@@ -142,6 +142,10 @@
 | `AGENT_ABORT_DISABLED` | 本项目未允许 Agent 代为中止迭代 | 项目设置中 `allow_abort_proxy` 为不允许（默认关闭） | 这是项目配置限制，不是 Agent 缺角色；请项目负责人在界面中止，或由项目负责人确认是否开启该开关 |
 | `ABORT_CONFIRMATION_REQUIRED` | Agent 代中止缺少项目负责人的明确授权证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以中止，再补上 `owner_confirmed=true` 与授权原话后重试 |
 | `ABORT_REASON_REQUIRED` | Agent 代中止缺少中止原因 | `reason` 为空或只有空白 | 补充非空的中止原因后重试 |
+| `ITERATION_NOT_RELEASED` | 修正发布版本号时迭代尚未发布 | 对草案、待评审、执行中等非已发布迭代调用 C21 | 仅已发布迭代可修正；先用 `C4 LIST`/`C10` 确认迭代状态 |
+| `RELEASE_VERSION_REASON_REQUIRED` | 修正发布版本号缺少原因 | `reason` 为空或只有空白 | 补充非空的修正原因后重试；原因会写入审计与时间线 |
+| `PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED` | 本项目已关闭 Agent 代修正发布版本 | 项目设置中 `allow_release_version_fix_proxy` 为不允许（默认关闭） | 这是项目配置限制，不是 Agent 缺角色；请项目负责人在迭代详情修正，或确认是否开启该开关 |
+| `RELEASE_VERSION_FIX_CONFIRMATION_REQUIRED` | Agent 代修正缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以修正后，补上 `owner_confirmed=true` 与确认原话再重试 |
 | `SELF_REVIEW_DISABLED` | 本项目未允许创建者自评审 | 迭代创建者本人对自建迭代提交 `APPROVE`，且 `allow_self_review` 为不允许 | 由其他具备评审权限的成员评审通过；创建者提交 `REJECT` 不受限；确需自评审时由项目负责人开启 `allow_self_review` |
 | `STALE_PROGRESS` | 进展已被更新，提交内容过期 | 并发写进展，或本地缓存的 `expected_updated_at` 过旧 | 重新 `C4 PACK`/读取最新进展，拿新的 `updated_at` 后重试 |
 | `INVALID_ITERATION_STATUS` | 当前状态不允许该操作 | 对非草案提交评审、对非研发完成迭代发布 | 按返回的 `status` 对照迭代状态机，换到允许的阶段再操作 |
@@ -235,4 +239,4 @@ docker exec <容器名> python /app/reset_admin_password.py
 
 ---
 
-文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-05）
+文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-06）

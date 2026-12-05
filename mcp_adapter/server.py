@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把二十条 Agent 命令映射成二十个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把二十一条 Agent 命令映射成二十一个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的二十条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的二十一条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册二十个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册二十一个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -196,8 +196,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "报告提交后条目有新增或内容变化会返回 REPORT_OUTDATED；"
             "Agent 代确认须传 owner_confirmed=true 与 owner_confirmation_note；"
             "RELEASE 由项目负责人所属 Agent 代发布，须项目开启代发布开关，"
-            "并传 owner_confirmed=true 与 owner_confirmation_note；发布须同时传 release_version"
-            "（MAJOR.MINOR.PATCH，如 1.9.0，同项目内不可重复，发布后不可修改）；"
+            "并传 owner_confirmed=true 与 owner_confirmation_note；发布必须同时传 release_version"
+            "（MAJOR.MINOR.PATCH，如 1.10.0，同项目内不可重复，发布后不可修改）；"
             "ABORT 由项目负责人所属 Agent 代为中止非终态迭代，须项目开启 allow_abort_proxy（默认关闭），"
             "传 reason、owner_confirmed=true 与 owner_confirmation_note；"
             "报告用 report_markdown 传入，旧字段 completion_report 仍兼容；"
@@ -231,6 +231,11 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
     ) -> list[str | Image]:
         if action == "LIST":
             return await with_images(await request("GET", "/commands/c4/iterations", None))
+        if action == "RELEASE" and not str(release_version or "").strip():
+            raise ToolError(json.dumps({
+                "code": "RELEASE_VERSION_REQUIRED",
+                "message": "发布迭代必须同时传 release_version（MAJOR.MINOR.PATCH，如 1.10.0）",
+            }, ensure_ascii=False))
         if not iteration_no:
             raise ToolError(json.dumps({"code": "MISSING_ITERATION_NO",
                                         "message": "action 为 SUBMIT_REVIEW/ADD_ITEMS/TAKE/PACK/REVIEW/"
@@ -657,6 +662,34 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "iteration_no": iteration_no,
             "item_no": item_no,
             "reason": reason,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c21_iteration_release_version_fix",
+        description=(
+            "C21 修正发布版本号：对已发布迭代修正或补录发布版本号，须填写原因并完整留痕。"
+            "仅项目负责人所属 Agent 可用，且需项目开启 allow_release_version_fix_proxy（默认关闭）；"
+            "开启后须传 owner_confirmed=true 与 owner_confirmation_note。"
+            "版本号格式为 MAJOR.MINOR.PATCH（如 1.9.1），同项目内不可与其他迭代重复；"
+            "允许原值为空的历史迭代补录，但不允许修正为空。"
+            "审计保留原值、新值、操作者、所属自然人、时间、授权方式与原因，并追加到迭代时间线。"
+        ),
+    )
+    async def c21_iteration_release_version_fix(
+        iteration_no: str,
+        release_version: str,
+        reason: str,
+        idempotency_key: str,
+        owner_confirmed: bool = False,
+        owner_confirmation_note: str | None = None,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c21/release-version", {
+            "iteration_no": iteration_no,
+            "release_version": release_version,
+            "reason": reason,
+            "owner_confirmed": owner_confirmed,
+            "owner_confirmation_note": owner_confirmation_note,
             "idempotency_key": idempotency_key,
         }))
 

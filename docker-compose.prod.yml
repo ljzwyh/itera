@@ -1,7 +1,7 @@
 # itera 生产部署（飞牛 fnOS / NAS 通用）
 # 用法：把本文件拷到 NAS 的部署目录（如 /vol1/docker/itera/docker-compose.prod.yml），
 #      改好下面标注 CHANGE_ME 与卷路径后执行：docker compose -f docker-compose.prod.yml up -d
-# 镜像来自 Docker Hub：ljz89922771/itera:1.9.0；也可先 docker pull 再启动。
+# 镜像来自 Docker Hub：ljz89922771/itera:1.10.0；也可先 docker pull 再启动。
 # 本文件不启用演示数据（ITERA_SEED_DEMO=0）。首次启动自动创建超管 admin / admin123，
 # 登录后请在「系统管理 → 账号」中修改密码；忘记密码可用 reset_admin_password.py 重置。
 
@@ -9,7 +9,7 @@ name: itera
 
 services:
   itera:
-    image: ljz89922771/itera:1.9.0
+    image: ljz89922771/itera:1.10.0
     container_name: itera
     restart: unless-stopped
     ports:

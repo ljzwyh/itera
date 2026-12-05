@@ -130,6 +130,7 @@ p { margin: 0; }
 .tl-dot { position: absolute; left: -6px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
 .tl-item.green .tl-dot { background: var(--accent); }
 .tl-item.red .tl-dot { background: var(--red); }
+.tl-item.amber .tl-dot { background: #b45309; }
 .tl-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .tl-body .hint { margin-top: 2px; }
 .grid { display: grid; gap: 16px; }

@@ -1248,11 +1248,11 @@ def _require_release_version(conn: sqlite3.Connection, iteration: sqlite3.Row,
     raw = payload.get("release_version")
     version = str(raw).strip() if raw is not None else ""
     if not version:
-        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.9.0）", 400,
+        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.10.0）", 400,
                        {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH"})
     if not re.fullmatch(RELEASE_VERSION_PATTERN, version):
         raise ApiError("INVALID_RELEASE_VERSION",
-                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.9.0）", 400,
+                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.10.0）", 400,
                        {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH",
                         "value": version})
     duplicate = conn.execute(
@@ -1333,6 +1333,72 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
                    f"迭代 {iteration['iteration_no']} 已发布（版本 {release_version}），迭代闭环",
                    "iteration", iteration["iteration_no"])
     memory_service.refresh_overview(conn, iteration["project_id"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
+
+
+def fix_release_version(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                        payload: dict | None = None) -> sqlite3.Row:
+    """带审计修正已发布迭代的发布版本号：仅项目负责人本人或其所属 Agent（开关开启）可操作。"""
+    payload = payload or {}
+    if iteration["status"] != "RELEASED":
+        raise ApiError("ITERATION_NOT_RELEASED", "只有已发布迭代可以修正发布版本号", 409,
+                       {"status": iteration["status"]})
+    project = _project(conn, iteration["project_id"])
+    owner_name = None
+    if principal.is_agent:
+        owner_id = principal.owner_member_id
+        if not owner_id or ROLE_ADMIN not in principal.owner_roles:
+            raise ApiError("FORBIDDEN", "只有项目负责人所属 Agent 可以代修正发布版本号", 403,
+                           {"required_role": [ROLE_ADMIN]})
+        if not project["allow_release_version_fix_proxy"]:
+            raise ApiError(
+                "PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED",
+                "本项目未允许 Agent 代修正发布版本号，需由项目负责人在界面修正",
+                403, {"setting": "allow_release_version_fix_proxy"},
+            )
+        if payload.get("owner_confirmed") is not True:
+            raise ApiError("RELEASE_VERSION_FIX_CONFIRMATION_REQUIRED",
+                           "须项目负责人在会话中明确表示可以修正后，Agent 才能代为修正", 409)
+        note = str(payload.get("owner_confirmation_note") or "").strip()
+        if not note:
+            raise ApiError("RELEASE_VERSION_FIX_CONFIRMATION_REQUIRED",
+                           "代修正须记录项目负责人的明确确认表述", 400)
+        owner_row = conn.execute("SELECT name FROM members WHERE id = ?", (owner_id,)).fetchone()
+        owner_name = owner_row["name"] if owner_row else None
+        mode, agent_member_id, owner_member_id = "AGENT_PROXY", principal.member_id, owner_id
+    else:
+        if not principal.is_admin:
+            raise ApiError("FORBIDDEN", "只有项目负责人可以修正发布版本号", 403,
+                           {"required_role": [ROLE_ADMIN]})
+        mode, agent_member_id, note = "HUMAN", None, None
+        owner_member_id, owner_name = principal.member_id, principal.display_name
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise ApiError("RELEASE_VERSION_REASON_REQUIRED", "修正发布版本号必须填写修正原因", 400,
+                       {"field": "reason"})
+    new_version = _require_release_version(conn, iteration, payload)
+    old_version = iteration["release_version"] or None
+    now = utcnow()
+    try:
+        conn.execute(
+            "UPDATE iterations SET release_version = ?, updated_at = ? WHERE id = ?",
+            (new_version, now, iteration["id"]),
+        )
+    except sqlite3.IntegrityError:
+        raise ApiError("RELEASE_VERSION_DUPLICATED",
+                       f"版本号 {new_version} 已被其他迭代使用；同一项目内发布版本号不可重复",
+                       409, {"field": "release_version", "value": new_version})
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_release_version_fix",
+          "iteration", iteration["iteration_no"],
+          {"release_version": old_version},
+          {"release_version": new_version, "old_version": old_version, "reason": reason,
+           "mode": mode, "agent_member_id": agent_member_id,
+           "agent_name": principal.display_name if principal.is_agent else None,
+           "owner_member_id": owner_member_id, "owner_name": owner_name,
+           "operator_member_id": principal.member_id, "operator_name": principal.display_name,
+           "authorization_note": note,
+           "allow_release_version_fix_proxy": bool(project["allow_release_version_fix_proxy"]),
+           "at": now})
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 

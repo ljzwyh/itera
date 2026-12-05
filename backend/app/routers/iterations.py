@@ -282,6 +282,22 @@ def release(iteration_no: str, payload: dict | None = None,
     return _ok(data)
 
 
+@router.post("/api/iterations/{iteration_no}/release-version")
+@router.post("/iterations/{iteration_no}/release-version")
+def fix_release_version(iteration_no: str, payload: dict,
+                        principal: Principal = Depends(current_principal),
+                        conn: sqlite3.Connection = Depends(get_db)):
+    """人工侧修正已发布迭代的发布版本号：仅项目负责人，须填写原因并完整留痕。"""
+    require_human(principal)
+    require_role(principal, ROLE_ADMIN)
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    iteration = iterations.fix_release_version(conn, principal, iteration, payload or {})
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    conn.commit()
+    return _ok(data)
+
+
 @router.post("/api/iterations/{iteration_no}/abort")
 @router.post("/iterations/{iteration_no}/abort")
 def abort(iteration_no: str, payload: dict,

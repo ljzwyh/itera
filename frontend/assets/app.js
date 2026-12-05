@@ -87,6 +87,21 @@ function initials(name) {
   return (name || '?').trim().slice(0, 1);
 }
 
+/* 发布版本展示：已发布空值显示「版本号未记录」，未发布显示「——」并按状态补充说明。
+   长版本号单行省略，悬停 title 展示完整原文；内容按纯文本转义。 */
+function releaseVersionDisplay(it, options = {}) {
+  const raw = it && it.release_version != null ? String(it.release_version) : '';
+  const version = raw.trim();
+  if (version) {
+    const text = options.prefix ? `v${version}` : version;
+    return `<span class="mono" title="${esc(raw)}" style="display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom">${esc(text)}</span>`;
+  }
+  if (it && it.status === 'RELEASED') return '<span class="hint">版本号未记录</span>';
+  if (it && it.status === 'ABORTED') return '—— <span class="hint">已中止</span>';
+  if (it && it.status === 'DEV_DONE') return '—— <span class="hint">待发布</span>';
+  return '——';
+}
+
 function badge(text, cls) {
   return `<span class="badge ${cls || 'gray'}">${esc(text)}</span>`;
 }
@@ -300,9 +315,11 @@ const AUDIT_SENTENCES = {
     const fields = { strategy_version: '策略版本', access_mode: '访问模式',
       allow_iteration_review_proxy: 'Agent 代评审', allow_completion_confirm_proxy: 'Agent 代确认',
       allow_release_proxy: 'Agent 代发布', allow_self_review: '创建者自评审',
-      allow_abort_proxy: 'Agent 代中止', allow_agent_feedback_promote: 'Agent 自主转正' };
+      allow_abort_proxy: 'Agent 代中止', allow_agent_feedback_promote: 'Agent 自主转正',
+      allow_release_version_fix_proxy: 'Agent 代修正发布版本' };
     const flags = ['allow_iteration_review_proxy', 'allow_completion_confirm_proxy',
-      'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy', 'allow_agent_feedback_promote'];
+      'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy', 'allow_agent_feedback_promote',
+      'allow_release_version_fix_proxy'];
     const fmt = (key, value) => flags.includes(key) ? (value ? '允许' : '不允许') : (value ?? '—');
     const changes = Object.keys(fields)
       .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
@@ -2048,10 +2065,10 @@ async function viewIterations() {
         : '<span class="hint">中止时间未记录</span>';
     }
     if (!(row.release && row.release.released_at)) return '<span class="hint">未发布</span>';
-    return `${fmtTime(row.release.released_at)}${row.release_version ? `<div class="cell-sub mono">v${esc(row.release_version)}</div>` : ''}`;
+    return fmtTime(row.release.released_at);
   };
   const table = (list) => `<div class="table-wrap"><table>
-    <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>评审人</th><th>研发完成</th><th>发布 / 中止</th></tr></thead>
+    <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>评审人</th><th>研发完成</th><th>发布版本</th><th>发布 / 中止</th></tr></thead>
     <tbody>${list.length ? list.map((row) => `
       <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
         <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
@@ -2061,8 +2078,9 @@ async function viewIterations() {
         <td>${executorCell(row)}</td>
         <td>${(() => { const rb = (row.review && row.review.reviewed_by) || row.reviewer; return rb ? `${esc(rb.name)}${row.review && row.review.at ? `<div class="cell-sub">${fmtTime(row.review.at)}</div>` : ''}` : '—'; })()}</td>
         <td class="nowrap">${row.dev_completed_at ? fmtTime(row.dev_completed_at) : '<span class="hint">未完成</span>'}</td>
+        <td class="nowrap">${releaseVersionDisplay(row, { prefix: Boolean(row.release_version) })}</td>
         <td class="nowrap">${closeTime(row)}</td>
-      </tr>`).join('') : `<tr><td colspan="7">${empty(`${tabLabel(active)} tab 暂无迭代`, '可切换其他状态 tab 查看')}</td></tr>`}</tbody>
+      </tr>`).join('') : `<tr><td colspan="8">${empty(`${tabLabel(active)} tab 暂无迭代`, '可切换其他状态 tab 查看')}</td></tr>`}</tbody>
   </table></div>`;
 
   $('#view').innerHTML = `
@@ -2207,6 +2225,7 @@ async function viewIterationDetail(iterationNo) {
       actionButtons.push(badge(`已确认 · ${fmtTime(it.completion.confirmed_at)}`, 'green'));
     }
     if (actions.includes('RELEASE')) actionButtons.push('<button class="btn primary" data-release>发布迭代</button>');
+    if (actions.includes('FIX_RELEASE_VERSION')) actionButtons.push('<button class="btn" data-fix-release-version>修正发布版本</button>');
     if (actions.includes('EDIT_GOAL')) actionButtons.push('<button class="btn" data-edit-goal>修改目标</button>');
     if (actions.includes('REASSIGN')) actionButtons.push('<button class="btn" data-reassign>更换主理</button>');
     if (actions.includes('RESET')) actionButtons.push('<button class="btn danger" data-reset>重置迭代</button>');
@@ -2287,6 +2306,18 @@ async function viewIterationDetail(iterationNo) {
   } else if (it.status === 'RELEASED') {
     timeline.push({ label: '发布', at: null, by: null, note: '已发布，时间未记录', tone: 'green' });
   }
+  (it.release_version_history || []).forEach((change) => {
+    const who = change.is_agent_proxy
+      ? `Agent ${(change.agent && change.agent.name) || '—'} 代 ${(change.owner && change.owner.name) || '项目负责人'}`
+      : ((change.operator && change.operator.name) || '—');
+    timeline.push({
+      label: '发布版本修正',
+      at: change.at,
+      by: who,
+      note: `原值 ${change.old_version || '空'} → 新值 ${change.new_version || '—'}${change.reason ? ` · 原因：${change.reason}` : ''}`,
+      tone: 'amber',
+    });
+  });
   if (it.abort && it.abort.aborted_at) {
     const aborter = it.abort.is_agent_proxy
       ? `Agent 代 ${(it.abort.owner && it.abort.owner.name) || '所属自然人'} 中止`
@@ -2375,7 +2406,16 @@ async function viewIterationDetail(iterationNo) {
       </div>` : ''}
     </div>
 
-    <div class="grid cols-3 section-gap">
+    <div class="grid cols-4 section-gap">
+      <div class="card"><div class="card-body">
+        <div class="stat-label">发布版本</div>
+        <div style="margin-top:6px;font-weight:600;min-width:0">${releaseVersionDisplay(it)}</div>
+        <div class="hint" style="margin-top:8px">${it.status === 'RELEASED'
+          ? (String(it.release_version || '').trim() ? `发布于 ${fmtTime(it.release && it.release.released_at)}` : '已发布但版本号未记录，可由项目负责人修正补录')
+          : it.status === 'DEV_DONE' ? '研发完成，待发布'
+            : it.status === 'ABORTED' ? '迭代已中止' : '发布后登记，同项目内唯一'}</div>
+        ${(it.release_version_history || []).length ? `<div class="hint">已修正 ${it.release_version_history.length} 次，详见时间线</div>` : ''}
+      </div></div>
       <div class="card"><div class="card-body">
         <div class="stat-label">评审</div>
         <div style="margin-top:6px">${it.review.conclusion === 'APPROVED' ? badge('已通过', 'green') : it.review.conclusion === 'REJECTED' ? badge('已驳回', 'red') : it.status === 'PENDING_REVIEW' ? badge('待评审', 'amber') : badge('尚未评审', 'gray')}</div>
@@ -2510,6 +2550,8 @@ async function viewIterationDetail(iterationNo) {
   if (submitReportBtn) submitReportBtn.addEventListener('click', () => openSubmitReport(it, report));
   const releaseBtn = $('[data-release]');
   if (releaseBtn) releaseBtn.addEventListener('click', () => releaseIteration(it));
+  const fixVersionBtn = $('[data-fix-release-version]');
+  if (fixVersionBtn) fixVersionBtn.addEventListener('click', () => openFixReleaseVersion(it));
   const abortBtn = $('[data-abort]');
   if (abortBtn) abortBtn.addEventListener('click', () => openAbort(it));
   const reassignBtn = $('[data-reassign]');
@@ -2942,12 +2984,12 @@ function openSubmitReport(it, report) {
 async function releaseIteration(it) {
   openModal({
     title: '发布迭代',
-    sub: `${it.iteration_no} · 发布后迭代闭环，发布版本号不可修改`,
+    sub: `${it.iteration_no} · 发布后迭代闭环，版本号修正须留痕`,
     body: `<div class="form">
       <div class="form-row"><label>发布版本号<span class="req">*</span></label>
-        <input type="text" id="rel-version" placeholder="例如 1.9.0" autocomplete="off">
+        <input type="text" id="rel-version" placeholder="例如 1.10.0" autocomplete="off">
       </div>
-      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.9.0）；同一项目内不可重复；发布后不可修改，填写错误须通过下一次发布修正。</div>
+      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.10.0）；同一项目内不可重复；发布后普通编辑不可修改，确需修正或补录历史空值，由项目负责人在详情使用「修正发布版本」。</div>
     </div>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rel-save">确认发布</button>',
     onMount: (root) => {
@@ -2956,13 +2998,49 @@ async function releaseIteration(it) {
       $('#rel-save', root).addEventListener('click', async () => {
         const version = input.value.trim();
         if (!version) return toast('请填写发布版本号', 'error');
-        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.9.0）', 'error');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.10.0）', 'error');
         try {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release`, {
             method: 'POST', body: { release_version: version },
           });
           closeModal();
           toast(`迭代已发布（版本 ${version}）`, 'success');
+          await refreshAfterWrite();
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+function openFixReleaseVersion(it) {
+  const current = String(it.release_version || '').trim();
+  openModal({
+    title: '修正发布版本号',
+    sub: `${it.iteration_no} · 仅项目负责人可修正；版本号格式与唯一性校验同发布`,
+    body: `<div class="form">
+      <div class="form-row"><label>当前版本号</label><input type="text" value="${esc(current || '（版本号未记录）')}" disabled></div>
+      <div class="form-row"><label>新版本号<span class="req">*</span></label>
+        <input type="text" id="rv-version" placeholder="例如 1.9.1" autocomplete="off">
+      </div>
+      <div class="form-row"><label>修正原因<span class="req">*</span></label>
+        <textarea id="rv-reason" placeholder="说明为什么需要修正或补录发布版本号"></textarea>
+      </div>
+      <div class="notice">仅修正发布版本号，不改变发布时间与原发布记录；原值、新值、操作者、时间、授权方式与原因全部留痕，并追加到迭代时间线。</div>
+    </div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rv-save">确认修正</button>',
+    onMount: (root) => {
+      $('#rv-save', root).addEventListener('click', async () => {
+        const version = $('#rv-version', root).value.trim();
+        const reason = $('#rv-reason', root).value.trim();
+        if (!version) return toast('请填写新版本号', 'error');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.9.1）', 'error');
+        if (!reason) return toast('请填写修正原因', 'error');
+        try {
+          await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release-version`, {
+            method: 'POST', body: { release_version: version, reason },
+          });
+          closeModal();
+          toast(`发布版本号已修正为 ${version}`, 'success');
           await refreshAfterWrite();
         } catch (err) { errorToast(err); }
       });
@@ -3756,6 +3834,7 @@ async function viewSettings(section = 'config') {
           <dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">项目负责人明确确认后，其 Agent 可代发布研发完成的迭代</span></dd>
           <dt>Agent 代中止</dt><dd>${project.allow_abort_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确授权，其 Agent 可代中止非终态迭代</span></dd>
           <dt>Agent 自主转正</dt><dd>${project.allow_agent_feedback_promote ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后具备转正权限的 Agent 可把反馈转为需求/BUG</span></dd>
+          <dt>Agent 代修正发布版本</dt><dd>${project.allow_release_version_fix_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确确认，其 Agent 可代修正已发布迭代的发布版本号</span></dd>
           <dt>创建者自评审</dt><dd>${project.allow_self_review ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">开启后创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审</span></dd>
         </dl>
         ${admin ? `
@@ -3788,6 +3867,10 @@ async function viewSettings(section = 'config') {
             <option value="1" ${project.allow_agent_feedback_promote ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_agent_feedback_promote ? '' : 'selected'}>不允许</option>
           </select><div class="hint">默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C17 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。</div></div>
+          <div class="form-row"><label>Agent 代修正发布版本</label><select id="st-release-version-fix-proxy">
+            <option value="1" ${project.allow_release_version_fix_proxy ? 'selected' : ''}>允许</option>
+            <option value="0" ${project.allow_release_version_fix_proxy ? '' : 'selected'}>不允许</option>
+          </select><div class="hint">默认关闭。开启后，项目负责人在会话中明确确认，其 Agent 可代修正/补录已发布迭代的发布版本号；修正须填写原因并记录原值、新值、操作者与授权方式。</div></div>
           <div class="form-error" id="st-error" style="display:none"></div>
           <div><button class="btn primary" type="submit">保存配置</button><span class="hint" style="margin-left:8px">保存会生成新的策略版本</span></div>
         </form>` : '<div class="hint section-gap">仅项目负责人可以修改项目配置。</div>'}
@@ -3967,6 +4050,7 @@ async function viewSettings(section = 'config') {
         allow_self_review: $('#st-self-review').value === '1',
         allow_abort_proxy: $('#st-abort-proxy').value === '1',
         allow_agent_feedback_promote: $('#st-agent-promote').value === '1',
+        allow_release_version_fix_proxy: $('#st-release-version-fix-proxy').value === '1',
       };
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
       toast('项目配置已更新', 'success');

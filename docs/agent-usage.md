@@ -214,7 +214,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 > 这一节是给 Agent 和技术同学看的速查表。正文里你不需要记这些。
 
-二十条命令与 MCP 工具一一对应。除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写操作都要带 `idempotency_key`。
+二十一条命令与 MCP 工具一一对应。除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写操作都要带 `idempotency_key`。
 
 | 编号 | 工具名 | 用途 | 主要入参 | 谁可以用 |
 | --- | --- | --- | --- | --- |
@@ -238,10 +238,11 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | C18 | `c18_workitem_close` | 关闭条目 / 重开条目 | `action`：CLOSE / REOPEN（默认 CLOSE）、`item_no`、`reason`、`idempotency_key` | 项目负责人、需求管理员 |
 | C19 | `c19_workitem_merge` | 合并重复条目到目标条目 | `item_no`（源）、`target_no`（目标）、`idempotency_key` | 项目负责人、需求管理员 |
 | C20 | `c20_iteration_item_remove` | 从迭代移出条目 | `iteration_no`、`item_no`、`reason`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
+| C21 | `c21_iteration_release_version_fix` | 修正/补录已发布迭代的发布版本号 | `iteration_no`、`release_version`、`reason`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | 仅项目负责人所属 Agent，且项目开启 `allow_release_version_fix_proxy`（默认关闭） |
 
 ### 凭据边界（必须遵守）
 
-- Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
+- Agent 只能使用自己的 `client_id.secret` 调用 C1–C21 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
 - `/api` 下的人类写接口会统一拒绝 Agent 凭证，返回 `AGENT_CREDENTIAL_NOT_ALLOWED`；命令接口、MCP、登录、公开入口与健康检查是合理例外。
 - 需要以自然人身份登记时，应由自然人自己操作，或由 Agent 通过 C11/C12/C13 等命令代提交并在审计中留痕，不得冒用自然人会话。
 
@@ -277,6 +278,16 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - **C19 合并条目**：不强制同类型，一次调用完成关闭源条目、写入 `merged_into`、解除源条目迭代关联，并迁移图片、评估意见与反馈关联；源条目保留只读快照且不可再编辑。重复合并返回明确错误，不产生重复数据。
 - **C20 移出迭代**：已研发完成/已发布/已中止的迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定（`ITEM_LOCKED_FOR_REMOVAL`）。草案/待评审可由迭代创建者、项目负责人、需求管理员移出；已通过/执行中仅项目负责人、需求管理员可移出，并记录范围变更、通知执行主理。执行主理只能发起移出请求，直接调用返回 `REMOVE_REQUEST_REQUIRED`。移出后条目状态回到待处理。
 - 以上写操作都支持 `idempotency_key`，相同 key 重放返回首次结果。
+
+### 修正发布版本号（C21）
+
+发布版本号在发布时登记，发布后不可通过普通编辑修改。若填错，或早期迭代在字段引入前发布导致版本号为空，项目负责人可在迭代详情用「修正发布版本」修正或补录。
+
+- **权限**：仅项目负责人本人可操作，不授予需求管理员、评审人、执行成员或提交者。项目开启 `allow_release_version_fix_proxy`（默认关闭）后，仅项目负责人所属 Agent 可代操作；开关关闭时 Agent 调用返回 `PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED`，非负责人及其 Agent 返回 `FORBIDDEN`。
+- **必填**：修正原因 `reason` 非空（`RELEASE_VERSION_REASON_REQUIRED`）；版本号不能为空，格式与唯一性校验同发布（`INVALID_RELEASE_VERSION` / `RELEASE_VERSION_DUPLICATED`），修正为自身原版本不算重复。
+- **留痕**：审计记 `iteration_release_version_fix`，保留原值、新值、操作者、所属自然人、时间、授权方式（`HUMAN` / `AGENT_PROXY`）与原因；原发布记录不改，迭代时间线追加一条修正记录，列表与详情同步展示新版本号。
+- **代修正**：Agent 须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_VERSION_FIX_CONFIRMATION_REQUIRED`；只允许修正已发布迭代，其他状态返回 `ITERATION_NOT_RELEASED`。
+- 相同 `idempotency_key` 重放返回首次结果。
 
 ### 编号规则
 
@@ -315,8 +326,9 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - 代确认沿用 `C4 CONFIRM` 的 `owner_confirmed=true` 与 `owner_confirmation_note`。
 - 代发布沿用同样的确认证据：项目负责人所属 Agent 调用 `C4 RELEASE` 时，必须传 `owner_confirmed=true` 与 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前同样要求六节齐全的完成报告。
 - 代中止由项目负责人所属 Agent 调用 `C4 ABORT`：必须传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`；仅可中止草案、待评审、已通过、执行中、研发完成的迭代，已发布或已中止返回 `ITERATION_CLOSED`。中止沿用人工中止的条目处置规则，审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
-- 项目级有四个独立的 Agent 代操作开关：`allow_iteration_review_proxy`（代评审，默认允许）、`allow_completion_confirm_proxy`（代确认，默认允许）、`allow_release_proxy`（代发布，默认允许）、`allow_abort_proxy`（代中止，**默认关闭**）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED`；自然人本人操作不受影响。
+- 项目级有五个独立的 Agent 代操作开关：`allow_iteration_review_proxy`（代评审，默认允许）、`allow_completion_confirm_proxy`（代确认，默认允许）、`allow_release_proxy`（代发布，默认允许）、`allow_abort_proxy`（代中止，**默认关闭**）、`allow_release_version_fix_proxy`（代修正发布版本，**默认关闭**）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED` / `PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED`；自然人本人操作不受影响。
 - 另有 `allow_agent_feedback_promote`（Agent 自主转正，**默认关闭**）：关闭时 C17 返回 `AGENT_FEEDBACK_PROMOTE_DISABLED`；开启后具备转正权限的 Agent 可代所属自然人转正反馈。该开关只影响 Agent 通道，自然人页面转正不受影响。
+- 发布版本号修正仅项目负责人本人可在界面操作；代修正开关开启后也仅项目负责人所属 Agent 可用（C21），其他角色及其 Agent 一律返回 `FORBIDDEN`。
 - 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
 - 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述；发布同样记录 `release_mode`、代发布 Agent、所属自然人与确认表述；中止记录 `abort_mode`、代中止 Agent、所属自然人、授权凭据、开关状态与时间。
 
@@ -461,7 +473,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 发布只对「研发完成 · 待发布」的迭代开放。项目负责人本人在界面点「发布迭代」，或在本人明确表态后由其 Agent 用 `C4 RELEASE` 按代权限发布（需要项目开关允许，并留下本人确认的原话）。
 
-发布时必须填写发布版本号 `release_version`：格式为 `MAJOR.MINOR.PATCH`（如 `1.9.0`），为空或格式不符会被拒绝（`RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION`）；同一项目内不允许重复（`RELEASE_VERSION_DUPLICATED`）。版本号随发布记录保存，在迭代详情、列表与时间线展示，发布后不可修改，填写错误只能通过下一次发布修正。发布后迭代变「已发布」，记录发布人、发布时间、版本号与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
+发布时必须填写发布版本号 `release_version`：格式为 `MAJOR.MINOR.PATCH`（如 `1.10.0`），为空或格式不符会被拒绝（`RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION`）；同一项目内不允许重复（`RELEASE_VERSION_DUPLICATED`）。版本号随发布记录保存，在迭代详情、列表与时间线展示；发布后普通编辑不可修改，确需修正或补录历史空值时走 C21（仅项目负责人，须填原因并完整留痕）。发布后迭代变「已发布」，记录发布人、发布时间、版本号与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
 
 > **硬约束三：发布前必须有完成报告，且必须填写发布版本号。** 没有报告、报告缺节或版本号缺失/格式不符/重复时发布会失败；补齐后重新发布即可。
 
@@ -524,4 +536,4 @@ C11 提反馈 → C1 评估 → 转正（自然人在页面，或开启开关后
 
 ---
 
-文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-05）
+文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-06）

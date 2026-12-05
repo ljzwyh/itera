@@ -98,6 +98,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # Agent 自主转正默认关闭（REQ-itera-0062）：开启后具备转正权限的 Agent 才能把反馈转为需求/BUG。
     if "allow_agent_feedback_promote" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0")
+    # Agent 代修正发布版本号默认关闭（REQ-itera-0076）：仅项目负责人所属 Agent 可代操作。
+    if "allow_release_version_fix_proxy" not in project_columns:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN allow_release_version_fix_proxy INTEGER NOT NULL DEFAULT 0"
+        )
     feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
     if "submitter_account_id" not in feedback_columns:
         conn.execute("ALTER TABLE feedbacks ADD COLUMN submitter_account_id INTEGER REFERENCES accounts(id)")
@@ -166,6 +171,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # 发布版本号：随发布记录保存，同一项目内唯一，发布后不可修改。
     if "release_version" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN release_version TEXT")
+    # 发布版本号同项目内唯一，只约束非空值；存在历史重复数据时先不建索引，由业务校验兜底。
+    has_duplicate_version = conn.execute(
+        "SELECT 1 FROM iterations WHERE release_version IS NOT NULL AND release_version <> '' "
+        "GROUP BY project_id, release_version HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if not has_duplicate_version:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_iterations_release_version "
+            "ON iterations(project_id, release_version) "
+            "WHERE release_version IS NOT NULL AND release_version <> ''"
+        )
     # 评审留痕：区分本人评审与 Agent 代评审，并记录 Agent、所属自然人与确认表述。
     if "review_mode" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN review_mode TEXT")
