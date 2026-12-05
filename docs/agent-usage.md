@@ -5,6 +5,7 @@
 
 > 技术细节（参数、返回结构、图片规则）统一放在文末「命令清单」，作为查阅用附录。
 > 接入配置、报错排查请看《接入教程》和《故障排查》，不在这里重复。
+> 同一自然人在多个项目中同时使用 Agent 时，属于接入问题：每个项目单独签发凭据、客户端配置多个 server 条目并重命名，详见《接入教程》的「同一 Agent 多项目接入」，本文不重复正文。
 
 ---
 
@@ -36,7 +37,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - **代权限**：Agent 代你执行需要本人拍板的动作，比如评审通过、确认研发完成、发布迭代、中止迭代。用代权限有三个前提：你在会话里明确表过态、项目开关允许（评审、确认、发布、中止各有独立开关，中止默认关闭）、系统留下你的原话和「谁代你做的」记录。缺任何一条，Agent 都不能替你做，也不许自己推断你的意思。
 - **自权限**：Agent 以它自己的身份直接做事，比如查池子、起草迭代、登记条目、写进展、补评估意见。这类动作没有「拍板」性质，但也受两边角色约束——Agent 自己被授予的角色，和你当前的角色，取交集，超出范围就做不了。
 
-一句话区分：**要你点头的走代权限，日常跑腿的走自权限。** 转正、成员调整这类动作两种都不适用，只能你本人在界面上点。
+一句话区分：**要你点头的走代权限，日常跑腿的走自权限。** 转正、成员调整这类动作走本人自权限；项目开启「Agent 自主转正」后，具备转正权限的 Agent 也可按 C17 代所属自然人转正，否则仍由本人或需求管理员在界面上点。
 
 ---
 
@@ -44,7 +45,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 **能做什么**
 
-你是项目的最终拍板人：决定哪些反馈值得做、这一轮做什么、什么时候发布，也负责成员与权限。Agent 可以用自权限帮你把材料收齐、把草案写好、把进展盯住；转正和成员调整只能你本人在界面上点，评审和发布则要你先明确表态，Agent 才能按代权限去做。
+你是项目的最终拍板人：决定哪些反馈值得做、这一轮做什么、什么时候发布，也负责成员与权限。Agent 可以用自权限帮你把材料收齐、把草案写好、把进展盯住；转正可用 C17 代你完成（需在项目设置开启「Agent 自主转正」），成员调整只能你本人在界面上点，评审和发布则要你先明确表态，Agent 才能按代权限去做。
 
 **对应命令**
 
@@ -213,14 +214,14 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 > 这一节是给 Agent 和技术同学看的速查表。正文里你不需要记这些。
 
-十六条命令与 MCP 工具一一对应。除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写操作都要带 `idempotency_key`。
+二十条命令与 MCP 工具一一对应。除 `C4 LIST`、`C8`、`C9`、`C10`、`C14`、`C15` 外，写操作都要带 `idempotency_key`。
 
 | 编号 | 工具名 | 用途 | 主要入参 | 谁可以用 |
 | --- | --- | --- | --- | --- |
 | C1 | `c1_feedback_evaluate` | 反馈池评估 | `items[{feedback_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C2 | `c2_workitem_evaluate` | 需求/BUG 池评估 | `items[{item_no, evaluation}]`、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C3 | `c3_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
-| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT` / `COMPLETE`（已废弃）；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`RELEASE` 发布时须登记 `release_version`；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`release_version`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent |
+| C4 | `c4_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `ABORT`；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`RELEASE` 发布时须登记 `release_version`；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`release_version`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent |
 | C5 | `c5_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
 | C7 | `c7_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM`；`EVALUATE` 仅用于历史数据补录或异常路径兜底 | `action`、`kind`、`content`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` 任意 Agent；其余需有功能角色 |
@@ -233,10 +234,14 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 | C14 | `c14_notification_list` | 查询本人未读通知 | `before_id`、`limit` | 任意 Agent（仅返回该 Agent 自己的通知） |
 | C15 | `c15_iteration_design_check` | 迭代条目设计信息完备度检查（只读） | `iteration_no`、`detail_level`（DETAIL / SUMMARY） | 任意 Agent |
 | C16 | `c16_iteration_goal_update` | 修改迭代目标描述 | `iteration_no`、`goal_period`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
+| C17 | `c17_feedback_promote` | 反馈转正为需求/BUG | `feedback_no`、`type`、`domain`、`acceptance`、`title`、`description`、`idempotency_key` | 项目开启 `allow_agent_feedback_promote` 时，具备项目负责人或需求管理员权限的 Agent |
+| C18 | `c18_workitem_close` | 关闭条目 / 重开条目 | `action`：CLOSE / REOPEN（默认 CLOSE）、`item_no`、`reason`、`idempotency_key` | 项目负责人、需求管理员 |
+| C19 | `c19_workitem_merge` | 合并重复条目到目标条目 | `item_no`（源）、`target_no`（目标）、`idempotency_key` | 项目负责人、需求管理员 |
+| C20 | `c20_iteration_item_remove` | 从迭代移出条目 | `iteration_no`、`item_no`、`reason`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
 
 ### 凭据边界（必须遵守）
 
-- Agent 只能使用自己的 `client_id.secret` 调用 C1–C16 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
+- Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
 - `/api` 下的人类写接口会统一拒绝 Agent 凭证，返回 `AGENT_CREDENTIAL_NOT_ALLOWED`；命令接口、MCP、登录、公开入口与健康检查是合理例外。
 - 需要以自然人身份登记时，应由自然人自己操作，或由 Agent 通过 C11/C12/C13 等命令代提交并在审计中留痕，不得冒用自然人会话。
 
@@ -258,6 +263,26 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - 权限按状态收敛：草案与待评审阶段允许迭代创建者、项目负责人、需求管理员修改；已通过与执行中仅项目负责人、需求管理员可改，并会通知执行主理；已提交完成报告或已发布后锁定，返回 `ITERATION_GOAL_LOCKED`。
 - 每次修改写审计并保留目标描述版本，可用返回的 `history` 对比；相同 `idempotency_key` 重放返回首次结果。
 - 非授权角色返回 `FORBIDDEN`，同时写入审计。
+
+### 反馈转正（C17）
+
+- 项目设置新增开关 `allow_agent_feedback_promote`（「Agent 自主转正」，默认关闭），只影响 Agent 通道；变更由项目负责人操作并写入审计（谁、何时、从什么值改为什么值）。
+- 开关关闭时，C17 返回 `AGENT_FEEDBACK_PROMOTE_DISABLED`，仍由具备转正权限的自然人在页面转正。
+- 开关开启时，具备项目负责人或需求管理员权限的 Agent 可把 `feedback_no` 转为 `REQ` 或 `BUG`；语义与人工转正一致：生成条目、建立与源反馈关联、反馈置为已转正并记录目标编号，审计同时记录 Agent 与其所属自然人。
+- 已转正返回 `FEEDBACK_ALREADY_PROMOTED`，已关闭返回 `FEEDBACK_CLOSED`，均不会产生重复条目；相同 `idempotency_key` 重放返回首次结果。
+
+### 关闭、合并与移出迭代（C18–C20）
+
+- **C18 关闭条目**：仅未交付条目可关闭（待处理、已排期、执行中未提交报告）；已完成、已合并、已进入验收阶段的条目会被拒绝。关闭后条目回到只读历史。`action=REOPEN` 仅需求管理员/项目负责人可用，必须写审计；非授权角色返回 `FORBIDDEN` 并写审计。
+- **C19 合并条目**：不强制同类型，一次调用完成关闭源条目、写入 `merged_into`、解除源条目迭代关联，并迁移图片、评估意见与反馈关联；源条目保留只读快照且不可再编辑。重复合并返回明确错误，不产生重复数据。
+- **C20 移出迭代**：已研发完成/已发布/已中止的迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定（`ITEM_LOCKED_FOR_REMOVAL`）。草案/待评审可由迭代创建者、项目负责人、需求管理员移出；已通过/执行中仅项目负责人、需求管理员可移出，并记录范围变更、通知执行主理。执行主理只能发起移出请求，直接调用返回 `REMOVE_REQUEST_REQUIRED`。移出后条目状态回到待处理。
+- 以上写操作都支持 `idempotency_key`，相同 key 重放返回首次结果。
+
+### 编号规则
+
+- 新建条目统一使用 `WI-<project_key>-<四位补零序号>`（如 `WI-itera-0075`），序号在项目内跨类型统一递增；类型只作为可变属性展示与筛选。
+- 存量 `REQ-` / `BUG-` 编号不重编，新旧编号并存；按精确编号检索均可命中。排序与检索按整数序号进行，超过 9999 自然扩位为五位。
+- 迭代编号 `IT-<project_key>-<四位补零序号>` 采用同样的补零显示、整数排序与超限扩位规则。
 
 ### 查询类要点
 
@@ -291,6 +316,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 - 代发布沿用同样的确认证据：项目负责人所属 Agent 调用 `C4 RELEASE` 时，必须传 `owner_confirmed=true` 与 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`。发布前同样要求六节齐全的完成报告。
 - 代中止由项目负责人所属 Agent 调用 `C4 ABORT`：必须传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`；仅可中止草案、待评审、已通过、执行中、研发完成的迭代，已发布或已中止返回 `ITERATION_CLOSED`。中止沿用人工中止的条目处置规则，审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 - 项目级有四个独立的 Agent 代操作开关：`allow_iteration_review_proxy`（代评审，默认允许）、`allow_completion_confirm_proxy`（代确认，默认允许）、`allow_release_proxy`（代发布，默认允许）、`allow_abort_proxy`（代中止，**默认关闭**）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED`；自然人本人操作不受影响。
+- 另有 `allow_agent_feedback_promote`（Agent 自主转正，**默认关闭**）：关闭时 C17 返回 `AGENT_FEEDBACK_PROMOTE_DISABLED`；开启后具备转正权限的 Agent 可代所属自然人转正反馈。该开关只影响 Agent 通道，自然人页面转正不受影响。
 - 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
 - 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述；发布同样记录 `release_mode`、代发布 Agent、所属自然人与确认表述；中止记录 `abort_mode`、代中止 Agent、所属自然人、授权凭据、开关状态与时间。
 
@@ -357,7 +383,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 ### 3. 转正：反馈变成需求或 BUG
 
-转正是管理动作，只有负责人或需求管理员本人能点；代权限和自权限都不覆盖它，Agent 不能代转正。转正时必须补齐「用户是谁、什么场景、要解决什么」和验收口径，之后反馈变「已转正」，需求池里出现一条「待处理」的 REQ 或 BUG。
+转正是管理动作，默认只有负责人或需求管理员本人能点；如果项目在设置里开启「Agent 自主转正」，具备转正权限的 Agent 也可通过 C17 代所属自然人完成。转正时必须补齐「用户是谁、什么场景、要解决什么」和验收口径，之后反馈变「已转正」，需求池里出现一条「待处理」的条目（类型为需求或 BUG）。
 
 > **你**：这条导出超时说得挺清楚，按刚才的表述转成 BUG。
 >
@@ -435,7 +461,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 
 发布只对「研发完成 · 待发布」的迭代开放。项目负责人本人在界面点「发布迭代」，或在本人明确表态后由其 Agent 用 `C4 RELEASE` 按代权限发布（需要项目开关允许，并留下本人确认的原话）。
 
-发布时必须填写发布版本号 `release_version`：格式为 `MAJOR.MINOR.PATCH`（如 `1.8.0`），为空或格式不符会被拒绝（`RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION`）；同一项目内不允许重复（`RELEASE_VERSION_DUPLICATED`）。版本号随发布记录保存，在迭代详情、列表与时间线展示，发布后不可修改，填写错误只能通过下一次发布修正。发布后迭代变「已发布」，记录发布人、发布时间、版本号与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
+发布时必须填写发布版本号 `release_version`：格式为 `MAJOR.MINOR.PATCH`（如 `1.9.0`），为空或格式不符会被拒绝（`RELEASE_VERSION_REQUIRED` / `INVALID_RELEASE_VERSION`）；同一项目内不允许重复（`RELEASE_VERSION_DUPLICATED`）。版本号随发布记录保存，在迭代详情、列表与时间线展示，发布后不可修改，填写错误只能通过下一次发布修正。发布后迭代变「已发布」，记录发布人、发布时间、版本号与 `HUMAN` / `AGENT_PROXY` 来源，更新说明标记为已采纳，这一轮正式闭环。
 
 > **硬约束三：发布前必须有完成报告，且必须填写发布版本号。** 没有报告、报告缺节或版本号缺失/格式不符/重复时发布会失败；补齐后重新发布即可。
 
@@ -458,7 +484,7 @@ Agent 帮你做事，权限分两种，是两回事，别混着理解：
 ## 最小闭环
 
 ```text
-C11 提反馈 → C1 评估 → 界面转正
+C11 提反馈 → C1 评估 → 转正（自然人在页面，或开启开关后由 C17 代转正）
 → C2 评估 → C3 建迭代 → 界面评审
 → C4 TAKE → C5 登记 → C6 报进展 → C4 SUBMIT_REPORT（完成报告草稿 + 记忆评估结论）→ C4 CONFIRM（责任主理本人确认或按代权限代确认）
 → C4 RELEASE（负责人本人或按代权限代发布，须登记发布版本号）

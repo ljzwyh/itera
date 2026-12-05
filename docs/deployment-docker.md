@@ -1,8 +1,8 @@
-# itera Docker 部署说明（正式版 1.8.0 / NAS 通用，2026-12-05）
+# itera Docker 部署说明（正式版 1.9.0 / NAS 通用，2026-12-05）
 
 单容器镜像，内含三部分：FastAPI 后端、原生前端静态资源、远程 MCP 端点 `/mcp`。
 宿主机端口 **8080**，容器内监听 8000，数据挂载到宿主机目录 `./data`。
-镜像来自 Docker Hub：`ljz89922771/itera:1.8.0`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
+镜像来自 Docker Hub：`ljz89922771/itera:1.9.0`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
 
 ## 1. 文件清单
 
@@ -19,7 +19,7 @@
 从 Docker Hub 拉取并启动：
 
 ```bash
-docker pull ljz89922771/itera:1.8.0
+docker pull ljz89922771/itera:1.9.0
 docker compose up -d
 docker compose logs -f --tail 50   # Ctrl+C 退出日志
 ```
@@ -32,7 +32,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.8.0
+  ljz89922771/itera:1.9.0
 ```
 
 确认状态为 `healthy`：
@@ -40,10 +40,10 @@ docker run -d --name itera \
 ```bash
 docker compose ps
 # NAME   IMAGE                         STATUS
-# itera  ljz89922771/itera:1.8.0     Up (healthy)   0.0.0.0:8080->8000/tcp
+# itera  ljz89922771/itera:1.9.0     Up (healthy)   0.0.0.0:8080->8000/tcp
 ```
 
-镜像默认标签为 `ljz89922771/itera:1.8.0`；需要自行构建时在仓库根目录执行 `docker compose build`。
+镜像默认标签为 `ljz89922771/itera:1.9.0`；需要自行构建时在仓库根目录执行 `docker compose build`。
 
 访问地址（把 `<服务器地址>` 换成实际地址）：
 
@@ -169,7 +169,7 @@ cp data/itera-backup.db itera-backup-$(date +%Y%m%d-%H%M).db
 
 ## 7. 升级镜像
 
-1.8.0 为当前版本，1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
+1.9.0 为当前版本，1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
 
 ```bash
 # 1. 升级前先做一次第 6 节的备份
@@ -243,7 +243,7 @@ curl http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c16 十六个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c20 二十个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

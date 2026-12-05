@@ -23,7 +23,7 @@
 几点说明：
 
 - 一个自然人可以有多个 Agent。每个 Agent 都是独立身份，有自己的凭证和执行记录。
-- **Agent 只能使用自己的 `client_id.secret` 调用 C1–C16 命令接口或 MCP；不得复用所属自然人的登录态、Cookie 或会话令牌。** `/api` 下的人类接口会拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`。
+- **Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 命令接口或 MCP；不得复用所属自然人的登录态、Cookie 或会话令牌。** `/api` 下的人类接口会拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`。
 - 授权与停用：角色被收回时，Agent 上对应角色即时失效，界面也不再显示；自然人被移出项目或账号被删除时，名下 Agent 一并移出、凭据立即失效。
 - Agent 能不能操作，取决于它的实际权限是「自身角色 ∩ 所属自然人当前角色」。项目负责人不能代你签发或管理你的 Agent，系统管理员也不代签。
 
@@ -93,7 +93,7 @@ itera 服务端已经把中间层准备好了，客户端里只填地址和 toke
 
 下载的本地包里有这些文件：
 
-- `server.py`：适配脚本，和云端接入共用同一份实现，十六个工具能力一致；
+- `server.py`：适配脚本，和云端接入共用同一份实现，二十个工具能力一致；
 - `requirements.txt`：依赖清单（`httpx`、`mcp`）；
 - `mcp_config.example.json`：云端接入模板，仅作对照；
 - `mcp_config.local.example.json`：本地接入模板；
@@ -122,7 +122,7 @@ itera 服务端已经把中间层准备好了，客户端里只填地址和 toke
 连上之后，让 Agent 调一次 **`c8_usage_guide`**（使用教程命令，只读，不会改动任何数据）。这就是约定的「你在线吗」检查，不需要另外找接入测试命令。
 
 - 能正常返回：说明凭证、地址和网络都通了；返回内容里会带上教程和当前身份信息。
-- 重点核对回显里的 `identity.agent.client_id`、`identity.agent.name`、`identity.owner.name`、`environment.project.project_key` 是否符合预期，以及 `environment.available_tools` 是不是 16。
+- 重点核对回显里的 `identity.agent.client_id`、`identity.agent.name`、`identity.owner.name`、`environment.project.project_key` 是否符合预期，以及 `environment.available_tools` 是不是 20。
 - 如果返回 `UNAUTHENTICATED`、`NOT_MEMBER_OF_PROJECT`、`PROJECT_ARCHIVED` 这类错误，按《故障排查》逐项自查。
 
 直接调 HTTP 也可以验证：
@@ -133,3 +133,61 @@ Authorization: Bearer <client_id>.<secret>
 ```
 
 任何已认证的 Agent 都能调用；归档项目会返回既有的 `PROJECT_ARCHIVED` 拒绝码。
+
+## 同一 Agent 多项目接入
+
+同一个自然人名下可以同时持有多个项目的 Agent 凭据。多项目接入本质上是「每个项目一套凭据 + 客户端里多个 server 条目」，不需要也不允许用一个 token 切换项目。
+
+1. **每个项目单独签发凭据**：在项目 A 的「成员管理 → Agent 成员」签发一个 Agent，再切到项目 B 同样签发一个。token 在签发时即绑定单一项目，同一自然人可持有多个项目的独立 Agent 凭据。
+2. **客户端配置多个 MCP server 条目**：每个项目一条，并手动重命名 server key（如 `itera-project-a`、`itera-project-b`），避免与本项目默认的 `itera` 重名覆盖。
+3. **同一 token 不能跨项目切换**：不能通过请求头或参数用同一个 token 指向另一个项目；在项目 A 的 token 上错传项目 B 的 `X-Project-Key` 会返回 403。每个 server 条目必须使用对应项目签发的 token。
+4. **接入后用 C8 校验**：分别调用各 server 的 `c8_usage_guide`，核对回显的 `environment.project.project_key` 与 `identity.agent.client_id` 是否与该项目一致，避免把 A 的凭据配到 B 的条目上。
+5. **失效与权限按项目独立**：凭据轮换、角色收回、成员移出只影响对应项目；只有账号级停用才会让该自然人名下所有项目的 Agent 一并失效。
+
+配置示例统一使用通用 `mcpServers` 格式。Cursor、Trae 等客户端的字段名或配置文件放置位置可能不同（例如有的用 `servers` 而不是 `mcpServers`），以客户端实际要求为准。
+
+云端接入（同一自然人、项目 A 与项目 B 对照）：
+
+```json
+{
+  "mcpServers": {
+    "itera-project-a": {
+      "type": "streamable-http",
+      "url": "https://itera-a.example.com/mcp",
+      "headers": { "Authorization": "Bearer {{PROJECT_A_CLIENT_ID}}.{{PROJECT_A_SECRET}}" }
+    },
+    "itera-project-b": {
+      "type": "streamable-http",
+      "url": "https://itera-b.example.com/mcp",
+      "headers": { "Authorization": "Bearer {{PROJECT_B_CLIENT_ID}}.{{PROJECT_B_SECRET}}" }
+    }
+  }
+}
+```
+
+本地接入（同一自然人、项目 A 与项目 B 对照）：
+
+```json
+{
+  "mcpServers": {
+    "itera-project-a": {
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": ["{{ITERA_ROOT}}/mcp_adapter/server.py"],
+      "env": {
+        "ITERA_SERVER_URL": "https://itera-a.example.com",
+        "ITERA_AGENT_TOKEN": "{{PROJECT_A_CLIENT_ID}}.{{PROJECT_A_SECRET}}"
+      }
+    },
+    "itera-project-b": {
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": ["{{ITERA_ROOT}}/mcp_adapter/server.py"],
+      "env": {
+        "ITERA_SERVER_URL": "https://itera-b.example.com",
+        "ITERA_AGENT_TOKEN": "{{PROJECT_B_CLIENT_ID}}.{{PROJECT_B_SECRET}}"
+      }
+    }
+  }
+}
+```
+
+多项目使用上的问题属于「接入问题」，排查顺序与单项目一致：先看该 server 的 token 是否签发给对应项目，再看 C8 返回的 `project_key` 与 `client_id`，最后按《故障排查》处理。

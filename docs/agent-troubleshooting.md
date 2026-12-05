@@ -104,7 +104,7 @@
 | `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；无功能角色成员调 `C12`；Agent 或所属自然人任一方无功能角色调 `C12`；非项目负责人的 Agent 调 `C4 RELEASE` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；C11 反馈提交不检查功能角色，C12 需求/BUG 需 Agent 与所属自然人均有功能角色（含提交者）；发布需项目负责人角色及其名下 Agent |
 | `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C4 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
 | `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C8` 回显的项目；不要跨项目复用编号 |
-| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C16 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C11/C12/C13 代提交 |
+| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C20 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C11/C12/C13 代提交 |
 | `EXECUTOR_ROLE_REQUIRED` | 责任主理或实际执行者已失去执行角色，迭代写操作被拒 | 自然人角色被收回、Agent 被停用或角色被收回 | 让本人恢复角色，或由项目负责人在迭代详情「更换主理 / 重置迭代」应急处置 |
 
 ### 状态类
@@ -123,7 +123,13 @@
 | `ITEM_DIFF_NOTE_REQUIRED` | 选择「差异」但没有写差异说明 | `diff=差异` 时 `note` 为空 | 按 `details.missing` 补写最终实际实现方案与需求的差异原因 |
 | `ITEM_DIFF_UNKNOWN_ITEM` | 实现差异包含不属于本迭代的条目 | 条目编号拼错，或引用已移出的条目 | 用 `C4 PACK` / 迭代详情重新取当前条目编号 |
 | `REPORT_OUTDATED` | 完成报告提交后条目有新增或原文变化 | 报告草稿提交后又加入了池内条目，或需求原文被源头修改 | 重新提交一次 `C4 SUBMIT_REPORT`（带上当前全部条目的实现差异），再确认完成 |
-| `COMPLETE_MERGED_INTO_CONFIRM` | `C4 COMPLETE` 已废弃 | 仍按旧流程调用 `action=COMPLETE` | 改为 `C4 SUBMIT_REPORT` 提交报告，再由责任主理 `C4 CONFIRM`；该入口计划于 1.8.0 移除 |
+| `WORK_ITEM_LOCKED` | 已完成/已关闭条目只读 | 对 DONE/CLOSED 条目调用 PATCH、C13、C2 评估或版本回退 | 历史结果已冻结；确需更正请补充说明或新建条目 |
+| `WORK_ITEM_CLOSED` / `WORK_ITEM_MERGED` / `WORK_ITEM_ALREADY_MERGED` | 条目已关闭或已合并 | 重复关闭、重复合并，或对已合并条目再操作 | 用 C10 查看当前状态与 `merged_into`；已合并条目只保留只读快照 |
+| `ITEM_DELIVERED` | 条目已提交完成报告，进入验收阶段 | 对执行中且已提交报告的条目执行关闭 | 已完成交付的条目不能再关闭；如需变更请走补充说明或新建条目 |
+| `ITEM_LOCKED_FOR_REMOVAL` | 迭代已提交完成报告或进入验收阶段，条目锁定 | 报告提交后仍尝试移出条目 | 先由责任主理撤回/重置迭代（如允许），或等下一轮处理 |
+| `REMOVE_REQUEST_REQUIRED` | 执行主理不能单方面移出条目 | 执行主理直接调用 C20 或界面移出 | 由项目负责人或需求管理员执行移出；执行主理可先发起移出请求 |
+| `AGENT_FEEDBACK_PROMOTE_DISABLED` | 本项目未允许 Agent 自主转正 | 项目设置 `allow_agent_feedback_promote` 为关闭（默认） | 由具备转正权限的自然人在页面转正，或由项目负责人确认是否开启该开关 |
+| `FEEDBACK_ALREADY_PROMOTED` / `FEEDBACK_CLOSED` | 反馈已转正或已关闭 | 对已转正/已结案反馈重复转正 | 用 C9 查看反馈状态与 `promoted_to`；不会产生重复条目 |
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
 | `RELEASE_CONFIRMATION_REQUIRED` | Agent 代发布缺少项目负责人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请项目负责人在会话中明确表示可以发布，再补上 `owner_confirmed=true` 与确认表述原文后重试 |
@@ -142,6 +148,8 @@
 | `ITEM_NOT_AVAILABLE` | 条目已不在池内待处理状态 | 条目被其他迭代占用、已关闭或已转正 | 重新拉取池内条目，去掉 `blocked` 中的编号再建草案 |
 | `ITEM_ALREADY_IN_ITERATION` | 条目已属于另一个迭代 | 同一需求不能同时出现在多个迭代中 | 从 `details.iteration_no` 确认归属；先移除或换用未占用条目 |
 
+> **C4 COMPLETE 已彻底移除（REQ-itera-0074）**：MCP action 枚举不再包含 `COMPLETE`，直接请求 `/commands/c4/complete` 会返回 404 或明确的未知动作错误，不再返回 `COMPLETE_MERGED_INTO_CONFIRM`。旧调用请改为：先 `C4 SUBMIT_REPORT` 提交六节齐全的报告、逐条 `items_diff` 与 `memory_review`，再由责任主理 `C4 CONFIRM` 确认研发完成。
+
 ### 参数类
 
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
@@ -153,7 +161,7 @@
 | `INVALID_ITEM_TYPE` | 查询或提交的条目类型不支持 | `type` 不是 `REQ`/`BUG`（或「需求/缺陷」） | 改成受支持的类型；`C10` 查询可省略 `type` 表示全部 |
 | `ITERATION_NOT_FOUND` | 按迭代筛选时迭代不存在 | 迭代编号拼错，或不属于当前项目 | 用 `C4 LIST` 或 `C10` 不带 `iteration_no` 确认迭代编号 |
 | `TARGET_NOT_FOUND` | 查询单条反馈/条目时编号不存在 | 编号拼错、已被清理，或属于其他项目 | 先用 `C9`/`C10` 列表带关键字查找，再按返回的编号取详情 |
-| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`SUBMIT_REVIEW`/`ADD_ITEMS`/`TAKE`/`PACK`/`REVIEW`/`SUBMIT_REPORT`/`CONFIRM`/`RELEASE`/`ABORT`/`COMPLETE`（已废弃） |
+| `INVALID_REQUEST` | 请求体不符合接口 schema | 字段类型错、枚举值不在允许范围 | 对照《使用教程》的参数列；`type` 只能是 `REQ`/`BUG`，`action` 只能是 `LIST`/`SUBMIT_REVIEW`/`ADD_ITEMS`/`TAKE`/`PACK`/`REVIEW`/`SUBMIT_REPORT`/`CONFIRM`/`RELEASE`/`ABORT` |
 | `NO_ITEMS` / `NO_AVAILABLE_ITEMS` | 没有可组成迭代的条目 | `item_nos` 为空，或池内没有待处理条目 | 先评估并准备池内条目；`C3` 至少选 1 条 |
 | `DUPLICATE_ITEMS` | 条目清单里有重复编号 | `item_nos` 重复填写 | 去重后再提交 |
 | `INVALID_REPORT` | 完成报告为空或格式不对 | `report_markdown` 为空，传了无法解析的对象 | 传完整 Markdown 字符串，或 `{ "markdown": "..." }` 对象 |
