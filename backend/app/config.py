@@ -18,10 +18,10 @@ UPLOAD_DIR = Path(os.environ.get("ITERA_UPLOAD_DIR", DATA_DIR / "uploads")).reso
 HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
-# 服务版本、Agent 文档版本与对外工具数：C8 身份回显与工具描述共用。
-APP_VERSION = "1.10.0"
-AGENT_DOC_VERSION = "1.19.0"
-AGENT_TOOL_COUNT = 21
+# 服务版本、Agent 文档版本与对外工具数：C7 身份回显与工具描述共用。
+APP_VERSION = "1.15.0"
+AGENT_DOC_VERSION = "2.0.0"
+AGENT_TOOL_COUNT = 19
 
 SESSION_TTL_HOURS = int(os.environ.get("ITERA_SESSION_TTL_HOURS", "12"))
 
