@@ -496,6 +496,29 @@ def _release_version_history(conn: sqlite3.Connection, row: sqlite3.Row) -> list
     return history
 
 
+def _release_note_history(conn: sqlite3.Connection, row: sqlite3.Row) -> list[dict]:
+    """更新说明版本历史：发布采用与已发布订正均保留，按版本正序。"""
+    records = conn.execute(
+        "SELECT * FROM iteration_release_note_versions WHERE iteration_id = ? ORDER BY version_no ASC",
+        (row["id"],),
+    ).fetchall()
+    history = []
+    for record in records:
+        editor = member_summary(conn, record["editor_member_id"])
+        history.append({
+            "version_no": record["version_no"],
+            "content": load_json(record["content"], {}),
+            "editor": editor,
+            "editor_owner": member_summary(conn, record["editor_owner_member_id"]),
+            "mode": record["mode"],
+            "is_agent_proxy": record["mode"] == "AGENT_PROXY",
+            "reason": record["reason"],
+            "source": record["source"],
+            "at": record["created_at"],
+        })
+    return history
+
+
 def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool = True) -> dict:
     project = conn.execute("SELECT * FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
     items = iteration_items(conn, row["id"]) if with_items else []
@@ -514,6 +537,7 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
     progress_by = member_summary(conn, row["progress_by_member_id"])
     completion_report = load_json(row["completion_report"], None)
     release_note = load_json(row["release_note"], None)
+    note_history = _release_note_history(conn, row)
     report_markdown = ""
     if isinstance(completion_report, str):
         report_markdown = completion_report
@@ -593,6 +617,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         # 研发完成、发布、中止时间：列表与详情统一按这三个字段展示。
         "dev_completed_at": row["completion_confirmed_at"],
         "released_at": row["released_at"],
+        # 发布人、发布方式以顶层字段回读，方便 C3/MCP 调用方直接读取；无值时为 null。
+        "released_by": member_summary(conn, row["released_by"]),
+        "release_mode": row["release_mode"] or ("HUMAN" if row["released_at"] else None),
         "aborted_at": row["aborted_at"],
         "release_version": row["release_version"],
         "release_version_history": _release_version_history(conn, row),
@@ -625,6 +652,8 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "generated_by": member_summary(conn, row["release_note_generated_by"]),
             "generated_at": row["release_note_generated_at"],
             "adopted": bool(row["release_note_adopted"]),
+            "version_no": len(note_history),
+            "history": note_history,
         } if release_note else None,
         "release": {
             "released_by": member_summary(conn, row["released_by"]),
@@ -745,7 +774,7 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
             and not principal.is_agent and (principal.is_admin or is_executor or is_owner)):
         actions.append("REVISE_REPORT")
     # 目标描述：草案/待评审允许创建者与项目管理角色；已通过/执行中仅项目管理角色。
-    goal_locked = status in ("DEV_DONE", "RELEASED", "ABORTED") or bool(iteration.get("has_report"))
+    goal_locked = status in ("DEV_DONE", "RELEASED", "ABORTED")
     if not is_read_only(principal) and not goal_locked:
         if status in ("DRAFT", "PENDING_REVIEW"):
             if is_creator or principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN):
@@ -760,7 +789,11 @@ def available_actions(principal: Principal, iteration: dict) -> list[str]:
             actions.append("RESET")
         if status in ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION", "DEV_DONE"):
             actions.append("ABORT")
-        # 发布版本号修正仅项目负责人本人可操作（Agent 代修正走 C21）。
+        # 发布版本号修正仅项目负责人本人可操作（Agent 代修正走 C19）。
         if status == "RELEASED":
             actions.append("FIX_RELEASE_VERSION")
+    # 更新说明订正：项目负责人或需求管理员本人；Agent 通道走 C3 UPDATE_RELEASE_NOTE。
+    if (status == "RELEASED" and not principal.is_agent
+            and (principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN))):
+        actions.append("REVISE_RELEASE_NOTE")
     return actions

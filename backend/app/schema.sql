@@ -352,6 +352,24 @@ CREATE TABLE IF NOT EXISTS iteration_report_revisions (
 );
 CREATE INDEX IF NOT EXISTS idx_report_revisions ON iteration_report_revisions(iteration_id, revision_no);
 
+-- 更新说明版本历史：发布采用与已发布订正都保留一条，便于回看正文与操作者。
+CREATE TABLE IF NOT EXISTS iteration_release_note_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  iteration_id INTEGER NOT NULL REFERENCES iterations(id),
+  version_no INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  editor_member_id INTEGER REFERENCES members(id),
+  editor_owner_member_id INTEGER REFERENCES members(id),
+  mode TEXT,
+  reason TEXT,
+  source TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(iteration_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_release_note_versions
+  ON iteration_release_note_versions(iteration_id, version_no);
+
 -- 迭代目标描述变更历史：每次修改保留一条，便于对比版本。
 CREATE TABLE IF NOT EXISTS iteration_goal_versions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

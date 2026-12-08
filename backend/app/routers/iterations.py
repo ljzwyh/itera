@@ -48,10 +48,21 @@ def list_iterations(project_key: str, page: int = 1, page_size: int = PAGE_SIZE_
         "SELECT COUNT(*) FROM iterations WHERE project_id = ?" + status_clause,
         (principal.project_id, *status_params),
     ).fetchone()[0])
-    # 每个 tab 内按“实际研发时间”倒序：发布/研发完成/中止/执行中各有自己的时间字段，
-    # 草案、待评审、已通过尚未开始研发，按创建时间倒序；编号仅作标识，不参与排序。
+    # 排序口径：活跃态（草案/待评审/已通过/执行中/研发完成）整体排在已发布、已中止之前，
+    # 同状态内再按“实际研发时间”倒序（各状态使用自己的时间字段），最后以创建时间与 id 兜底保证稳定；
+    # 编号仅作标识，不参与排序。前端不做二次排序，接口顺序即最终顺序。
     rows = conn.execute(
         "SELECT * FROM iterations WHERE project_id = ?" + status_clause + " ORDER BY "
+        "CASE status "
+        "  WHEN 'DRAFT' THEN 0 "
+        "  WHEN 'PENDING_REVIEW' THEN 1 "
+        "  WHEN 'APPROVED' THEN 2 "
+        "  WHEN 'IN_EXECUTION' THEN 3 "
+        "  WHEN 'DEV_DONE' THEN 4 "
+        "  WHEN 'RELEASED' THEN 5 "
+        "  WHEN 'ABORTED' THEN 6 "
+        "  ELSE 7 "
+        "END ASC, "
         "CASE status "
         "  WHEN 'RELEASED' THEN COALESCE(released_at, updated_at, created_at) "
         "  WHEN 'DEV_DONE' THEN COALESCE(completion_confirmed_at, updated_at, created_at) "
@@ -133,7 +144,7 @@ def iteration_detail(iteration_no: str, item_page: int = 1,
 def update_goal(iteration_no: str, payload: dict,
                 principal: Principal = Depends(current_principal),
                 conn: sqlite3.Connection = Depends(get_db)):
-    """人工侧修改迭代目标描述：权限、审计、版本与通知与 C16 完全一致。"""
+    """人工侧修改迭代目标描述：权限、审计、版本与通知与 C15 完全一致。"""
     iteration = get_iteration(conn, principal.project_id, iteration_no)
     iterations.update_goal_period(conn, principal, iteration, payload.get("goal_period") or "", source="HUMAN")
     iteration = get_iteration(conn, principal.project_id, iteration_no)
@@ -298,6 +309,29 @@ def fix_release_version(iteration_no: str, payload: dict,
     return _ok(data)
 
 
+@router.post("/api/iterations/{iteration_no}/release-note")
+@router.post("/iterations/{iteration_no}/release-note")
+def update_release_note(iteration_no: str, payload: dict,
+                        principal: Principal = Depends(current_principal),
+                        conn: sqlite3.Connection = Depends(get_db)):
+    """人工侧订正已发布迭代的更新说明：项目负责人或需求管理员，须填写原因并完整留痕。"""
+    require_human(principal)
+    iteration = get_iteration(conn, principal.project_id, iteration_no)
+    try:
+        iteration = iterations.update_release_note(conn, principal, iteration, payload or {})
+    except ApiError as exc:
+        iterations.audit_release_note_failure(
+            conn, principal, iteration_no, exc,
+            reason=str((payload or {}).get("reason") or "").strip() or None,
+        )
+        conn.commit()
+        raise
+    data = iteration_row(conn, iteration)
+    data["available_actions"] = available_actions(principal, data)
+    conn.commit()
+    return _ok(data)
+
+
 @router.post("/api/iterations/{iteration_no}/abort")
 @router.post("/iterations/{iteration_no}/abort")
 def abort(iteration_no: str, payload: dict,
@@ -317,6 +351,8 @@ def reassign(iteration_no: str, payload: dict,
              principal: Principal = Depends(current_principal),
              conn: sqlite3.Connection = Depends(get_db)):
     """换执行主理：项目负责人或现任责任主理可发起；待执行阶段用于提前指派。"""
+    # 换执行主理是负责人专属管理动作：Agent 一律拒绝，需由所属自然人本人操作。
+    require_human(principal)
     if not principal.is_admin:
         iteration = get_iteration(conn, principal.project_id, iteration_no)
         if principal.member_id != iteration["responsible_member_id"]:
@@ -341,6 +377,8 @@ def reset(iteration_no: str, payload: dict | None = None,
           principal: Principal = Depends(current_principal),
           conn: sqlite3.Connection = Depends(get_db)):
     """重置回待执行：清空执行信息与完成资料，条目回到已排期。"""
+    # 重置迭代是负责人专属管理动作：Agent 一律拒绝，需由所属自然人本人操作。
+    require_human(principal)
     if not principal.is_admin:
         raise ApiError("FORBIDDEN", "只有项目负责人可以重置迭代", 403)
     iteration = get_iteration(conn, principal.project_id, iteration_no)

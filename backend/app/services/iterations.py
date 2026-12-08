@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from typing import Any
 
@@ -11,7 +10,7 @@ from ..constants import (
     IMPL_DIFF_LABELS,
     ITERATION_STATUS_LABELS,
     REASON_LABELS,
-    RELEASE_VERSION_PATTERN,
+    RELEASE_VERSION_MAX_CHARS,
     REJECT_TYPES,
     REPORT_SECTION_ALIASES,
     REPORT_SECTIONS,
@@ -37,6 +36,7 @@ from ..store import (
     notify_executor,
     notify_project,
     open_iteration,
+    requirement_admin_ids,
     submit_identity,
 )
 
@@ -766,11 +766,12 @@ GOAL_MAX_CHARS = 1000
 
 
 def _goal_locked_reason(iteration: sqlite3.Row) -> str | None:
-    """已完成报告或已发布后锁定目标描述，避免完成口径被改写。"""
+    """研发完成确认、已发布或已中止后锁定目标描述，避免完成口径被改写。
+
+    完成报告处于草稿（已提交但尚未确认研发完成）时仍可修改目标描述。
+    """
     if iteration["status"] in ("DEV_DONE", "RELEASED", "ABORTED"):
-        return "迭代已研发完成、已发布或已中止，目标描述已锁定"
-    if iteration["completion_report"]:
-        return "迭代已提交完成报告，目标描述已锁定；如需调整请先撤回或重置"
+        return "迭代已研发完成、已发布或已中止，目标描述已锁定；如需调整请重置迭代"
     return None
 
 
@@ -868,7 +869,7 @@ def update_goal_period(conn: sqlite3.Connection, principal, iteration: sqlite3.R
                              "创建初始版本", iteration["submit_channel"] or "SYSTEM")
 
     version_no = _record_goal_version(conn, iteration, text, principal.member_id,
-                                      "C16 修改目标描述" if source == "AGENT" else "修改目标描述", source)
+                                      "C15 修改目标描述" if source == "AGENT" else "修改目标描述", source)
     now = utcnow()
     conn.execute(
         "UPDATE iterations SET goal_period = ?, updated_at = ? WHERE id = ?",
@@ -898,8 +899,11 @@ def update_goal_period(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     }
 
 
-def _release_note_groups(payload: dict) -> dict:
-    """把更新说明归一为新增/修复/调整三组，并生成纯文本。"""
+def _release_note_groups(payload: dict, *, required: bool = False) -> dict:
+    """把更新说明归一为新增/修复/调整三组，并生成纯文本。
+
+    required=True 时，缺省或三组全空一律拒绝：已发布迭代不得出现「已采用但正文为空」的更新说明。
+    """
     note = payload.get("release_note") or {}
     if isinstance(note, str):
         note = {"text": note}
@@ -910,8 +914,181 @@ def _release_note_groups(payload: dict) -> dict:
         "fix": [str(v).strip() for v in (note.get("fix") or []) if str(v).strip()],
         "adjust": [str(v).strip() for v in (note.get("adjust") or []) if str(v).strip()],
     }
+    if required and not any(groups[key] for key in ("add", "fix", "adjust")):
+        raise ApiError(
+            "RELEASE_NOTE_REQUIRED",
+            "更新说明不能为空：请在新增/修复/调整中至少填写一条",
+            400,
+            {"field": "release_note", "groups": ["add", "fix", "adjust"]},
+        )
     groups["text"] = str(note.get("text") or "").strip() or _release_note_text(groups)
     return groups
+
+
+def _release_note_has_content(groups: dict | None) -> bool:
+    """更新说明是否至少有一条有效分组内容；纯文本不计入，避免空三组被标记为已采用。"""
+    if not isinstance(groups, dict):
+        return False
+    return any(str(v).strip() for key in ("add", "fix", "adjust")
+               for v in (groups.get(key) or []))
+
+
+def _stored_release_note(raw: Any) -> dict:
+    """把数据库中的更新说明归一为三组结构，保留原文与纯文本。"""
+    note = raw if isinstance(raw, dict) else {}
+    groups = {
+        "add": [str(v).strip() for v in (note.get("add") or []) if str(v).strip()],
+        "fix": [str(v).strip() for v in (note.get("fix") or []) if str(v).strip()],
+        "adjust": [str(v).strip() for v in (note.get("adjust") or []) if str(v).strip()],
+    }
+    groups["text"] = str(note.get("text") or "").strip() or _release_note_text(groups)
+    return groups
+
+
+def _release_note_version_no(conn: sqlite3.Connection, iteration_id: int) -> int:
+    row = conn.execute(
+        "SELECT COALESCE(MAX(version_no), 0) AS n FROM iteration_release_note_versions "
+        "WHERE iteration_id = ?",
+        (iteration_id,),
+    ).fetchone()
+    return int(row["n"] if row else 0)
+
+
+def _record_release_note_version(conn: sqlite3.Connection, iteration: sqlite3.Row, principal,
+                                 content: dict, *, source: str, mode: str,
+                                 reason: str | None = None) -> int:
+    version_no = _release_note_version_no(conn, iteration["id"]) + 1
+    owner_id = principal.owner_member_id if principal.is_agent else None
+    conn.execute(
+        "INSERT INTO iteration_release_note_versions(project_id, iteration_id, version_no, content, "
+        "editor_member_id, editor_owner_member_id, mode, reason, source, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (iteration["project_id"], iteration["id"], version_no, dump_json(content),
+         principal.member_id, owner_id, mode, reason, source, utcnow()),
+    )
+    return version_no
+
+
+def list_release_note_versions(conn: sqlite3.Connection, iteration: sqlite3.Row) -> list[dict]:
+    from ..auth import member_summary
+
+    rows = conn.execute(
+        "SELECT * FROM iteration_release_note_versions WHERE iteration_id = ? "
+        "ORDER BY version_no ASC",
+        (iteration["id"],),
+    ).fetchall()
+    return [{
+        "version_no": row["version_no"],
+        "content": load_json(row["content"], {}),
+        "editor": member_summary(conn, row["editor_member_id"]),
+        "editor_owner": member_summary(conn, row["editor_owner_member_id"]),
+        "mode": row["mode"],
+        "is_agent_proxy": row["mode"] == "AGENT_PROXY",
+        "reason": row["reason"],
+        "source": row["source"],
+        "at": row["created_at"],
+    } for row in rows]
+
+
+def _release_note_expected_version(payload: dict) -> int | None:
+    raw = payload.get("expected_version_no")
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ApiError("INVALID_RELEASE_NOTE_VERSION", "expected_version_no 必须为整数", 400,
+                       {"field": "expected_version_no"})
+
+
+def audit_release_note_failure(conn: sqlite3.Connection, principal, iteration_no: str,
+                               exc: ApiError, *, reason: str | None = None) -> None:
+    """订正失败也留审计：记录调用方、所属自然人、目标迭代与拒绝/冲突原因。"""
+    owner = None
+    if principal.is_agent and principal.owner_member_id:
+        row = conn.execute("SELECT name FROM members WHERE id = ?",
+                           (principal.owner_member_id,)).fetchone()
+        owner = row["name"] if row else None
+    audit(conn, principal.project_id, principal.member_id, "iteration_release_note_update_denied",
+          "iteration", iteration_no,
+          {"release_note": None},
+          {"code": exc.code, "message": exc.message, "details": exc.details,
+           "mode": "AGENT_PROXY" if principal.is_agent else "HUMAN",
+           "agent_member_id": principal.member_id if principal.is_agent else None,
+           "agent_name": principal.display_name if principal.is_agent else None,
+           "owner_member_id": principal.owner_member_id if principal.is_agent else None,
+           "owner_name": owner, "reason": reason, "at": utcnow()})
+
+
+def update_release_note(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
+                        payload: dict | None = None) -> sqlite3.Row:
+    """订正已发布迭代的更新说明：界面与 Agent 通道共用同一套校验、版本与审计。"""
+    payload = payload or {}
+    if iteration["status"] != "RELEASED":
+        raise ApiError("ITERATION_NOT_RELEASED", "只有已发布迭代可以订正更新说明", 409,
+                       {"status": iteration["status"]})
+    # 权限收敛：项目负责人或需求管理员；Agent 仍按自身角色与所属自然人角色交集判定。
+    if not (principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN)):
+        raise ApiError("FORBIDDEN", "只有项目负责人或需求管理员可以订正更新说明", 403,
+                       {"required_role": [ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN]})
+    if payload.get("release_note") is None:
+        raise ApiError("RELEASE_NOTE_REQUIRED", "须提交更新说明", 400,
+                       {"field": "release_note"})
+    groups = _release_note_groups(payload, required=True)
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise ApiError("RELEASE_NOTE_REASON_REQUIRED", "订正更新说明必须填写原因", 400,
+                       {"field": "reason"})
+    current_version = _release_note_version_no(conn, iteration["id"])
+    expected = _release_note_expected_version(payload)
+    if expected is not None and expected != current_version:
+        raise ApiError(
+            "RELEASE_NOTE_VERSION_CONFLICT",
+            "更新说明已被他人修改，请重新加载后再试",
+            409,
+            {"expected_version_no": expected, "current_version_no": current_version},
+        )
+
+    mode = "AGENT_PROXY" if principal.is_agent else "HUMAN"
+    owner_id = principal.owner_member_id if principal.is_agent else None
+    previous = _stored_release_note(load_json(iteration["release_note"], None))
+    now = utcnow()
+    conn.execute(
+        "UPDATE iterations SET release_note = ?, release_note_generated_by = ?, "
+        "release_note_generated_at = ?, release_note_adopted = 1, updated_at = ? WHERE id = ?",
+        (dump_json(groups), principal.member_id, now, now, iteration["id"]),
+    )
+    # 完成报告内的更新说明副本同步刷新，避免详情页两处内容不一致。
+    report = load_json(iteration["completion_report"], None)
+    if isinstance(report, dict):
+        report["release_note_draft"] = groups
+        conn.execute("UPDATE iterations SET completion_report = ? WHERE id = ?",
+                     (dump_json(report), iteration["id"]))
+    version_no = _record_release_note_version(
+        conn, iteration, principal, groups, source="CORRECTION", mode=mode, reason=reason,
+    )
+    owner_name = None
+    if owner_id:
+        row = conn.execute("SELECT name FROM members WHERE id = ?", (owner_id,)).fetchone()
+        owner_name = row["name"] if row else None
+    audit(conn, iteration["project_id"], principal.member_id, "iteration_release_note_update",
+          "iteration", iteration["iteration_no"],
+          {"release_note": previous, "version_no": current_version},
+          {"release_note": groups, "version_no": version_no, "reason": reason,
+           "mode": mode, "agent_member_id": principal.member_id if principal.is_agent else None,
+           "agent_name": principal.display_name if principal.is_agent else None,
+           "owner_member_id": owner_id, "owner_name": owner_name,
+           "operator_member_id": principal.member_id, "operator_name": principal.display_name,
+           "at": now})
+    targets = [iteration["executor_member_id"], iteration["executor_owner_member_id"],
+               iteration["released_by"], *requirement_admin_ids(conn, iteration["project_id"])]
+    who = f"Agent {principal.display_name} 代 {owner_name or '所属自然人'}" \
+        if principal.is_agent else principal.display_name
+    message = (f"迭代 {iteration['iteration_no']} 的更新说明已由 {who} 订正（v{version_no}）：{reason}")
+    notify(conn, iteration["project_id"], targets, "iteration_release_note_updated",
+           message, "iteration", iteration["iteration_no"])
+    memory_service.refresh_overview(conn, iteration["project_id"])
+    return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])
 
 
 def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
@@ -929,7 +1106,7 @@ def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sql
     if report is None:
         raise ApiError("INVALID_REPORT", "须提交完成报告", 400)
     review_decision, review_reason, review_memory_nos = memory_service.submission_memory_review(payload)
-    note_groups = _release_note_groups(payload)
+    note_groups = _release_note_groups(payload, required=True)
     diff_records, diff_summary = _apply_items_diff(conn, iteration, principal, payload)
     previous = load_json(iteration["completion_report"], None)
     now = utcnow()
@@ -983,10 +1160,10 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     if memory_service.get_iteration_review(conn, iteration["id"]) is None:
         raise ApiError(
             "MEMORY_REVIEW_REQUIRED",
-            "该迭代还没有记忆评估留痕，不能确认研发完成；请重新 C4 SUBMIT_REPORT 并同时提交评估结论，"
-            "历史数据可先 C7 EVALUATE 补录",
+            "该迭代还没有记忆评估留痕，不能确认研发完成；请重新 C3 SUBMIT_REPORT 并同时提交评估结论，"
+            "历史数据可先 C6 EVALUATE 补录",
             409,
-            {"missing": ["memory_review"], "hint": "C4 SUBMIT_REPORT 与记忆评估须同一次提交"},
+            {"missing": ["memory_review"], "hint": "C3 SUBMIT_REPORT 与记忆评估须同一次提交"},
         )
     owner_id = iteration["executor_owner_member_id"]
     if principal.is_agent:
@@ -1040,6 +1217,14 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     note_groups["text"] = str((draft_note or {}).get("text") or "").strip() \
         if isinstance(draft_note, dict) else ""
     note_groups["text"] = note_groups["text"] or _release_note_text(note_groups)
+    # 防复发：历史报告草稿可能来自校验上线前，确认时再次拦截空更新说明，避免写入空正文。
+    if not _release_note_has_content(note_groups):
+        raise ApiError(
+            "RELEASE_NOTE_REQUIRED",
+            "该迭代的完成报告没有有效更新说明，不能确认研发完成；请重新提交完成报告并补齐新增/修复/调整",
+            409,
+            {"field": "release_note", "hint": "重新 C3 SUBMIT_REPORT 并填写更新说明"},
+        )
 
     now = utcnow()
     report = _report_meta(markdown)
@@ -1244,17 +1429,20 @@ def append_report_revision(conn: sqlite3.Connection, principal, iteration: sqlit
 
 def _require_release_version(conn: sqlite3.Connection, iteration: sqlite3.Row,
                              payload: dict) -> str:
-    """校验发布版本号：必填、语义化格式、同项目内唯一；返回规范化文本。"""
+    """校验发布版本号：必填、长度上限、同项目内唯一；版本号只记录，不限制格式。"""
     raw = payload.get("release_version")
     version = str(raw).strip() if raw is not None else ""
     if not version:
-        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号（如 1.10.0）", 400,
-                       {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH"})
-    if not re.fullmatch(RELEASE_VERSION_PATTERN, version):
-        raise ApiError("INVALID_RELEASE_VERSION",
-                       "发布版本号格式不正确，须为 MAJOR.MINOR.PATCH（如 1.10.0）", 400,
-                       {"field": "release_version", "pattern": "MAJOR.MINOR.PATCH",
-                        "value": version})
+        raise ApiError("RELEASE_VERSION_REQUIRED", "发布迭代必须填写发布版本号", 400,
+                       {"field": "release_version"})
+    if len(version) > RELEASE_VERSION_MAX_CHARS:
+        raise ApiError(
+            "RELEASE_VERSION_TOO_LONG",
+            f"发布版本号不能超过 {RELEASE_VERSION_MAX_CHARS} 字符",
+            400,
+            {"field": "release_version", "max_chars": RELEASE_VERSION_MAX_CHARS,
+             "value_chars": len(version)},
+        )
     duplicate = conn.execute(
         "SELECT iteration_no FROM iterations WHERE project_id = ? AND status = 'RELEASED' "
         "AND release_version = ? AND id <> ? LIMIT 1",
@@ -1316,19 +1504,52 @@ def release_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Ro
         raise ApiError("COMPLETION_REPORT_INCOMPLETE", "完成报告缺少小节，补齐后才能发布", 409,
                        {"missing_sections": [item["name"] for item in missing],
                         "missing_codes": [item["code"] for item in missing]})
+    # 更新说明：RELEASE 入参优先并覆盖库中说明，未传则沿用当前说明；
+    # 「三组至少一条」的校验针对最终采用的内容生效。
+    if payload.get("release_note") is not None:
+        note_groups = _release_note_groups(payload, required=True)
+    else:
+        note_groups = _stored_release_note(load_json(iteration["release_note"], None))
+        if not _release_note_has_content(note_groups):
+            raise ApiError(
+                "RELEASE_NOTE_REQUIRED",
+                "该迭代没有有效更新说明，不能发布；请先由执行主理提交含新增/修复/调整的完成报告",
+                409,
+                {"field": "release_note", "hint": "C3 SUBMIT_REPORT 时补齐更新说明后重新确认"},
+            )
+    current_note_version = _release_note_version_no(conn, iteration["id"])
+    expected_note_version = _release_note_expected_version(payload)
+    if expected_note_version is not None and expected_note_version != current_note_version:
+        raise ApiError(
+            "RELEASE_NOTE_VERSION_CONFLICT",
+            "更新说明已被他人修改，请重新加载后再发布",
+            409,
+            {"expected_version_no": expected_note_version, "current_version_no": current_note_version},
+        )
     now = utcnow()
-    conn.execute(
-        "UPDATE iterations SET status = 'RELEASED', stage = NULL, released_by = ?, released_at = ?, "
-        "release_version = ?, release_mode = ?, release_agent_member_id = ?, release_owner_member_id = ?, "
-        "release_confirmation_note = ?, release_note_adopted = 1, updated_at = ? WHERE id = ?",
-        (principal.member_id, now, release_version, mode, agent_member_id, owner_id, note, now,
-         iteration["id"]),
+    try:
+        conn.execute(
+            "UPDATE iterations SET status = 'RELEASED', stage = NULL, released_by = ?, released_at = ?, "
+            "release_version = ?, release_mode = ?, release_agent_member_id = ?, release_owner_member_id = ?, "
+            "release_confirmation_note = ?, release_note = ?, release_note_generated_by = ?, "
+            "release_note_generated_at = ?, release_note_adopted = 1, updated_at = ? WHERE id = ?",
+            (principal.member_id, now, release_version, mode, agent_member_id, owner_id, note,
+             dump_json(note_groups), principal.member_id, now, now, iteration["id"]),
+        )
+    except sqlite3.IntegrityError:
+        raise ApiError("RELEASE_VERSION_DUPLICATED",
+                       f"版本号 {release_version} 已被使用；同一项目内发布版本号不可重复",
+                       409, {"field": "release_version", "value": release_version})
+    note_version_no = _record_release_note_version(
+        conn, iteration, principal, note_groups, source="RELEASE", mode=mode,
     )
     audit(conn, iteration["project_id"], principal.member_id, "iteration_release", "iteration",
           iteration["iteration_no"],
           {"status": "DEV_DONE", "stage": iteration["stage"], "release_version": None},
           {"status": "RELEASED", "stage": None, "released_at": now, "release_version": release_version,
-           "mode": mode, "agent_member_id": agent_member_id, "owner_member_id": owner_id, "note": note})
+           "mode": mode, "agent_member_id": agent_member_id, "owner_member_id": owner_id, "note": note,
+           "release_note": note_groups, "release_note_version_no": note_version_no,
+           "release_note_adopted": True})
     notify_project(conn, iteration["project_id"], "iteration_status",
                    f"迭代 {iteration['iteration_no']} 已发布（版本 {release_version}），迭代闭环",
                    "iteration", iteration["iteration_no"])

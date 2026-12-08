@@ -79,8 +79,8 @@ OPEN_ITERATION_STATUSES = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION"
 # 迭代列表 tab 顺序：与状态枚举一致，另加「全部」。
 ITERATION_STATUS_ORDER = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION",
                           "DEV_DONE", "RELEASED", "ABORTED")
-# 发布版本号格式：MAJOR.MINOR.PATCH，纯数字三段，例如 1.8.0。
-RELEASE_VERSION_PATTERN = r"^\d+\.\d+\.\d+$"
+# 发布版本号仅作为记录字段，不限制格式；只裁剪首尾空白、要求非空并限制最大长度。
+RELEASE_VERSION_MAX_CHARS = 100
 
 STAGE_LABELS = {
     "IN_DEV": "开发中",
