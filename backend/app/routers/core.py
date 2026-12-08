@@ -36,6 +36,7 @@ from ..common import (
 )
 from ..config import PUBLIC_URL, PUBLIC_URL_ENV, SESSION_TTL_HOURS, public_url_issue
 from ..constants import (
+    AGENT_GRANTABLE_ROLES,
     LEGACY_READONLY_ROLES,
     ROLE_ADMIN,
     ROLE_AGENT,
@@ -64,8 +65,8 @@ router = APIRouter()
 
 VALID_ROLES = {ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_AGENT,
                ROLE_CONTRIBUTOR}
-# 自然人可以授予名下 Agent 的项目角色；项目负责人身份固定给自然人，系统级超管/子管理员不在此列。
-AGENT_GRANTABLE_ROLES = {ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_CONTRIBUTOR}
+# 自然人可以授予名下 Agent 的项目角色；名单与 constants 同源，负责人身份现在也可授予。
+AGENT_GRANTABLE_ROLES = set(AGENT_GRANTABLE_ROLES)
 SYSTEM_ROLES = {"super_admin", "sub_admin"}
 PROJECT_KEY_PATTERN = re.compile(r"^[a-z0-9-]{2,32}$")
 DEFAULT_ITEM_LIMIT = 16
@@ -468,21 +469,30 @@ def restore_project(project_key: str, principal: Principal = Depends(current_pri
 
 @router.get("/api/projects/{project_key}/members")
 def list_members(project_key: str, page: int | None = None, page_size: int | None = None,
+                 kind: str | None = None,
                  principal: Principal = Depends(current_principal),
                  conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
     # 已移出的成员不再出现在项目成员列表；停用成员仍需展示，便于后续启用或移出。
+    # kind 可选 human / agent，供成员管理页按「自然人成员」「Agent 成员」两个 tab 分别取数。
     # 不带分页参数时返回全量花名册，供角色分配、主理下拉等选择器复用；成员管理页显式带 page 分页。
+    kind = (kind or "").strip().lower() or None
+    if kind not in (None, "human", "agent"):
+        raise ApiError("INVALID_MEMBER_KIND", "成员类型筛选值不合法", 400,
+                       {"allowed": ["human", "agent"]})
     base = "FROM members WHERE project_id = ? AND removed_at IS NULL"
+    values: list = [principal.project_id]
+    if kind:
+        base += " AND kind = ?"
+        values.append(kind)
     if page is None and page_size is None:
-        rows = conn.execute(f"SELECT * {base} ORDER BY kind, id",
-                            (principal.project_id,)).fetchall()
+        rows = conn.execute(f"SELECT * {base} ORDER BY kind, id", values).fetchall()
         return _ok([member_row(conn, r) for r in rows])
     page, size = page_params(page, page_size)
-    total = int(conn.execute(f"SELECT COUNT(*) {base}", (principal.project_id,)).fetchone()[0])
+    total = int(conn.execute(f"SELECT COUNT(*) {base}", values).fetchone()[0])
     rows = conn.execute(
         f"SELECT * {base} ORDER BY kind, id LIMIT ? OFFSET ?",
-        (principal.project_id, size, (page - 1) * size),
+        (*values, size, (page - 1) * size),
     ).fetchall()
     return _ok({"items": [member_row(conn, r) for r in rows], **page_meta(total, page, size)})
 
@@ -493,6 +503,8 @@ def list_member_exits(project_key: str, page: int = 1, page_size: int = PAGE_SIZ
                       conn: sqlite3.Connection = Depends(get_db)):
     """历史成员：一次进入→退出一条流水，仅项目负责人及以上可只读查看。"""
     require_project(principal, project_key)
+    # 历史成员属于负责人专属的只读管理视图：Agent 代持 project_admin 不得静默查看。
+    require_human(principal)
     if not can_manage_project(principal):
         raise ApiError("FORBIDDEN", "只有项目负责人可以查看历史成员", 403)
     page, size = page_params(page, page_size)
@@ -652,6 +664,8 @@ def rotate_secret(project_key: str, member_id: int, request: Request,
 def toggle_member(project_key: str, member_id: int, principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
+    # 启停成员是负责人专属管理动作：Agent 一律拒绝，需由所属自然人在界面操作。
+    require_human(principal)
     member = get_member(conn, member_id)
     if member["project_id"] != principal.project_id:
         raise ApiError("MEMBER_NOT_FOUND", "成员不存在", 404)
@@ -729,6 +743,7 @@ def set_member_roles(project_key: str, member_id: int, payload: dict,
                      principal: Principal = Depends(current_principal),
                      conn: sqlite3.Connection = Depends(get_db)):
     """项目负责人分配本项目成员角色；负责人可叠加其他角色，但负责人身份不能在此移除。"""
+    require_human(principal)
     if not can_manage_project(principal):
         raise ApiError("FORBIDDEN", "只有项目负责人可以分配成员角色", 403)
     require_project(principal, project_key)
@@ -790,6 +805,8 @@ def _proxy_flag(value, default) -> int:
 @router.put("/api/projects/{project_key}/settings")
 def update_settings(project_key: str, payload: dict, principal: Principal = Depends(current_principal),
                     conn: sqlite3.Connection = Depends(get_db)):
+    # 项目设置属于负责人专属管理动作：Agent 不得代改，需由所属自然人本人操作。
+    require_human(principal)
     if not can_manage_project(principal):
         raise ApiError("FORBIDDEN", "只有项目管理员可以修改项目配置", 403)
     require_project(principal, project_key)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -13,7 +16,7 @@ from starlette.routing import Route
 
 from .common import ApiError, utcnow
 from .config import APP_VERSION, FRONTEND_DIR, PUBLIC_URL, PUBLIC_URL_ISSUE
-from .database import init_db, session
+from .database import connect, init_db, session
 from .mcp_remote import MCP_PATH, mcp_asgi_app, mcp_lifespan
 from .routers import commands, core, images, iterations, memory, pools, public, system
 from .services.system import bootstrap_super_admin, has_migration_report, run_account_model_migration
@@ -84,6 +87,68 @@ def _looks_like_agent_token(token: str) -> bool:
     return "." in token and not token.startswith("sess_")
 
 
+def _denied_agent_audit(request: Request, token: str) -> None:
+    """记录 Agent 尝试调用自然人写接口的拒绝留痕；独立连接写入，不受请求事务回滚影响。"""
+    client_id = token.split(".", 1)[0] if "." in token else ""
+    if not client_id:
+        return
+    path = request.url.path
+    try:
+        conn: sqlite3.Connection = connect()
+        try:
+            member = conn.execute(
+                "SELECT id, project_id, name FROM members WHERE client_id = ? AND kind = 'agent'",
+                (client_id,),
+            ).fetchone()
+            if not member:
+                return
+            project_id = int(member["project_id"])
+            project = conn.execute("SELECT project_key FROM projects WHERE id = ?", (project_id,)).fetchone()
+            project_key = project["project_key"] if project else ""
+            object_id = path
+            object_type = "api"
+            match = re.match(r"^/api/projects/([^/]+)", path)
+            if match and project_key and match.group(1) == project_key:
+                object_type = "project_api"
+            else:
+                for pattern, table, column, kind in (
+                    (r"^/api/iterations/([^/]+)", "iterations", "iteration_no", "iteration_api"),
+                    (r"^/api/work-items/([^/]+)", "work_items", "item_no", "work_item_api"),
+                    (r"^/api/feedback/([^/]+)", "feedback", "feedback_no", "feedback_api"),
+                    (r"^/api/memories/([^/]+)", "project_memories", "memory_no", "memory_api"),
+                ):
+                    found = re.match(pattern, path)
+                    if not found:
+                        continue
+                    row = conn.execute(
+                        f"SELECT project_id FROM {table} WHERE {column} = ?", (found.group(1),)
+                    ).fetchone()
+                    if row:
+                        project_id = int(row["project_id"])
+                        object_type = kind
+                        object_id = found.group(1)
+                    break
+            as_json = json.dumps({
+                "method": request.method,
+                "path": path,
+                "code": "AGENT_CREDENTIAL_NOT_ALLOWED",
+                "result": "denied",
+                "agent": member["name"],
+            }, ensure_ascii=False)
+            conn.execute(
+                "INSERT INTO audit_logs(project_id, actor_member_id, actor_account_id, actor_name, action, "
+                "object_type, object_id, before_value, after_value, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (project_id, int(member["id"]), None, member["name"], "agent_api_denied",
+                 object_type, str(object_id), None, as_json, utcnow()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 审计失败不影响拒绝响应
+        logging.getLogger("itera").exception("写入 Agent 拒绝审计失败")
+
+
 @app.middleware("http")
 async def reject_agent_credentials_on_natural_api(request: Request, call_next):
     """统一边界：Agent 凭据只能走命令接口与 MCP，/api 写接口一律返回专门错误码。"""
@@ -94,12 +159,13 @@ async def reject_agent_credentials_on_natural_api(request: Request, call_next):
             if authorization.lower().startswith("bearer "):
                 token = authorization[7:].strip()
                 if _looks_like_agent_token(token):
+                    _denied_agent_audit(request, token)
                     return JSONResponse(
                         status_code=403,
                         content={"ok": False, "error": {
                             "code": "AGENT_CREDENTIAL_NOT_ALLOWED",
-                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C20 命令接口或 MCP",
-                            "details": {"use": ["C1–C20", "/commands/*", "/mcp"]},
+                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C19 命令接口或 MCP",
+                            "details": {"use": ["C1–C19", "/commands/*", "/mcp"]},
                         }},
                     )
     return await call_next(request)

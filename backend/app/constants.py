@@ -9,10 +9,12 @@ ROLE_EXECUTOR = "executor"
 ROLE_AGENT = "agent_member"
 ROLE_CONTRIBUTOR = "contributor"
 
-# 项目角色全集、可授予 Agent 的角色（项目负责人身份固定给自然人，不授予 Agent）与系统级角色。
+# 项目角色全集、可授予 Agent 的角色与系统级角色。
+# 负责人所属自然人可以把自己的 project_admin 授予名下 Agent；Agent 的有效角色仍须与所属自然人当前角色取交集。
 ALL_PROJECT_ROLES = (ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR,
                      ROLE_AGENT, ROLE_CONTRIBUTOR)
-AGENT_GRANTABLE_ROLES = (ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR, ROLE_CONTRIBUTOR)
+AGENT_GRANTABLE_ROLES = (ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, ROLE_REVIEWER, ROLE_EXECUTOR,
+                         ROLE_CONTRIBUTOR)
 SYSTEM_ROLES = ("super_admin", "sub_admin")
 
 ROLE_LABELS = {
