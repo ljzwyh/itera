@@ -15,6 +15,7 @@ from ..auth import (
     current_submitter,
     entry_channel,
     has_functional_role,
+    is_read_only,
     require_project,
     require_role,
     require_write_access,
@@ -22,6 +23,8 @@ from ..auth import (
 from ..common import PAGE_SIZE_DEFAULT, ApiError, page_meta, page_params
 from ..constants import (
     CLOSE_REASONS,
+    DELIVERY_PROGRESS_LABELS,
+    DELIVERY_PROGRESS_ORDER,
     FEEDBACK_STATUS_LABELS,
     ITEM_STATUS_LABELS,
     REJECT_TYPES,
@@ -29,7 +32,13 @@ from ..constants import (
     ROLE_REQUIREMENT_ADMIN,
 )
 from ..database import get_db
-from ..presenters import feedback_row, work_item_row
+from ..presenters import (
+    feedback_related_items,
+    feedback_row,
+    strip_feedback_internal,
+    strip_item_internal,
+    work_item_row,
+)
 from ..services import pools
 from ..services import versions as version_service
 from ..store import get_feedback, get_work_item, submit_identity
@@ -46,12 +55,39 @@ def _check_object_project(principal: Principal, project_id: int) -> None:
         raise ApiError("PROJECT_MISMATCH", "项目上下文不一致", 403)
 
 
+_DELIVERY_PROGRESS_BY_LABEL = {label: code for code, label in DELIVERY_PROGRESS_LABELS.items()}
+
+
+def _resolve_delivery_progress(value: str | None) -> str | None:
+    raw = str(value or "").strip()
+    if not raw or raw == "全部":
+        return None
+    code = raw.upper()
+    if code in DELIVERY_PROGRESS_LABELS:
+        return code
+    if raw in _DELIVERY_PROGRESS_BY_LABEL:
+        return _DELIVERY_PROGRESS_BY_LABEL[raw]
+    raise ApiError(
+        "INVALID_DELIVERY_PROGRESS",
+        "交付进度只能是 全部 / 未开始 / 进行中 / 已完成 / 已发布 / 已中止",
+        400,
+        {"allowed": list(DELIVERY_PROGRESS_LABELS.values())},
+    )
+
+
+def _progress_options() -> list[dict]:
+    return [{"value": code, "label": DELIVERY_PROGRESS_LABELS[code]}
+            for code in DELIVERY_PROGRESS_ORDER]
+
+
 @router.get("/api/projects/{project_key}/feedback")
 def list_feedback(project_key: str, status: str | None = None, q: str | None = None,
-                  page: int = 1, page_size: int = PAGE_SIZE_DEFAULT,
+                  progress: str | None = None, page: int = 1,
+                  page_size: int = PAGE_SIZE_DEFAULT,
                   principal: Principal = Depends(current_principal),
                   conn: sqlite3.Connection = Depends(get_db)):
     require_project(principal, project_key)
+    progress_code = _resolve_delivery_progress(progress)
     clauses = ["project_id = ?"]
     params: list = [principal.project_id]
     if status:
@@ -63,21 +99,39 @@ def list_feedback(project_key: str, status: str | None = None, q: str | None = N
         params.extend([like, like, like])
     where = " AND ".join(clauses)
     page, size = page_params(page, page_size)
-    total = int(conn.execute(
-        f"SELECT COUNT(*) FROM feedbacks WHERE {where}", params).fetchone()[0])
-    rows = conn.execute(
-        f"SELECT * FROM feedbacks WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-        (*params, size, (page - 1) * size),
-    ).fetchall()
+    readonly = is_read_only(principal)
+    if progress_code:
+        # 交付进度复用 feedback_downstream 的汇总结果，不在 SQL 里另写判定；
+        # 先按状态/关键字取候选，再在内存中筛选并分页，保证与详情页口径完全一致。
+        candidates = conn.execute(
+            f"SELECT * FROM feedbacks WHERE {where} ORDER BY id DESC", params).fetchall()
+        payloads = [feedback_row(conn, row, with_progress=True) for row in candidates]
+        payloads = [payload for payload in payloads
+                    if payload["downstream"]["delivery_status"] == progress_code]
+        total = len(payloads)
+        rows = payloads[(page - 1) * size: page * size]
+    else:
+        total = int(conn.execute(
+            f"SELECT COUNT(*) FROM feedbacks WHERE {where}", params).fetchone()[0])
+        raw_rows = conn.execute(
+            f"SELECT * FROM feedbacks WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, size, (page - 1) * size),
+        ).fetchall()
+        rows = [feedback_row(conn, row, with_progress=True) for row in raw_rows]
+    if readonly:
+        rows = [strip_feedback_internal(row) for row in rows]
     counts = {r["status"]: r["n"] for r in conn.execute(
         "SELECT status, COUNT(*) AS n FROM feedbacks WHERE project_id = ? GROUP BY status",
         (principal.project_id,)
     ).fetchall()}
     return _ok({
-        "items": [feedback_row(conn, r) for r in rows],
+        "items": rows,
+        "can_view_internal": not readonly,
         "counts": counts,
         "statuses": FEEDBACK_STATUS_LABELS,
         "close_reasons": CLOSE_REASONS,
+        "progress": progress_code,
+        "progress_options": _progress_options(),
         **page_meta(total, page, size),
     })
 
@@ -89,7 +143,7 @@ def create_feedback(project_key: str, payload: dict, request: Request,
     """反馈提交不受角色限制：项目成员无论有无功能角色均可提交；开放项目下非成员账号也可提交。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
-                       {"use": ["C1–C14", "/commands/*", "/mcp"]})
+                       {"use": ["C1–C19", "/commands/*", "/mcp"]})
     source = "MEMBER" if principal.member else "ACCOUNT"
     extra = {"submitter_account_id": principal.account_id}
     if principal.account:
@@ -107,13 +161,16 @@ def feedback_detail(feedback_no: str, principal: Principal = Depends(current_pri
                     conn: sqlite3.Connection = Depends(get_db)):
     fb = get_feedback(conn, principal.project_id, feedback_no)
     _check_object_project(principal, fb["project_id"])
-    data = feedback_row(conn, fb)
+    data = feedback_row(conn, fb, with_progress=True)
+    readonly = is_read_only(principal)
     data["related_items"] = [
-        work_item_row(conn, r, with_evaluations=False) for r in conn.execute(
-            "SELECT * FROM work_items WHERE project_id = ? AND (source_feedback = ? OR merged_feedback LIKE ?)",
-            (principal.project_id, feedback_no, f'%"{feedback_no}"%')
-        ).fetchall()
+        work_item_row(conn, r, with_evaluations=False)
+        for r in feedback_related_items(conn, principal.project_id, feedback_no)
     ]
+    data["can_view_internal"] = not readonly
+    if readonly:
+        strip_feedback_internal(data)
+        data["related_items"] = [strip_item_internal(item) for item in data["related_items"]]
     data["can_edit"] = version_service.can_edit(conn, principal, version_service.TARGET_FEEDBACK, fb)
     return _ok(data)
 
@@ -223,7 +280,7 @@ def create_work_item(project_key: str, payload: dict, request: Request,
     """需求/BUG 仅限有效项目成员且具备功能角色（含提交者）；非成员一律拒绝。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
-                       {"use": ["C1–C14", "/commands/*", "/mcp"]})
+                       {"use": ["C1–C19", "/commands/*", "/mcp"]})
     if not principal.member:
         raise ApiError("NOT_MEMBER_OF_PROJECT", "只有项目成员可以提交需求/BUG", 403,
                        {"project_key": project_key})

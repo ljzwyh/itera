@@ -46,6 +46,16 @@ FEEDBACK_TRANSITIONS = {
 }
 FEEDBACK_TERMINAL = {"PROMOTED", "CLOSED"}
 
+# 反馈列表「交付进度」筛选：与详情页下游闭环进度同一套计算，选项固定为这五种，默认「全部」。
+DELIVERY_PROGRESS_LABELS = {
+    "NOT_STARTED": "未开始",
+    "IN_PROGRESS": "进行中",
+    "COMPLETED": "已完成",
+    "RELEASED": "已发布",
+    "ABORTED": "已中止",
+}
+DELIVERY_PROGRESS_ORDER = ("NOT_STARTED", "IN_PROGRESS", "COMPLETED", "RELEASED", "ABORTED")
+
 CLOSE_REASONS = ["非问题", "无法复现", "重复", "提交方撤回"]
 
 ITEM_STATUS_LABELS = {

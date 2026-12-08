@@ -9,6 +9,7 @@ from .common import load_json
 from .constants import (
     CHANNEL_LABELS,
     CHANNEL_UNKNOWN_LABEL,
+    DELIVERY_PROGRESS_LABELS,
     FEEDBACK_STATUS_LABELS,
     IMPL_DIFF_LABELS,
     ITEM_STATUS_LABELS,
@@ -83,7 +84,8 @@ def channel_fields(conn: sqlite3.Connection, row) -> dict:
     }
 
 
-def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: bool = True) -> dict:
+def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: bool = True,
+                 with_progress: bool = False) -> dict:
     data = {
         "feedback_no": row["feedback_no"],
         "title": row["title"],
@@ -109,6 +111,8 @@ def feedback_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: b
     data.update(channel_fields(conn, row))
     if with_evaluations:
         data["evaluations"] = evaluations_for(conn, row["project_id"], "feedback", row["feedback_no"])
+    if with_progress:
+        data["downstream"] = feedback_downstream(conn, row)
     return data
 
 
@@ -153,6 +157,274 @@ def work_item_row(conn: sqlite3.Connection, row: sqlite3.Row, with_evaluations: 
     data.update(channel_fields(conn, row))
     if with_evaluations:
         data["evaluations"] = evaluations_for(conn, row["project_id"], "work_item", row["item_no"])
+    return data
+
+
+def feedback_related_items(conn: sqlite3.Connection, project_id: int,
+                           feedback_no: str) -> list[sqlite3.Row]:
+    """反馈关联条目：直接转正（source_feedback）或合并反馈后继承（merged_feedback 含该反馈）。"""
+    return conn.execute(
+        "SELECT * FROM work_items WHERE project_id = ? AND "
+        "(source_feedback = ? OR merged_feedback LIKE ?) ORDER BY id ASC",
+        (project_id, feedback_no, f'%"{feedback_no}"%'),
+    ).fetchall()
+
+
+def _item_iteration_row(conn: sqlite3.Connection, item: sqlite3.Row):
+    if item["iteration_id"]:
+        return conn.execute("SELECT * FROM iterations WHERE id = ?", (item["iteration_id"],)).fetchone()
+    # 迭代中止后条目会解除 iteration_id，但仍可从 iteration_items 找回用于标注「迭代中止」。
+    return conn.execute(
+        "SELECT i.* FROM iteration_items ii JOIN iterations i ON i.id = ii.iteration_id "
+        "WHERE i.project_id = ? AND ii.item_no = ? AND i.status = 'ABORTED' "
+        "ORDER BY i.id DESC LIMIT 1",
+        (item["project_id"], item["item_no"]),
+    ).fetchone()
+
+
+def _iteration_join_at(conn: sqlite3.Connection, iteration, item_no) -> str | None:
+    if not iteration:
+        return None
+    row = conn.execute(
+        "SELECT added_at FROM iteration_items WHERE iteration_id = ? AND item_no = ?",
+        (iteration["id"], item_no),
+    ).fetchone()
+    return row["added_at"] if row else iteration["created_at"]
+
+
+def _feedback_first_evaluation_at(conn: sqlite3.Connection, feedback) -> str | None:
+    row = conn.execute(
+        "SELECT MAX(updated_at) AS at FROM evaluations "
+        "WHERE project_id = ? AND target_type = 'feedback' AND target_no = ?",
+        (feedback["project_id"], feedback["feedback_no"]),
+    ).fetchone()
+    return row["at"] if row and row["at"] else None
+
+
+def _downstream_timeline(conn: sqlite3.Connection, feedback, item, iteration) -> list[dict]:
+    item_no = item["item_no"] if item is not None else feedback["promoted_to"]
+    iteration_no = iteration["iteration_no"] if iteration else None
+    aborted = bool(iteration and iteration["status"] == "ABORTED")
+    entry_at = _iteration_join_at(conn, iteration, item_no) if iteration else None
+    dev_done_at = iteration["completion_confirmed_at"] if iteration else None
+    release_at = iteration["released_at"] if iteration and iteration["status"] == "RELEASED" else None
+    eval_at = _feedback_first_evaluation_at(conn, feedback)
+    promote_at = feedback["promoted_at"]
+
+    def node(key, label, at, link_type, link_id, state, state_text=None):
+        return {"key": key, "label": label, "at": at, "link_type": link_type,
+                "link_id": link_id, "state": state, "state_text": state_text}
+
+    return [
+        node("submit", "提交", feedback["created_at"], "feedback", feedback["feedback_no"], "DONE"),
+        node("evaluate", "评估", eval_at, "feedback", feedback["feedback_no"],
+             "DONE" if eval_at else "PENDING"),
+        node("promote", "转正", promote_at, "item" if item_no else None, item_no,
+             "DONE" if promote_at else "PENDING"),
+        node("iteration", "进入迭代", entry_at,
+             "iteration" if iteration_no else None, iteration_no,
+             "DONE" if entry_at else "PENDING"),
+        node("dev_done", "开发完成", dev_done_at,
+             "iteration" if iteration_no else None, iteration_no,
+             "ABORTED" if aborted else ("DONE" if dev_done_at else "PENDING"),
+             "迭代中止" if aborted else None),
+        node("release", "发布", release_at,
+             "iteration" if iteration_no else None, iteration_no,
+             "DONE" if release_at else "PENDING", None if release_at else "未发布"),
+    ]
+
+
+def _downstream_item(conn: sqlite3.Connection, feedback, item) -> dict:
+    iteration = _item_iteration_row(conn, item)
+    iteration_status = iteration["status"] if iteration else None
+    released = bool(iteration and iteration["status"] == "RELEASED")
+    version = (iteration["release_version"] or "").strip() if released else ""
+    released_at = iteration["released_at"] if released else None
+    published = bool(released and version)
+    merged_into = item["merged_into"]
+    status = item["status"]
+
+    if merged_into:
+        progress_status, progress_label = "MERGED", "已合并"
+    elif status == "CLOSED":
+        progress_status, progress_label = "CLOSED", "已关闭"
+    elif status == "VOIDED":
+        progress_status, progress_label = "VOIDED", "已作废"
+    elif status == "DONE":
+        progress_status, progress_label = "DONE", "已完成"
+    elif status == "SCHEDULED":
+        if iteration_status == "IN_EXECUTION":
+            progress_status, progress_label = "IN_EXECUTION", "开发中"
+        else:
+            progress_status, progress_label = "SCHEDULED", "已排入迭代"
+    else:
+        progress_status, progress_label = "PENDING", "待处理"
+
+    # 交付进度筛选口径：与详情页下游闭环进度一致，只按条目/迭代/发布事实归类。
+    if merged_into:
+        delivery_status = "MERGED"
+    elif status == "CLOSED":
+        delivery_status = "CLOSED"
+    elif status == "VOIDED":
+        delivery_status = "VOIDED"
+    elif published:
+        delivery_status = "RELEASED"
+    elif iteration_status == "ABORTED":
+        delivery_status = "ABORTED"
+    elif status == "DONE":
+        delivery_status = "COMPLETED"
+    elif status == "SCHEDULED" and iteration_status == "IN_EXECUTION":
+        delivery_status = "IN_PROGRESS"
+    else:
+        delivery_status = "NOT_STARTED"
+
+    iteration_no = iteration["iteration_no"] if iteration else None
+    iteration_label = ITERATION_STATUS_LABELS.get(iteration_status, iteration_status) \
+        if iteration_status else ""
+    iteration_text = (f"迭代 {iteration_no}（{iteration_label}）" if iteration_label
+                      else f"迭代 {iteration_no}") if iteration_no else "未排入迭代"
+
+    if published:
+        date_text = released_at[:10] if released_at else ""
+        release_text = f"{version}（{date_text}）" if date_text else version
+    elif released:
+        release_text = "已发布 · 版本号未记录"
+    else:
+        release_text = "未发布"
+
+    if merged_into:
+        chain_text = f"{item['item_no']} 已合并至 {merged_into}"
+    elif status == "CLOSED":
+        chain_text = f"{item['item_no']} 已关闭 · 未发布"
+    else:
+        chain_text = f"{item['item_no']} {progress_label} · {iteration_text} · {release_text}"
+
+    return {
+        "item_no": item["item_no"],
+        "title": item["title"],
+        "type": item["type"],
+        "type_label": ITEM_TYPE_LABELS.get(item["type"], item["type"]),
+        "status": status,
+        "status_label": ITEM_STATUS_LABELS.get(status, status),
+        "progress_status": progress_status,
+        "progress_status_label": progress_label,
+        "delivery_status": delivery_status,
+        "merged_into": merged_into,
+        "iteration_no": iteration_no,
+        "iteration_status": iteration_status,
+        "iteration_status_label": iteration_label or None,
+        "release_version": version or None,
+        "released_at": released_at,
+        "published": published,
+        "chain_text": chain_text,
+        "timeline": _downstream_timeline(conn, feedback, item, iteration),
+    }
+
+
+def _aggregate_delivery(entries: list[dict]) -> str:
+    """多条目交付进度的固定优先级汇总。
+
+    1. 全部已发布 → 已发布；
+    2. 任一条目进行中 → 进行中；
+    3. 既有终态又有未开始 → 进行中（部分完成）；
+    4. 全部未开始 / 无关联条目 → 未开始；
+    5. 剩余终态中至少一条已完成 → 已完成（合并/关闭/作废视为已闭环）；
+    6. 全部为中止等剩余终态 → 已中止。
+    """
+    if not entries:
+        return "NOT_STARTED"
+    statuses = [entry["delivery_status"] for entry in entries]
+    if all(status == "RELEASED" for status in statuses):
+        return "RELEASED"
+    unfinished = [status for status in statuses if status in ("NOT_STARTED", "IN_PROGRESS")]
+    if any(status == "IN_PROGRESS" for status in statuses):
+        return "IN_PROGRESS"
+    if unfinished and len(unfinished) < len(statuses):
+        return "IN_PROGRESS"
+    if len(unfinished) == len(statuses):
+        return "NOT_STARTED"
+    if any(status == "COMPLETED" for status in statuses):
+        return "COMPLETED"
+    if any(status == "ABORTED" for status in statuses):
+        return "ABORTED"
+    return "COMPLETED"
+
+
+def _delivery_compact(entries: list[dict], status: str) -> str:
+    """详情页组合徽标使用的下游短摘要，例如「已发布 1.9.0」「已完成 2 条 · 未发布」。"""
+    total = len(entries)
+    if status == "RELEASED":
+        versions: list[str] = []
+        for entry in entries:
+            version = (entry.get("release_version") or "").strip()
+            if version and version not in versions:
+                versions.append(version)
+        if len(versions) == 1:
+            return f"已发布 {versions[0]}"
+        if len(versions) > 1:
+            return f"已发布 {versions[0]} 等 {len(versions)} 个版本"
+        return "已发布（版本未记录）"
+    if status == "IN_PROGRESS":
+        published = sum(1 for entry in entries if entry.get("published"))
+        if published and total > 1:
+            return f"进行中 · 已发布 {published}/{total} 条"
+        return "进行中"
+    if status == "COMPLETED":
+        if total == 1:
+            only = entries[0]
+            if only["delivery_status"] == "MERGED":
+                return f"已合并至 {only['merged_into']}"
+            if only["delivery_status"] == "CLOSED":
+                return "已关闭 · 未发布"
+            if only["delivery_status"] == "VOIDED":
+                return "已作废"
+            return "已完成 · 未发布"
+        return f"已完成 {total} 条 · 未发布"
+    if status == "ABORTED":
+        return "迭代中止"
+    return "未开始"
+
+
+def feedback_downstream(conn: sqlite3.Connection, feedback) -> dict:
+    """沿「反馈→关联条目→迭代→发布」链路汇总下游闭环进度。"""
+    items = feedback_related_items(conn, feedback["project_id"], feedback["feedback_no"])
+    entries = [_downstream_item(conn, feedback, item) for item in items]
+    total = len(entries)
+    published = sum(1 for entry in entries if entry["published"])
+    if total == 0:
+        summary = "暂无关联条目"
+        timeline = _downstream_timeline(conn, feedback, None, None)
+    elif total == 1:
+        summary = entries[0]["chain_text"]
+        timeline = entries[0]["timeline"]
+    else:
+        summary = f"共 {total} 条，已发布 {published} 条 · {entries[0]['chain_text']}"
+        timeline = None
+    delivery_status = _aggregate_delivery(entries)
+    return {
+        "total": total,
+        "published": published,
+        "has_items": total > 0,
+        "summary": summary,
+        "delivery_status": delivery_status,
+        "delivery_label": DELIVERY_PROGRESS_LABELS.get(delivery_status, delivery_status),
+        "compact_summary": _delivery_compact(entries, delivery_status),
+        "items": entries,
+        "timeline": timeline,
+    }
+
+
+def strip_feedback_internal(data: dict) -> dict:
+    """只读角色/客户侧视图隐藏内部备注、成员姓名、联系方式与评估意见。"""
+    for key in ("evaluations", "promoted_by", "closed_by", "subject_owner", "submitter",
+                "contact", "environment", "close_reason"):
+        data.pop(key, None)
+    return data
+
+
+def strip_item_internal(data: dict) -> dict:
+    for key in ("evaluations", "creator", "owner", "subject_owner", "submitter"):
+        data.pop(key, None)
     return data
 
 
