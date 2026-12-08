@@ -155,6 +155,25 @@ p { margin: 0; }
 .badge.red { background: var(--red-soft); color: var(--red); border-color: #efd2d2; }
 .badge.purple { background: var(--purple-soft); color: var(--purple); border-color: #e0d6f2; }
 .badge.gray { background: #f1f2ef; color: #68736f; }
+/* 状态标签配色分层：每个状态独立主色，执行中与研发完成/已发布/已完成两两可辨。
+   颜色只作辅助强化，图符与文案始终保留；全部使用静态色值，旧浏览器与缓存缺失时可直接回退。 */
+.badge.status-draft { background: #eef0ee; color: #46514d; border-color: #cfd6d1; }
+.badge.status-pending { background: #fdf3e1; color: #8a5a12; border-color: #ecd3a6; }
+.badge.status-approved { background: #e9f0fa; color: #23518a; border-color: #b9cdea; }
+.badge.status-execution { background: #e0f4f4; color: #0b5e63; border-color: #9fd6d8; }
+.badge.status-dev-done { background: #f0ebfa; color: #5a3f8f; border-color: #d4c7ef; }
+.badge.status-released { background: #e5f2ef; color: #07544a; border-color: #bfe0d8; }
+.badge.status-aborted { background: #fbeaea; color: #9c2b2b; border-color: #eec3c3; }
+.badge.status-item-pending { background: #fdf3e1; color: #8a5a12; border-color: #ecd3a6; }
+.badge.status-item-scheduled { background: #e9f0fa; color: #23518a; border-color: #b9cdea; }
+.badge.status-item-done { background: #e6f4e9; color: #1f6b3a; border-color: #b9dcbf; }
+.badge.status-item-closed { background: #eef0ee; color: #4a5551; border-color: #cfd6d1; }
+@media (forced-colors: active) {
+  .badge { border: 1px solid currentColor; forced-color-adjust: auto; }
+}
+@media print {
+  .badge { background: #fff !important; color: #000 !important; border: 1px solid #000 !important; }
+}
 .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 .kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px 14px; font-size: 13px; }
@@ -174,6 +193,12 @@ tbody tr.clickable { cursor: pointer; }
 tbody tr.clickable:hover { background: var(--surface-soft); }
 .cell-title { font-weight: 580; color: var(--ink); }
 .cell-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+/* 迭代目标描述：固定单行，超出省略并显示「…详情」；不同长度行高一致。 */
+.goal-cell { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 320px; white-space: nowrap; }
+.goal-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-more { flex: 0 0 auto; border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 11.5px; }
+.goal-full { max-height: 55vh; overflow: auto; }
+@media (max-width: 760px) { .goal-cell { max-width: 100%; } }
 .nowrap { white-space: nowrap; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
@@ -191,6 +216,24 @@ tbody tr.clickable:hover { background: var(--surface-soft); }
   font-size: 12.5px; color: var(--muted); font-weight: 550;
 }
 .tabs button.active { background: var(--accent-soft); color: var(--accent-dark); }
+
+/* 统一的「内容区卡片外、左上方」子 tab（WI-itera-0089 基准）：
+   操作手册、迭代详情、成员管理、项目记忆与系统设置共用同一套位置、间距、圆角、激活态；
+   ≤760px 横向滚动不换行；键盘可聚焦，选中态由 aria-selected 表达。 */
+.subtabs {
+  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+  width: fit-content; max-width: 100%; margin: 0 0 14px; padding: 3px;
+  overflow-x: auto; scrollbar-width: thin;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+.subtabs button {
+  flex: 0 0 auto; border: 0; background: transparent; padding: 6px 12px; border-radius: 7px;
+  cursor: pointer; font-size: 12.5px; color: var(--muted); font-weight: 550; white-space: nowrap;
+}
+.subtabs button:hover { color: var(--ink); }
+.subtabs button.active { background: var(--accent-soft); color: var(--accent-dark); }
+.subtabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 760px) { .subtabs { width: 100%; } }
 
 /* Agent 接入页：三页子导航、按步骤组织与接入方式切换 */
 .guide-step { margin-bottom: 22px; }
@@ -497,6 +540,8 @@ pre.report {
 /* 顶栏用户菜单 */
 .user-menu { position: relative; }
 .user-menu-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 168px; padding: 8px; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .16); display: flex; flex-direction: column; gap: 4px; }
+/* 作者样式的 display:flex 会覆盖 hidden 属性的默认 display:none，这里显式恢复，保证三种关闭方式都生效。 */
+.user-menu-panel[hidden] { display: none; }
 .user-menu-meta { padding: 4px 8px 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; border-bottom: 1px solid var(--line); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; }
 .user-menu-item { width: 100%; justify-content: flex-start; text-align: left; }
 
@@ -504,3 +549,31 @@ pre.report {
 .snapshot-box { max-height: 320px; overflow-y: auto; overflow-x: hidden; padding: 10px 12px; margin-top: 8px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; }
 .snapshot-box dt { padding-top: 2px; }
 .snapshot-box dd { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+
+/* 暗色主题（跟随系统）：变量与状态标签配色同时切换，保证可读性与状态可区分性。 */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121615; --surface: #1a201e; --surface-soft: #1f2624;
+    --ink: #e6ebe8; --ink-2: #c3ccc8; --muted: #97a39f;
+    --line: #2b342f; --line-strong: #3a453f;
+    --accent: #3fb8a5; --accent-dark: #7fe0cf; --accent-soft: #143a34;
+    --amber: #f0c675; --amber-soft: #3a2f18;
+    --blue: #9fc3f0; --blue-soft: #1b2c44;
+    --red: #f0a3a3; --red-soft: #3a1e1e;
+    --purple: #c3b0f0; --purple-soft: #2a2140;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+  .badge.status-draft { background: #232a27; color: #c9d2ce; border-color: #38423d; }
+  .badge.status-pending { background: #3a2f18; color: #f0c675; border-color: #5a4a24; }
+  .badge.status-approved { background: #1b2c44; color: #9fc3f0; border-color: #2f4a70; }
+  .badge.status-execution { background: #123534; color: #6fd6d0; border-color: #245a58; }
+  .badge.status-dev-done { background: #2a2140; color: #c3b0f0; border-color: #463764; }
+  .badge.status-released { background: #153a30; color: #78d9b7; border-color: #26604f; }
+  .badge.status-aborted { background: #3a1e1e; color: #f0a3a3; border-color: #5e2f2f; }
+  .badge.status-item-pending { background: #3a2f18; color: #f0c675; border-color: #5a4a24; }
+  .badge.status-item-scheduled { background: #1b2c44; color: #9fc3f0; border-color: #2f4a70; }
+  .badge.status-item-done { background: #1b3524; color: #8fd6a3; border-color: #2f5539; }
+  .badge.status-item-closed { background: #232a27; color: #c9d2ce; border-color: #38423d; }
+  .badge.gray { background: #232a27; color: #c9d2ce; }
+  .user-menu-panel { box-shadow: 0 10px 30px rgba(0, 0, 0, .55); }
+}

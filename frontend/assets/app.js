@@ -11,18 +11,25 @@ const ROLE_LABELS = {
   contributor: '提交者',
 };
 
-/* 角色说明：按后端实际生效的权限撰写，面向非技术成员，用于分配角色时随选项展示。 */
+/* 角色说明：逐条对应后端实际校验（auth.py / routers），面向非技术成员；标注「独有 / 共有 / 受开关约束」。 */
 const ROLE_HINTS = {
-  project_admin: '项目内最高权限：安排成员角色、启停成员、签发 Agent 凭据、修改项目设置，并统筹迭代与发布；派遣或移出成员、改派负责人需系统管理员操作。',
-  requirement_admin: '负责需求侧：把反馈转正为需求或 BUG、结案反馈、关闭或合并条目，也能创建迭代并提交评审。',
-  reviewer: '负责评审：迭代提交评审后，决定通过或驳回；也可以提交反馈与条目。',
-  executor: '承接并执行迭代：接取迭代、推进阶段、提交进度与评审、确认研发完成。',
-  contributor: '承接提交工作：提交反馈、提交需求/BUG，并可编辑自己创建的内容；不等同管理或执行权限。没有勾选任何功能角色的成员只读。',
+  project_admin: '项目负责人（角色独有）：分配成员角色、启停成员、查看历史成员、修改项目设置，并统筹迭代与发布；成员派遣与移出、负责人改派需系统管理员操作。签发与管理 Agent 凭据是每位成员的本人能力，并非负责人独有。',
+  requirement_admin: '需求管理员：把反馈转正（本人操作）、结案反馈、关闭/合并/重开条目、评估反馈与需求、创建迭代并提交评审；也可提交反馈与需求/BUG。',
+  reviewer: '评审人：迭代提交评审后决定通过或驳回（角色独有）；本人可在界面直接评审。Agent 代评审受项目开关「Agent 代评审」约束（需所属自然人明确确认）。也可提交反馈与需求/BUG。',
+  executor: '执行成员：接取迭代、推进阶段、提交进度、登记迭代内条目、提交完成报告、确认研发完成；也可提交反馈与需求/BUG（提交需求/BUG 不是提交者专属）。',
+  contributor: '提交者：让成员进入功能角色集合的入口，后端没有专属校验；可提交反馈与需求/BUG、编辑自己创建的内容。任意其他功能角色同样可以提交需求/BUG。',
+  agent_member: 'Agent 成员：权限取「自身获授角色」与「所属自然人当前角色」的交集；所属人角色失权、Agent 停用或移出项目后即时失效。代评审/代确认/代发布/代中止/代修正版本/自主转正均受项目开关约束，默认关闭或需明确授权。',
 };
 
 const ITERATION_CLASS = {
-  DRAFT: 'gray', PENDING_REVIEW: 'amber', APPROVED: 'blue', IN_EXECUTION: 'green',
-  DEV_DONE: 'purple', RELEASED: 'green', ABORTED: 'red',
+  DRAFT: 'status-draft', PENDING_REVIEW: 'status-pending', APPROVED: 'status-approved',
+  IN_EXECUTION: 'status-execution', DEV_DONE: 'status-dev-done', RELEASED: 'status-released',
+  ABORTED: 'status-aborted',
+};
+/* 迭代状态的非颜色线索：色盲或高对比度模式下仍可凭图符与文案区分。 */
+const ITERATION_ICON = {
+  DRAFT: '○', PENDING_REVIEW: '◔', APPROVED: '◑', IN_EXECUTION: '▶',
+  DEV_DONE: '✔', RELEASED: '★', ABORTED: '✕',
 };
 const ITERATION_LABEL = {
   DRAFT: '草案', PENDING_REVIEW: '待评审', APPROVED: '已通过', IN_EXECUTION: '执行中',
@@ -31,7 +38,11 @@ const ITERATION_LABEL = {
 const FEEDBACK_CLASS = {
   RECEIVED: 'amber', TRIAGING: 'blue', NEED_INFO: 'amber', PROMOTED: 'green', CLOSED: 'gray',
 };
-const ITEM_CLASS = { PENDING: 'amber', SCHEDULED: 'blue', DONE: 'green', CLOSED: 'gray' };
+const ITEM_CLASS = {
+  PENDING: 'status-item-pending', SCHEDULED: 'status-item-scheduled',
+  DONE: 'status-item-done', CLOSED: 'status-item-closed',
+};
+const ITEM_ICON = { PENDING: '○', SCHEDULED: '◔', DONE: '✔', CLOSED: '✕' };
 const STAGE_CLASS = { IN_DEV: 'blue', INTEGRATING: 'amber', READY_RELEASE: 'purple' };
 const IMPACT_LABELS = { SINGLE: '单个用户', SOME: '部分用户', MOST: '多数用户', ALL: '全部用户' };
 const SEVERITY_LABELS = { LOW: '轻微', MEDIUM: '一般', HIGH: '严重', BLOCKER: '阻断' };
@@ -57,7 +68,11 @@ const state = {
   unread: 0,
 };
 
-const feedbackFilter = { status: '', q: '', page: 1, size: 20 };
+const feedbackFilter = { status: '', progress: '', q: '', page: 1, size: 20 };
+const DELIVERY_PROGRESS_OPTIONS = [
+  ['', '全部'], ['NOT_STARTED', '未开始'], ['IN_PROGRESS', '进行中'],
+  ['COMPLETED', '已完成'], ['RELEASED', '已发布'], ['ABORTED', '已中止'],
+];
 const itemFilter = { status: 'PENDING', type: '', q: '', page: 1, size: 20 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -548,7 +563,29 @@ const REPORT_SKELETON = [
 ].join('\n');
 
 function iterationBadge(it) {
-  return badge(it.status_label || it.status, ITERATION_CLASS[it.status] || 'gray');
+  const icon = ITERATION_ICON[it.status] || '';
+  return badge(`${icon ? icon + ' ' : ''}${it.status_label || it.status}`, ITERATION_CLASS[it.status] || 'gray');
+}
+
+/* 迭代目标描述：列表固定单行，超出时显示「…详情」，点击弹出完整原文。 */
+function bindGoalDetails(rows) {
+  const byNo = new Map((rows || []).map((row) => [row.iteration_no, row]));
+  $$('.goal-more').forEach((btn) => {
+    if (btn.dataset.goalBound) return;
+    btn.dataset.goalBound = '1';
+    const text = btn.closest('.goal-cell')?.querySelector('.goal-text');
+    if (text && text.scrollWidth > text.clientWidth + 1) btn.hidden = false;
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const row = byNo.get(btn.dataset.goalDetail) || {};
+      openModal({
+        title: '目标描述',
+        sub: btn.dataset.goalDetail,
+        body: `<div class="md goal-full" style="white-space:pre-wrap">${esc(row.goal_period || '（空）')}</div>`,
+        footer: '<button class="btn ghost" data-close>关闭</button>',
+      });
+    });
+  });
 }
 
 function executorCell(row) {
@@ -573,8 +610,15 @@ function feedbackBadge(fb) {
   return badge(fb.status_label || fb.status, FEEDBACK_CLASS[fb.status] || 'gray');
 }
 
+function feedbackCombinedBadge(fb) {
+  const statusText = fb.status_label || fb.status;
+  const extra = fb.downstream && fb.downstream.total > 0 ? fb.downstream.compact_summary : '';
+  return badge(extra ? `${statusText} · ${extra}` : statusText, FEEDBACK_CLASS[fb.status] || 'gray');
+}
+
 function itemBadge(item) {
-  return badge(item.status_label || item.status, ITEM_CLASS[item.status] || 'gray');
+  const icon = ITEM_ICON[item.status] || '';
+  return badge(`${icon ? icon + ' ' : ''}${item.status_label || item.status}`, ITEM_CLASS[item.status] || 'gray');
 }
 
 function stageBadge(it) {
@@ -713,15 +757,21 @@ function clearSession() {
 
 /* ============================== 弹窗 ============================== */
 
+let modalReturnFocus = null;
+
 function closeModal() {
   $('#modal-root').innerHTML = '';
+  const target = modalReturnFocus;
+  modalReturnFocus = null;
+  if (target && typeof target.focus === 'function' && document.contains(target)) target.focus();
 }
 
 function openModal({ title, sub = '', body = '', footer = '', wide = false, onMount = null }) {
+  modalReturnFocus = document.activeElement;
   const root = $('#modal-root');
   root.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal ${wide ? 'wide' : ''}">
+      <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
         <div class="modal-head">
           <div><div class="modal-title">${esc(title)}</div>${sub ? `<div class="modal-sub">${esc(sub)}</div>` : ''}</div>
           <button class="modal-close" data-close="1" aria-label="关闭">×</button>
@@ -735,6 +785,13 @@ function openModal({ title, sub = '', body = '', footer = '', wide = false, onMo
   overlay.addEventListener('mousedown', (event) => {
     if (event.target === overlay) closeModal();
   });
+  // Esc 关闭：全局只绑定一次，有弹窗时生效；关闭后焦点回到触发元素。
+  if (!document.body.dataset.modalEscBound) {
+    document.body.dataset.modalEscBound = '1';
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && $('#modal-root') && $('#modal-root').innerHTML.trim()) closeModal();
+    });
+  }
   if (onMount) onMount(root);
 }
 
@@ -864,7 +921,7 @@ function renderShell() {
        <a href="#/items" data-nav="items"><span class="nav-icon">▤</span>需求/BUG 池</a>
        <a href="#/iterations" data-nav="iterations"><span class="nav-icon">◫</span>迭代管理</a>
        <a href="#/memory" data-nav="memory"><span class="nav-icon">◇</span>项目记忆<span class="badge amber" id="memory-pending-badge" style="display:none;margin-left:auto">0</span></a>
-       <a href="#/agent-guide" data-nav="agent-guide"><span class="nav-icon">⌁</span>使用手册</a>
+       <a href="#/manual/usage" data-nav="manual"><span class="nav-icon">⌁</span>操作手册</a>
        <a href="#/members" data-nav="members"><span class="nav-icon">◉</span>成员管理</a>
        <a href="#/settings" data-nav="settings"><span class="nav-icon">⚙</span>项目配置</a>`
     : '';
@@ -963,6 +1020,17 @@ function renderShell() {
           button?.setAttribute('aria-expanded', 'false');
         }
       });
+      // Esc 收起：与点击外部、再次点击用户名保持同一套可见性与 aria-expanded 状态。
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        const panel = document.getElementById('user-menu-panel');
+        const button = document.getElementById('user-menu-btn');
+        if (panel && !panel.hidden) {
+          panel.hidden = true;
+          button?.setAttribute('aria-expanded', 'false');
+          button?.focus();
+        }
+      });
     }
   }
   $('#change-password-btn')?.addEventListener('click', () => {
@@ -993,6 +1061,46 @@ function setPage(title, sub) {
   document.title = `${title} · itera`;
 }
 
+/* 统一的「内容区卡片外、左上方」子 tab（WI-itera-0089 基准）：
+   渲染 + 键盘切换（方向键/Home/End/Enter/Space）+ hash 停留；点击或键盘切换写入 hash，由路由重渲染局部内容。 */
+function subtabsHtml(items, active, { ariaLabel = '子页面', id = 'subtabs' } = {}) {
+  return `<div class="subtabs" id="${id}" role="tablist" aria-label="${esc(ariaLabel)}">${
+    items.map((it) => `<button type="button" role="tab" data-subtab="${esc(it.key)}" `
+      + `aria-selected="${it.key === active ? 'true' : 'false'}" `
+      + `tabindex="${it.key === active ? 0 : -1}" class="${it.key === active ? 'active' : ''}">`
+      + `${esc(it.label)}</button>`).join('')
+  }</div>`;
+}
+
+function bindSubtabs(base, items, active, { id = 'subtabs' } = {}) {
+  const list = document.getElementById(id);
+  if (!list) return;
+  const buttons = $$('button[data-subtab]', list);
+  const go = (key) => { if (key && key !== active) location.hash = `#/${base}/${key}`; };
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => go(btn.dataset.subtab));
+    btn.addEventListener('keydown', (event) => {
+      const index = buttons.indexOf(btn);
+      let next = null;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = buttons[(index + 1) % buttons.length];
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = buttons[(index - 1 + buttons.length) % buttons.length];
+      else if (event.key === 'Home') next = buttons[0];
+      else if (event.key === 'End') next = buttons[buttons.length - 1];
+      else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go(btn.dataset.subtab); return; }
+      if (next) { event.preventDefault(); next.focus(); go(next.dataset.subtab); }
+    });
+  });
+}
+
+/* 校验 hash 子 tab：未知值回退到默认，并用 replace 改写地址，避免产生多余的历史记录。 */
+function ensureSubtab(base, requested, allowed, fallback) {
+  if (requested && !allowed.includes(requested)) {
+    location.replace(`#/${base}/${fallback}`);
+    return false;
+  }
+  return true;
+}
+
 /* ============================== 路由 ============================== */
 
 async function route() {
@@ -1000,6 +1108,25 @@ async function route() {
   if (!$('#view')) {
     renderShell();
     if (state.projectKey) await loadContext();
+  }
+  // 旧地址与旧锚点重定向：使用手册 → 操作手册（默认使用教程 tab）；命令清单独立页 → 操作手册命令清单 tab。
+  const hashText = decodeURIComponent(location.hash || '');
+  if (hashText === '#/agent-guide' || hashText.startsWith('#/agent-guide/')) {
+    location.replace('#/manual/usage');
+    return;
+  }
+  if (hashText === '#/commands' || hashText.startsWith('#/commands/')) {
+    const anchor = hashText.replace(/^#\/commands\/?/, '');
+    location.replace(`#/manual/commands${anchor ? `/${encodeURIComponent(anchor)}` : ''}`);
+    return;
+  }
+  const commandHints = ['命令清单', '凭据边界', 'c14', 'c15', 'c16', 'c17', 'c18', 'c19', 'c20', 'c21',
+    '编号规则', '查询类要点', '提交与修改要点', '提交评审', '代评审', '完成报告', '项目介绍'];
+  const commandHint = commandHints.find((hint) => hashText.toLowerCase().includes(hint.toLowerCase()));
+  if (commandHint && !hashText.startsWith('#/manual')) {
+    const target = hashText.replace(/^#\/?/, '');
+    location.replace(target === '命令清单' ? '#/manual/commands' : `#/manual/commands/${encodeURIComponent(target)}`);
+    return;
   }
   const raw = (location.hash || '#/dashboard').replace(/^#\/?/, '');
   const parts = raw.split('/').filter(Boolean);
@@ -1018,11 +1145,14 @@ async function route() {
     else if (page === 'feedback') await viewFeedback();
     else if (page === 'items') await viewItems();
     else if (page === 'iterations' && parts[1] && parts[2] === 'feedback') await viewIterationFeedback(parts[1]);
-    else if (page === 'iterations' && parts[1]) { iterationItemPage.value = 1; await viewIterationDetail(parts[1]); }
+    else if (page === 'iterations' && parts[1]) {
+      if (iterationItemPage.forNo !== parts[1]) { iterationItemPage.value = 1; iterationItemPage.forNo = parts[1]; }
+      await viewIterationDetail(parts[1], parts[2] || 'overview');
+    }
     else if (page === 'iterations') await viewIterations();
-    else if (page === 'memory') await viewMemory();
-    else if (page === 'agent-guide') await viewAgentGuide();
-    else if (page === 'members') await viewSettings('members');
+    else if (page === 'memory') await viewMemory(parts[1] || 'entries');
+    else if (page === 'manual') await viewManual(parts[1] || 'usage', decodeURIComponent(parts[2] || ''));
+    else if (page === 'members') await viewSettings('members', parts[1] || 'natural');
     else if (page === 'settings') await viewSettings('config');
     else { view.innerHTML = empty('页面不存在', '请从左侧导航进入。'); }
   } catch (err) {
@@ -1117,7 +1247,7 @@ async function viewDashboard() {
     <div class="card"><div class="card-body">
       <div class="empty" style="padding:18px 0">
         <div class="empty-title">当前没有活跃迭代</div>
-        <div style="margin-bottom:14px">可以从需求/BUG 池挑选条目，人工创建；也可以由 Agent 通过 C3 命令创建草案。</div>
+        <div style="margin-bottom:14px">可以从需求/BUG 池挑选条目，人工创建；也可以由 Agent 通过 C2 命令创建草案。</div>
         <div class="btn-row" style="justify-content:center">
           ${hasRole('executor', 'requirement_admin') ? '<button class="btn primary" id="dash-create-iteration">创建迭代</button>' : ''}
           <a class="btn" href="#/items">查看需求/BUG 池</a>
@@ -1163,7 +1293,8 @@ async function viewDashboard() {
         <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>创建时间</th></tr></thead>
         <tbody>${(data.recent_iterations || []).length ? data.recent_iterations.map((row) => `
           <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
-            <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
+            <td><div class="cell-title">${esc(row.iteration_no)}</div>
+          <div class="cell-sub goal-cell"><span class="goal-text" title="${esc(row.goal_period || '')}">${esc(row.goal_period || '未设置目标描述')}</span><button type="button" class="goal-more" data-goal-detail="${esc(row.iteration_no)}" hidden>…详情</button></div>
           ${['DEV_DONE', 'RELEASED'].includes(row.status) ? `<div class="cell-sub">${row.has_report ? badge('已附报告', 'green') : badge('未附报告', 'gray')}</div>` : ''}</td>
             <td>${iterationBadge(row)}</td>
             <td>${row.counts.total}</td>
@@ -1176,6 +1307,7 @@ async function viewDashboard() {
   $$('[data-feedback]').forEach((el) => el.addEventListener('click', () => openFeedback(el.dataset.feedback)));
   $$('[data-item]').forEach((el) => el.addEventListener('click', () => openItem(el.dataset.item)));
   $$('[data-iteration]').forEach((el) => el.addEventListener('click', () => { location.hash = `#/iterations/${el.dataset.iteration}`; }));
+  bindGoalDetails(data.recent_iterations || []);
   const createBtn = $('#dash-create-iteration');
   if (createBtn) createBtn.addEventListener('click', openCreateIteration);
   $('#dash-new-feedback').addEventListener('click', openCreateFeedback);
@@ -1187,6 +1319,7 @@ async function viewFeedback() {
   setPage('问题反馈池', '客户提交的问题先在这里评估与补齐信息，再转正为需求/BUG');
   const params = new URLSearchParams({ page: String(feedbackFilter.page), page_size: String(feedbackFilter.size) });
   if (feedbackFilter.status) params.set('status', feedbackFilter.status);
+  if (feedbackFilter.progress) params.set('progress', feedbackFilter.progress);
   if (feedbackFilter.q) params.set('q', feedbackFilter.q);
   const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/feedback?${params.toString()}`);
   const counts = data.counts || {};
@@ -1204,18 +1337,25 @@ async function viewFeedback() {
         <button class="btn primary" id="fb-new">录入反馈</button>
       </div>
     </div>
+    <div class="toolbar" style="margin-top:8px">
+      <div class="filters">
+        <span class="hint" style="align-self:center">交付进度</span>
+        <div class="tabs" id="fb-progress">${DELIVERY_PROGRESS_OPTIONS.map(([key, label]) => `<button data-progress="${key}" class="${feedbackFilter.progress === key ? 'active' : ''}">${esc(label)}</button>`).join('')}</div>
+      </div>
+    </div>
     <div class="card">
       <div class="table-wrap"><table>
-        <thead><tr><th>反馈编号</th><th>标题</th><th>状态</th><th>来源</th><th>联系人</th><th>提交时间</th></tr></thead>
+        <thead><tr><th>反馈编号</th><th>标题</th><th>状态</th><th>来源</th><th>下游进度</th><th>联系人</th><th>提交时间</th></tr></thead>
         <tbody>${(data.items || []).length ? data.items.map((fb) => `
           <tr class="clickable" data-feedback="${esc(fb.feedback_no)}">
             <td class="mono nowrap">${esc(fb.feedback_no)}</td>
             <td><div class="cell-title">${esc(fb.title)}</div><div class="cell-sub">${esc((fb.description || '').slice(0, 48))}</div></td>
             <td>${feedbackBadge(fb)}</td>
             <td class="nowrap">${esc(fb.source_label)}</td>
+            <td><div class="cell-sub">${esc((fb.downstream && fb.downstream.summary) || '暂无关联条目')}</div></td>
             <td class="nowrap">${esc(fb.contact || '—')}</td>
             <td class="nowrap">${fmtTime(fb.created_at)}</td>
-          </tr>`).join('') : `<tr><td colspan="6">${empty('没有符合条件的反馈', '调整筛选条件或从公开入口提交新反馈。')}</td></tr>`}</tbody>
+          </tr>`).join('') : `<tr><td colspan="7">${empty('没有符合条件的反馈', '调整筛选条件或从公开入口提交新反馈。')}</td></tr>`}</tbody>
       </table></div>
       ${pagerHtml('feedback', data)}
     </div>`;
@@ -1226,6 +1366,11 @@ async function viewFeedback() {
   });
   $$('#fb-tabs button').forEach((button) => button.addEventListener('click', () => {
     feedbackFilter.status = button.dataset.status;
+    feedbackFilter.page = 1;
+    viewFeedback().catch(errorToast);
+  }));
+  $$('#fb-progress button').forEach((button) => button.addEventListener('click', () => {
+    feedbackFilter.progress = button.dataset.progress;
     feedbackFilter.page = 1;
     viewFeedback().catch(errorToast);
   }));
@@ -1369,11 +1514,45 @@ function mountImageGallery(root, { ownerType, ownerNo, images, canWrite, onChang
   });
 }
 
+function downstreamTimelineHtml(nodes) {
+  if (!nodes || !nodes.length) return '';
+  return `<div class="timeline">${nodes.map((n) => `
+    <div class="tl-item ${n.state === 'DONE' ? 'green' : n.state === 'ABORTED' ? 'red' : ''}">
+      <span class="tl-dot"></span>
+      <div class="tl-body">
+        <div class="tl-title">${esc(n.label)}${n.state_text ? ` <span class="hint">${esc(n.state_text)}</span>` : ''}</div>
+        <div class="hint">${n.at ? fmtTime(n.at) : '—'}</div>
+        ${n.link_type === 'item' && n.link_id ? `<button type="button" class="btn sm ghost" data-progress-item="${esc(n.link_id)}">查看条目</button>` : ''}
+        ${n.link_type === 'iteration' && n.link_id ? `<a class="btn sm ghost" href="#/iterations/${encodeURIComponent(n.link_id)}">查看迭代</a>` : ''}
+      </div>
+    </div>`).join('')}</div>`;
+}
+
+function downstreamHtml(fb) {
+  const d = fb.downstream || { total: 0, summary: '暂无关联条目', items: [], timeline: null };
+  const items = d.items || [];
+  if (!items.length) {
+    return `<div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">下游闭环进度</div>
+      <div class="hint" style="margin-bottom:8px">${esc(d.summary || '暂无关联条目')}</div>
+      ${downstreamTimelineHtml(d.timeline)}</div>`;
+  }
+  const blocks = items.map((item) => `
+    <div class="list-item" style="padding:10px 0;display:block">
+      <div class="list-title">${esc(item.item_no)} · ${esc(item.title)}</div>
+      <div class="list-meta">${esc(item.chain_text)}</div>
+      ${downstreamTimelineHtml(item.timeline)}
+    </div>`).join('');
+  return `<div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">下游闭环进度</div>
+    <div class="hint" style="margin-bottom:8px">${esc(d.summary)}</div>
+    <div class="list">${blocks}</div></div>`;
+}
+
 async function openFeedback(feedbackNo) {
   try {
     const fb = await api(`/api/feedback/${encodeURIComponent(feedbackNo)}`);
     const terminal = ['PROMOTED', 'CLOSED'].includes(fb.status);
     const canWrite = !isArchived() && !isReadOnly();
+    const internal = fb.can_view_internal !== false;
     const actions = [];
     if (!terminal && canWrite) {
       actions.push('<button class="btn" data-eval>写入评估</button>');
@@ -1383,27 +1562,25 @@ async function openFeedback(feedbackNo) {
       if (['RECEIVED', 'TRIAGING', 'NEED_INFO'].includes(fb.status) && canPromote()) {
         actions.push('<button class="btn primary" data-promote>转正为需求/BUG</button>');
       }
-      actions.push('<button class="btn danger" data-close>结案</button>');
+      actions.push('<button class="btn danger" data-close-feedback>结案</button>');
     }
     openModal({
       title: fb.title,
       sub: `${fb.feedback_no} · ${fb.source_label} · ${fmtTime(fb.created_at)}`,
       wide: true,
       body: `
-        <div class="item-badges" style="margin-bottom:14px">${feedbackBadge(fb)} ${fb.promoted_to ? badge(`已转正：${fb.promoted_to}`, 'green') : ''} ${fb.close_reason ? badge(`结案：${fb.close_reason}`, 'gray') : ''}</div>
+        <div class="item-badges" style="margin-bottom:14px">${feedbackCombinedBadge(fb)} ${fb.promoted_to ? badge(`转正条目：${fb.promoted_to}`, 'green') : ''} ${fb.close_reason ? badge(`结案：${fb.close_reason}`, 'gray') : ''}</div>
         <dl class="kv">
           <dt>问题描述</dt><dd style="white-space:pre-wrap">${esc(fb.description)}</dd>
-          <dt>联系人</dt><dd>${esc(fb.contact || '—')}</dd>
-          <dt>环境信息</dt><dd>${esc(fb.environment || '—')}</dd>
+          ${internal ? `<dt>联系人</dt><dd>${esc(fb.contact || '—')}</dd>
+          <dt>环境信息</dt><dd>${esc(fb.environment || '—')}</dd>` : ''}
           <dt>转正条目</dt><dd>${fb.promoted_to ? `<a href="#/items">${esc(fb.promoted_to)}</a>` : '—'}</dd>
-          <dt>结案原因</dt><dd>${esc(fb.close_reason || '—')}</dd>
-          <dt>提交通道 / 主体</dt><dd>${esc(fb.submit_channel_label || '历史数据（通道未知）')} / ${esc(fb.subject_type_label || '历史数据（通道未知）')}${fb.subject_owner ? ` <span class="hint">所属自然人：${esc(fb.subject_owner.name)}</span>` : ''}</dd>
+          ${internal ? `<dt>结案原因</dt><dd>${esc(fb.close_reason || '—')}</dd>
+          <dt>提交通道 / 主体</dt><dd>${esc(fb.submit_channel_label || '历史数据（通道未知）')} / ${esc(fb.subject_type_label || '历史数据（通道未知）')}${fb.subject_owner ? ` <span class="hint">所属自然人：${esc(fb.subject_owner.name)}</span>` : ''}</dd>` : ''}
         </dl>
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">图片附件</div>${imageGalleryHtml(fb.images, canWrite)}</div>
-        <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">关联条目</div>
-          ${(fb.related_items || []).length ? `<div class="list">${fb.related_items.map((item) => `<div class="list-item" style="padding:9px 0"><div><div class="list-title">${esc(item.title)}</div><div class="list-meta">${esc(item.item_no)}</div></div>${typeBadge(item)}</div>`).join('')}</div>` : '<div class="hint">暂无关联条目</div>'}
-        </div>
-        <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(fb.evaluations)}</div>`,
+        ${downstreamHtml(fb)}
+        ${internal ? `<div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(fb.evaluations)}</div>` : ''}`,
       footer: `<div class="left btn-row">${actions.join('')}<button class="btn" data-versions>版本历史</button></div><button class="btn ghost" data-close>关闭</button>`,
       onMount: (root) => {
         const evalBtn = $('[data-eval]', root);
@@ -1418,8 +1595,9 @@ async function openFeedback(feedbackNo) {
         if (needInfo) needInfo.addEventListener('click', () => changeFeedbackStatus(fb.feedback_no, 'NEED_INFO'));
         const promote = $('[data-promote]', root);
         if (promote) promote.addEventListener('click', () => openPromoteForm(fb));
-        const closeBtn = $('[data-close]', root);
+        const closeBtn = $('[data-close-feedback]', root);
         if (closeBtn) closeBtn.addEventListener('click', () => openCloseFeedback(fb));
+        $$('[data-progress-item]', root).forEach((el) => el.addEventListener('click', () => openItem(el.dataset.progressItem)));
         mountImageGallery(root, {
           ownerType: 'feedback',
           ownerNo: fb.feedback_no,
@@ -2071,14 +2249,15 @@ async function viewIterations() {
     <thead><tr><th>迭代</th><th>状态</th><th>条目</th><th>执行主理</th><th>评审人</th><th>研发完成</th><th>发布版本</th><th>发布 / 中止</th></tr></thead>
     <tbody>${list.length ? list.map((row) => `
       <tr class="clickable" data-iteration="${esc(row.iteration_no)}">
-        <td><div class="cell-title">${esc(row.iteration_no)}</div><div class="cell-sub">${esc(row.goal_period || '')}</div>
+        <td><div class="cell-title">${esc(row.iteration_no)}</div>
+          <div class="cell-sub goal-cell"><span class="goal-text" title="${esc(row.goal_period || '')}">${esc(row.goal_period || '未设置目标描述')}</span><button type="button" class="goal-more" data-goal-detail="${esc(row.iteration_no)}" hidden>…详情</button></div>
           ${['DEV_DONE', 'RELEASED'].includes(row.status) ? `<div class="cell-sub">${row.has_report ? badge('已附报告', 'green') : badge('未附报告', 'gray')}</div>` : ''}</td>
         <td>${iterationBadge(row)}${row.status === 'APPROVED' ? (row.takeable ? ` <span title="已评审通过，可接取执行">${badge('可接取', 'green')}</span>` : (hasRole('executor') ? ` ${badge('等待执行名额', 'amber')}` : '')) : ''}${(row.availability || []).length ? `<div style="margin-top:6px" title="${esc(row.availability.map((w) => `${w.name}：${w.reason}`).join('；'))}">${badge('执行主理不可用（仅提示）', 'amber')}</div>` : ''}</td>
         <td>${row.counts.total}</td>
         <td>${executorCell(row)}</td>
         <td>${(() => { const rb = (row.review && row.review.reviewed_by) || row.reviewer; return rb ? `${esc(rb.name)}${row.review && row.review.at ? `<div class="cell-sub">${fmtTime(row.review.at)}</div>` : ''}` : '—'; })()}</td>
         <td class="nowrap">${row.dev_completed_at ? fmtTime(row.dev_completed_at) : '<span class="hint">未完成</span>'}</td>
-        <td class="nowrap">${releaseVersionDisplay(row, { prefix: Boolean(row.release_version) })}</td>
+        <td class="nowrap">${releaseVersionDisplay(row)}</td>
         <td class="nowrap">${closeTime(row)}</td>
       </tr>`).join('') : `<tr><td colspan="8">${empty(`${tabLabel(active)} tab 暂无迭代`, '可切换其他状态 tab 查看')}</td></tr>`}</tbody>
   </table></div>`;
@@ -2110,6 +2289,7 @@ async function viewIterations() {
   });
 
   $$('[data-iteration]').forEach((el) => el.addEventListener('click', () => { location.hash = `#/iterations/${el.dataset.iteration}`; }));
+  bindGoalDetails(rows);
   const newBtn = $('#it-new');
   if (newBtn) newBtn.addEventListener('click', openCreateIteration);
 }
@@ -2164,15 +2344,29 @@ async function openCreateIteration() {
 
 /* ============================== 迭代详情 ============================== */
 
-async function viewIterationDetail(iterationNo) {
+const ITERATION_TABS = [
+  { key: 'overview', label: '迭代概览' },
+  { key: 'items', label: '迭代条目' },
+  { key: 'report', label: '完成报告' },
+  { key: 'memory', label: '共享记忆评估' },
+  { key: 'release-note', label: '更新说明' },
+  { key: 'goal', label: '目标描述变更' },
+];
+
+async function viewIterationDetail(iterationNo, tab = 'overview') {
+  const allowedTabs = ITERATION_TABS.map((item) => item.key);
+  const tabBase = `iterations/${encodeURIComponent(iterationNo)}`;
+  if (!ensureSubtab(tabBase, tab, allowedTabs, 'overview')) return;
+  const activeTab = allowedTabs.includes(tab) ? tab : 'overview';
   const it = await api(`/api/iterations/${encodeURIComponent(iterationNo)}?item_page=${iterationItemPage.value}&item_page_size=20`);
   const report = await api(`/api/iterations/${encodeURIComponent(iterationNo)}/report`);
-  setPage(it.iteration_no, `${it.goal_period || '未设置阶段目标'} · 策略版本 v${it.strategy_version}`);
+  // 迭代说明只在「迭代概览」tab 内展示，页面顶部（标题下方副标题）不再重复显示（WI-0086）。
+  setPage(it.iteration_no, `策略版本 v${it.strategy_version}`);
   const actions = it.available_actions || [];
   // 执行主理不可用只强提示，不隐藏任何处置入口；是否拦截写操作由角色校验按真实角色决定。
   const availability = it.availability || [];
   const missingBanner = availability.length ? `
-    <div class="notice warn" style="border-left:4px solid var(--warn,#b45309);padding:14px 16px;font-size:13.5px">
+    <div class="notice warn" data-ittab="overview" style="border-left:4px solid var(--warn,#b45309);padding:14px 16px;font-size:13.5px">
       <strong style="font-size:14.5px">执行主理不可用（不改变迭代状态）</strong>
       ${availability.map((w) => `<div style="margin-top:4px">${esc(w.name)}：${esc(w.reason)}${w.since ? ` · ${fmtTime(w.since)}` : ''}</div>`).join('')}
       <div style="margin-top:4px">迭代状态与内容保持不变。若责任主理或实际执行者已失去执行角色，切换阶段、写进展、提交报告、确认研发完成、迭代内加/移出条目会被拒绝（EXECUTOR_ROLE_REQUIRED）；发布、中止、更换主理、重置、报告修订与评审不受影响。项目负责人可随时使用「更换主理」「重置迭代」「中止迭代」应急处置。</div>
@@ -2238,12 +2432,17 @@ async function viewIterationDetail(iterationNo) {
   if (it.status === 'IN_EXECUTION' && !isReadOnly()) itemActions.push(`<a class="btn sm" href="#/iterations/${encodeURIComponent(it.iteration_no)}/feedback">成员登记条目</a>`);
 
   const releaseNote = it.release_note && it.release_note.content;
+  // 订正更新说明入口归属「更新说明」子 tab，显示条件仍沿用后端下发的 REVISE_RELEASE_NOTE 动作。
+  const canReviseReleaseNote = actions.includes('REVISE_RELEASE_NOTE');
+  const reviseReleaseNoteBtn = canReviseReleaseNote ? '<button class="btn sm" data-revise-release-note>订正更新说明</button>' : '';
   const canReviseReport = actions.includes('REVISE_REPORT');
   const canWrite = !isArchived() && !isReadOnly();
   const memReview = it.memory_review || { status: 'PENDING', status_label: '待评估', last_review: null, pending_count: 0 };
   const memReviewClass = memReview.status === 'UPDATED' ? 'green' : memReview.status === 'SKIPPED' ? 'gray' : 'amber';
   const showMemReview = ['DEV_DONE', 'RELEASED'].includes(it.status) || !!memReview.last_review;
-  const memReviewHtml = !showMemReview ? '' : `<div class="card section-gap">
+  const memReviewHtml = !showMemReview
+    ? `<div class="card section-gap" data-ittab="memory"><div class="card-body">${empty('暂无共享记忆评估', '迭代进入研发完成后提交完成报告时会记录记忆评估结论。')}</div></div>`
+    : `<div class="card section-gap" data-ittab="memory">
       <div class="card-head">
         <div><div class="card-title">共享记忆评估</div><div class="card-sub">迭代收尾时评估是否需要更新项目记忆；不更新也要留下原因</div></div>
         ${badge(memReview.status_label || '待评估', memReviewClass)}
@@ -2330,7 +2529,7 @@ async function viewIterationDetail(iterationNo) {
       tone: 'red',
     });
   }
-  const timelineHtml = `<div class="card section-gap">
+  const timelineHtml = `<div class="card section-gap" data-ittab="overview">
       <div class="card-head"><div><div class="card-title">时间线</div><div class="card-sub">创建、评审、执行、完成与发布的实际操作人与时间</div></div></div>
       <div class="card-body"><div class="timeline">
         ${timeline.map((t) => `<div class="tl-item ${t.tone || ''}"><div class="tl-dot"></div><div class="tl-body">
@@ -2341,7 +2540,7 @@ async function viewIterationDetail(iterationNo) {
     </div>`;
 
   const goalHistory = it.goal_history || [];
-  const goalHistoryHtml = goalHistory.length > 1 ? `<div class="card section-gap">
+  const goalHistoryHtml = goalHistory.length > 1 ? `<div class="card section-gap" data-ittab="goal">
       <div class="card-head"><div><div class="card-title">目标描述变更</div><div class="card-sub">共 ${goalHistory.length} 个版本；追加或移出条目后可在此对照历史目标</div></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>版本</th><th>目标描述</th><th>操作人</th><th>时间</th></tr></thead>
@@ -2352,15 +2551,16 @@ async function viewIterationDetail(iterationNo) {
           <td class="nowrap">${fmtTime(v.created_at)}</td>
         </tr>`).join('')}</tbody>
       </table></div>
-    </div>` : '';
+    </div>` : `<div class="card section-gap" data-ittab="goal"><div class="card-body">${empty('暂无目标描述变更', '目标描述只有一个版本；追加或移出条目后会自动记录历史。')}</div></div>`;
 
   $('#view').innerHTML = `
+    ${subtabsHtml(ITERATION_TABS, activeTab, { ariaLabel: '迭代详情子页面' })}
     ${missingBanner}
-    <div class="card">
+    <div class="card" data-ittab="overview">
       <div class="it-hero">
         <div class="it-hero-head">
           <div class="it-hero-main">
-            <div class="item-badges" style="margin-bottom:8px">${iterationBadge(it)} ${stageBadge(it)} ${it.creation_path === 'MANUAL' ? badge('人工创建', 'gray') : badge('Agent C3 草案', 'blue')}</div>
+            <div class="item-badges" style="margin-bottom:8px">${iterationBadge(it)} ${stageBadge(it)} ${it.creation_path === 'MANUAL' ? badge('人工创建', 'gray') : badge('Agent C2 草案', 'blue')}</div>
             <h2>${esc(it.iteration_no)}</h2>
             <div class="sub">${esc(it.goal_period || '未设置阶段目标')} · 第 ${it.revision} 版 · 策略版本 v${it.strategy_version}</div>
           </div>
@@ -2406,16 +2606,7 @@ async function viewIterationDetail(iterationNo) {
       </div>` : ''}
     </div>
 
-    <div class="grid cols-4 section-gap">
-      <div class="card"><div class="card-body">
-        <div class="stat-label">发布版本</div>
-        <div style="margin-top:6px;font-weight:600;min-width:0">${releaseVersionDisplay(it)}</div>
-        <div class="hint" style="margin-top:8px">${it.status === 'RELEASED'
-          ? (String(it.release_version || '').trim() ? `发布于 ${fmtTime(it.release && it.release.released_at)}` : '已发布但版本号未记录，可由项目负责人修正补录')
-          : it.status === 'DEV_DONE' ? '研发完成，待发布'
-            : it.status === 'ABORTED' ? '迭代已中止' : '发布后登记，同项目内唯一'}</div>
-        ${(it.release_version_history || []).length ? `<div class="hint">已修正 ${it.release_version_history.length} 次，详见时间线</div>` : ''}
-      </div></div>
+    <div class="grid cols-4 section-gap" data-ittab="overview">
       <div class="card"><div class="card-body">
         <div class="stat-label">评审</div>
         <div style="margin-top:6px">${it.review.conclusion === 'APPROVED' ? badge('已通过', 'green') : it.review.conclusion === 'REJECTED' ? badge('已驳回', 'red') : it.status === 'PENDING_REVIEW' ? badge('待评审', 'amber') : badge('尚未评审', 'gray')}</div>
@@ -2435,7 +2626,7 @@ async function viewIterationDetail(iterationNo) {
         <div class="hint" style="margin-top:8px">开始：${fmtTime(it.started_at)}</div>
         <div class="hint">结束：${fmtTime(it.ended_at)}</div>
         <div class="hint">研发完成：${it.dev_completed_at ? fmtTime(it.dev_completed_at) : '—'}</div>
-        <div class="hint">发布：${it.release && it.release.released_at ? `${fmtTime(it.release.released_at)}${it.release_version ? ` · v${esc(it.release_version)}` : ''}` : '—'}</div>
+        <div class="hint">发布：${it.release && it.release.released_at ? `${fmtTime(it.release.released_at)}${it.release_version ? ` · ${esc(it.release_version)}` : ''}` : '—'}</div>
         ${it.status === 'ABORTED' ? `<div class="error-text" style="margin-top:4px">中止：${it.aborted_at ? fmtTime(it.aborted_at) : '时间未记录'}</div>` : ''}
       </div></div>
       <div class="card"><div class="card-body">
@@ -2445,20 +2636,29 @@ async function viewIterationDetail(iterationNo) {
         ${it.completion.confirm_note ? `<div class="hint" style="margin-top:4px">确认表述：${esc(it.completion.confirm_note)}</div>` : ''}
         ${it.abort.reason ? `<div class="error-text" style="margin-top:8px">中止：${esc(it.abort.reason)}</div>` : ''}
       </div></div>
+      <div class="card"><div class="card-body">
+        <div class="stat-label">发布版本</div>
+        <div style="margin-top:6px;font-weight:600;min-width:0">${releaseVersionDisplay(it)}</div>
+        <div class="hint" style="margin-top:8px">${it.status === 'RELEASED'
+          ? (String(it.release_version || '').trim() ? `发布于 ${fmtTime(it.release && it.release.released_at)}` : '已发布但版本号未记录，可由项目负责人修正补录')
+          : it.status === 'DEV_DONE' ? '研发完成，待发布'
+            : it.status === 'ABORTED' ? '迭代已中止' : '发布后登记，同项目内唯一'}</div>
+        ${(it.release_version_history || []).length ? `<div class="hint">已修正 ${it.release_version_history.length} 次，详见时间线</div>` : ''}
+      </div></div>
     </div>
 
     ${timelineHtml}
 
     ${goalHistoryHtml}
 
-    ${(it.draft_notes && it.draft_notes.length) ? `<div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">草案未入选说明</div><div class="card-sub">Agent C3 组草案时给出的理由</div></div></div>
+    ${(it.draft_notes && it.draft_notes.length) ? `<div class="card section-gap" data-ittab="overview">
+      <div class="card-head"><div><div class="card-title">草案未入选说明</div><div class="card-sub">Agent C2 组草案时给出的理由</div></div></div>
       <div class="table-wrap"><table><thead><tr><th>条目</th><th>原因</th><th>说明</th></tr></thead>
         <tbody>${it.draft_notes.map((note) => `<tr><td><div class="cell-title">${esc(note.title || note.item_no)}</div><div class="cell-sub mono">${esc(note.item_no)}</div></td><td>${badge(note.reason_label || REASON_HINT[note.reason_code] || note.reason_code, 'gray')}</td><td>${esc(note.reason || '')}</td></tr>`).join('')}</tbody>
       </table></div>
     </div>` : ''}
 
-    <div class="card section-gap">
+    <div class="card section-gap" data-ittab="items">
       <div class="card-head"><div><div class="card-title">迭代条目</div><div class="card-sub">共 ${it.counts.total} 条 · 计划内 ${it.counts.planned} 条 · 临时加入 ${it.counts.extra} 条</div></div>
         ${itemActions.length ? `<div class="btn-row">${itemActions.join('')}</div>` : ''}
       </div>
@@ -2469,7 +2669,7 @@ async function viewIterationDetail(iterationNo) {
       ${(it.items_meta && it.items_meta.total > it.items_meta.page_size) ? pagerHtml('iteration-items', it.items_meta) : ''}
     </div>
 
-    <div class="card section-gap">
+    <div class="card section-gap" data-ittab="report">
       <div class="card-head">
         <div><div class="card-title">完成报告</div><div class="card-sub">Markdown 内部文档 · 草稿可覆盖，确认时定稿并保留原文</div></div>
         <div class="btn-row">
@@ -2495,33 +2695,52 @@ async function viewIterationDetail(iterationNo) {
               <div style="margin-top:2px">${esc(rev.diff_note)}</div>
             </div>`).join('')}
           </details>` : ''}
-        ` : '<div class="empty"><div class="empty-title">尚未提交完成报告</div><div>由执行主理通过「提交完成报告」或 C4 SUBMIT_REPORT 提交草稿，责任主理确认时生效。</div></div>'}
+        ` : '<div class="empty"><div class="empty-title">尚未提交完成报告</div><div>由执行主理通过「提交完成报告」或 C3 SUBMIT_REPORT 提交草稿，责任主理确认时生效。</div></div>'}
       </div>
     </div>
 
     ${memReviewHtml}
 
-    <div class="card section-gap">
+    <div class="card section-gap" data-ittab="report">
       <div class="card-head">
         <div><div class="card-title">图片附件</div><div class="card-sub">完成报告可引用这里的图片地址；随报告草稿上传的图片也归入此处</div></div>
       </div>
       <div class="card-body">${imageGalleryHtml(it.images, canWrite)}</div>
     </div>
 
-    ${releaseNote ? `<div class="card section-gap">
-      <div class="card-head"><div><div class="card-title">更新说明（外部短文案）</div><div class="card-sub">由 ${esc((it.release_note.generated_by && it.release_note.generated_by.name) || '—')} 于 ${fmtTime(it.release_note.generated_at)} 生成${it.release_note.adopted ? ' · 已随发布采用' : ' · 尚未发布'}</div></div>
-        <button class="btn sm" id="copy-release">复制更新说明</button>
+    ${releaseNote ? `<div class="card section-gap" data-ittab="release-note">
+      <div class="card-head"><div><div class="card-title">更新说明（外部短文案）</div><div class="card-sub">由 ${esc((it.release_note.generated_by && it.release_note.generated_by.name) || '—')} 于 ${fmtTime(it.release_note.generated_at)} 生成${it.release_note.adopted ? ' · 已随发布采用' : ' · 尚未发布'} · 当前 v${it.release_note.version_no || 0}</div></div>
+        <div class="btn-row">${reviseReleaseNoteBtn}<button class="btn sm" id="copy-release">复制更新说明</button></div>
       </div>
       <div class="card-body">
         <div class="md">${renderMarkdown(releaseNote.text || '')}</div>
+        ${((it.release_note.history || []).length > 1) ? `<details style="margin-top:14px">
+          <summary class="hint">版本历史（${it.release_note.history.length}）</summary>
+          ${it.release_note.history.map((ver) => `<div style="padding:8px 0;border-top:1px solid var(--line)">
+            <div class="cell-sub">v${ver.version_no} · ${ver.source === 'RELEASE' ? '发布采用' : '订正'} · ${esc((ver.editor && ver.editor.name) || '—')}${ver.is_agent_proxy && ver.editor_owner ? `（Agent 代 ${esc(ver.editor_owner.name)}）` : ''} · ${fmtTime(ver.at)}</div>
+            ${ver.reason ? `<div style="margin-top:2px">原因：${esc(ver.reason)}</div>` : ''}
+            <div class="md" style="margin-top:4px">${renderMarkdown((ver.content && ver.content.text) || '')}</div>
+          </div>`).join('')}
+        </details>` : ''}
       </div>
-    </div>` : ''}
+    </div>` : `<div class="card section-gap" data-ittab="release-note">
+      <div class="card-head"><div><div class="card-title">更新说明</div></div>
+        ${reviseReleaseNoteBtn ? `<div class="btn-row">${reviseReleaseNoteBtn}</div>` : ''}
+      </div>
+      <div class="card-body">${empty('暂无更新说明', '研发完成并生成更新说明后显示；发布时采用当前版本。')}</div>
+    </div>`}
   `;
+
+  // 六个子 tab 仅切换内容区显隐，不整页刷新；hash 由 bindSubtabs 维持，刷新与前进后退保持当前 tab。
+  $$('[data-ittab]').forEach((el) => {
+    if (el.dataset.ittab !== activeTab) el.style.display = 'none';
+  });
+  bindSubtabs(tabBase, ITERATION_TABS, activeTab);
 
   $$('[data-open-item]').forEach((el) => el.addEventListener('click', () => openItem(el.dataset.openItem)));
   bindPager('iteration-items', it.items_meta || {}, (page) => {
     iterationItemPage.value = page;
-    viewIterationDetail(it.iteration_no).catch(errorToast);
+    viewIterationDetail(it.iteration_no, activeTab).catch(errorToast);
   });
   $$('[data-remove-item]').forEach((el) => el.addEventListener('click', () => removeIterationItem(it.iteration_no, el.dataset.removeItem)));
   mountImageGallery($('#view'), {
@@ -2529,7 +2748,7 @@ async function viewIterationDetail(iterationNo) {
     ownerNo: it.iteration_no,
     images: it.images || [],
     canWrite,
-    onChanged: () => viewIterationDetail(it.iteration_no),
+    onChanged: () => viewIterationDetail(it.iteration_no, 'report'),
   });
   $$('[data-stage]').forEach((el) => el.addEventListener('click', () => switchStage(it.iteration_no, el.dataset.stage)));
   const saveProgress = $('#progress-save');
@@ -2552,6 +2771,8 @@ async function viewIterationDetail(iterationNo) {
   if (releaseBtn) releaseBtn.addEventListener('click', () => releaseIteration(it));
   const fixVersionBtn = $('[data-fix-release-version]');
   if (fixVersionBtn) fixVersionBtn.addEventListener('click', () => openFixReleaseVersion(it));
+  const reviseNoteBtn = $('[data-revise-release-note]');
+  if (reviseNoteBtn) reviseNoteBtn.addEventListener('click', () => openReviseReleaseNote(it));
   const abortBtn = $('[data-abort]');
   if (abortBtn) abortBtn.addEventListener('click', () => openAbort(it));
   const reassignBtn = $('[data-reassign]');
@@ -2732,7 +2953,7 @@ function openEditGoal(it) {
       <div class="form-row"><label>目标描述<span class="req">*</span></label>
         <textarea id="eg-goal" maxlength="1000" style="min-height:120px" placeholder="说明本轮目标与范围，例如：补齐反馈转正闭环，范围含 REQ-…、BUG-…">${esc(it.goal_period || '')}</textarea>
       </div>
-      <div class="hint">草案与待评审阶段可由迭代创建者、项目负责人、需求管理员修改；已通过与执行中仅项目负责人、需求管理员可改，并会通知执行主理；已提交完成报告或已发布后锁定。</div>
+      <div class="hint">草案与待评审阶段可由迭代创建者、项目负责人、需求管理员修改；已通过、执行中（含已完成报告草稿但尚未确认研发完成）仅项目负责人、需求管理员可改，并会通知执行主理；确认研发完成、已发布或已中止后锁定。</div>
       ${historyHtml}
       <div class="form-error" id="eg-error" style="display:none"></div>
     </div>`,
@@ -2949,6 +3170,12 @@ function openSubmitReport(it, report) {
         const missingNote = itemsDiff.find((item) => item.diff === 'DIFF' && !item.note);
         if (missingNote) return toast(`条目 ${missingNote.item_no} 选择差异须填写差异说明`, 'error');
         const splitLines = (id) => $(id, root).value.split('\n').map((s) => s.trim()).filter(Boolean);
+        const noteAdd = splitLines('#cp-add');
+        const noteFix = splitLines('#cp-fix');
+        const noteAdjust = splitLines('#cp-adjust');
+        if (!noteAdd.length && !noteFix.length && !noteAdjust.length) {
+          return toast('更新说明不能为空：请在新增/修复/调整中至少填写一条', 'error');
+        }
         const decision = memDecision.value;
         if (!decision) return toast('请填写记忆评估结论', 'error');
         const reviewMemoryNos = memNos.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
@@ -2967,7 +3194,7 @@ function openSubmitReport(it, report) {
                 reason: reviewReason,
               },
               release_note: {
-                add: splitLines('#cp-add'), fix: splitLines('#cp-fix'), adjust: splitLines('#cp-adjust'),
+                add: noteAdd, fix: noteFix, adjust: noteAdjust,
               },
             },
           });
@@ -2982,26 +3209,40 @@ function openSubmitReport(it, report) {
 }
 
 async function releaseIteration(it) {
+  const note = (it.release_note && it.release_note.content) || {};
+  const noteVersion = (it.release_note && it.release_note.version_no) || 0;
+  const lines = (values) => (values || []).join('\n');
   openModal({
     title: '发布迭代',
-    sub: `${it.iteration_no} · 发布后迭代闭环，版本号修正须留痕`,
+    sub: `${it.iteration_no} · 确认更新说明后发布，发布后迭代闭环`,
+    wide: true,
     body: `<div class="form">
       <div class="form-row"><label>发布版本号<span class="req">*</span></label>
-        <input type="text" id="rel-version" placeholder="例如 1.10.0" autocomplete="off">
+        <input type="text" id="rel-version" placeholder="例如 1.13.1 或 2026.12.08" autocomplete="off">
       </div>
-      <div class="hint">格式 MAJOR.MINOR.PATCH（如 1.10.0）；同一项目内不可重复；发布后普通编辑不可修改，确需修正或补录历史空值，由项目负责人在详情使用「修正发布版本」。</div>
+      <div class="hint">版本号只作为记录字段，不限制格式（仅裁剪首尾空白、非空、不超过 100 字符）；同一项目内不可重复；发布后普通编辑不可修改，确需修正或补录历史空值，由项目负责人在详情使用「修正发布版本」。</div>
+      <div class="form-row"><label>更新说明 · 新增（每行一条）</label><textarea id="rel-add">${esc(lines(note.add))}</textarea></div>
+      <div class="form-row"><label>更新说明 · 修复（每行一条）</label><textarea id="rel-fix">${esc(lines(note.fix))}</textarea></div>
+      <div class="form-row"><label>更新说明 · 调整（每行一条）</label><textarea id="rel-adjust">${esc(lines(note.adjust))}</textarea></div>
+      <div class="notice">以上为当前更新说明（v${noteVersion}），可直接修改；发布后以这里确认的内容为正式更新说明，新增/修复/调整至少填写一条。</div>
     </div>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rel-save">确认发布</button>',
     onMount: (root) => {
       const input = $('#rel-version', root);
       input.focus();
+      const splitLines = (selector) => $(selector, root).value.split('\n').map((s) => s.trim()).filter(Boolean);
       $('#rel-save', root).addEventListener('click', async () => {
         const version = input.value.trim();
         if (!version) return toast('请填写发布版本号', 'error');
-        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.10.0）', 'error');
+        if (version.length > 100) return toast('发布版本号不能超过 100 字符', 'error');
+        const relNote = { add: splitLines('#rel-add'), fix: splitLines('#rel-fix'), adjust: splitLines('#rel-adjust') };
+        if (!relNote.add.length && !relNote.fix.length && !relNote.adjust.length) {
+          return toast('更新说明不能为空：请在新增/修复/调整中至少填写一条', 'error');
+        }
         try {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release`, {
-            method: 'POST', body: { release_version: version },
+            method: 'POST',
+            body: { release_version: version, release_note: relNote, expected_version_no: noteVersion },
           });
           closeModal();
           toast(`迭代已发布（版本 ${version}）`, 'success');
@@ -3016,11 +3257,11 @@ function openFixReleaseVersion(it) {
   const current = String(it.release_version || '').trim();
   openModal({
     title: '修正发布版本号',
-    sub: `${it.iteration_no} · 仅项目负责人可修正；版本号格式与唯一性校验同发布`,
+    sub: `${it.iteration_no} · 仅项目负责人可修正；版本号校验同发布（非空、上限 100 字符、同项目唯一）`,
     body: `<div class="form">
       <div class="form-row"><label>当前版本号</label><input type="text" value="${esc(current || '（版本号未记录）')}" disabled></div>
       <div class="form-row"><label>新版本号<span class="req">*</span></label>
-        <input type="text" id="rv-version" placeholder="例如 1.9.1" autocomplete="off">
+        <input type="text" id="rv-version" placeholder="例如 1.13.1 或 2026.12.08" autocomplete="off">
       </div>
       <div class="form-row"><label>修正原因<span class="req">*</span></label>
         <textarea id="rv-reason" placeholder="说明为什么需要修正或补录发布版本号"></textarea>
@@ -3033,7 +3274,7 @@ function openFixReleaseVersion(it) {
         const version = $('#rv-version', root).value.trim();
         const reason = $('#rv-reason', root).value.trim();
         if (!version) return toast('请填写新版本号', 'error');
-        if (!/^\d+\.\d+\.\d+$/.test(version)) return toast('版本号格式不正确，应为 MAJOR.MINOR.PATCH（如 1.9.1）', 'error');
+        if (version.length > 100) return toast('发布版本号不能超过 100 字符', 'error');
         if (!reason) return toast('请填写修正原因', 'error');
         try {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release-version`, {
@@ -3041,6 +3282,48 @@ function openFixReleaseVersion(it) {
           });
           closeModal();
           toast(`发布版本号已修正为 ${version}`, 'success');
+          await refreshAfterWrite();
+        } catch (err) { errorToast(err); }
+      });
+    },
+  });
+}
+
+function openReviseReleaseNote(it) {
+  const note = (it.release_note && it.release_note.content) || {};
+  const versionNo = (it.release_note && it.release_note.version_no) || 0;
+  const lines = (values) => (values || []).join('\n');
+  openModal({
+    title: '订正更新说明',
+    sub: `${it.iteration_no} · 已发布迭代可直接订正，不重置、不重新发布`,
+    wide: true,
+    body: `<div class="form">
+      <div class="form-row"><label>当前版本</label><input type="text" value="v${versionNo}" disabled></div>
+      <div class="form-row"><label>更新说明 · 新增（每行一条）</label><textarea id="rn-add">${esc(lines(note.add))}</textarea></div>
+      <div class="form-row"><label>更新说明 · 修复（每行一条）</label><textarea id="rn-fix">${esc(lines(note.fix))}</textarea></div>
+      <div class="form-row"><label>更新说明 · 调整（每行一条）</label><textarea id="rn-adjust">${esc(lines(note.adjust))}</textarea></div>
+      <div class="form-row"><label>订正原因<span class="req">*</span></label>
+        <textarea id="rn-reason" placeholder="说明为什么需要订正更新说明"></textarea>
+      </div>
+      <div class="notice">订正后生成新版本并标记为已采用，旧版本保留在版本历史；新增/修复/调整至少填写一条。</div>
+    </div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="rn-save">确认订正</button>',
+    onMount: (root) => {
+      const splitLines = (selector) => $(selector, root).value.split('\n').map((s) => s.trim()).filter(Boolean);
+      $('#rn-save', root).addEventListener('click', async () => {
+        const reason = $('#rn-reason', root).value.trim();
+        const relNote = { add: splitLines('#rn-add'), fix: splitLines('#rn-fix'), adjust: splitLines('#rn-adjust') };
+        if (!relNote.add.length && !relNote.fix.length && !relNote.adjust.length) {
+          return toast('更新说明不能为空：请在新增/修复/调整中至少填写一条', 'error');
+        }
+        if (!reason) return toast('请填写订正原因', 'error');
+        try {
+          await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/release-note`, {
+            method: 'POST',
+            body: { release_note: relNote, reason, expected_version_no: versionNo },
+          });
+          closeModal();
+          toast('更新说明已订正', 'success');
           await refreshAfterWrite();
         } catch (err) { errorToast(err); }
       });
@@ -3310,45 +3593,48 @@ function overviewSnapshotHtml(snapshot) {
     </div>`;
 }
 
-async function viewMemory() {
-  setPage('项目记忆', '分条沉淀约束、规则、教训与背景，并随任务一起下发给 Agent');
+const MEMORY_TABS = [
+  { key: 'entries', label: '记忆条目' },
+  { key: 'overview', label: '项目概览' },
+  { key: 'intro', label: '项目介绍' },
+];
+
+/* 项目记忆：记忆条目 / 项目概览 / 项目介绍 三个子 tab（0090）。
+   按 tab 按需取数：仅进入项目概览才请求 progress-overview（会重算并写快照），
+   记忆筛选与翻页只重取记忆列表，不再触发概览重算。归档项目下所有写入口隐藏（0091/0092）。 */
+async function viewMemory(tab = 'entries') {
+  const allowed = MEMORY_TABS.map((item) => item.key);
+  if (!ensureSubtab('memory', tab, allowed, 'entries')) return;
+  const active = allowed.includes(tab) ? tab : 'entries';
+  setPage('项目记忆', '记忆条目、项目概览与项目介绍分区查看');
   const key = encodeURIComponent(state.projectKey);
   const query = [`page=${memoryFilter.page}`, `page_size=${memoryFilter.size}`];
   if (memoryFilter.kind) query.push(`kind=${encodeURIComponent(memoryFilter.kind)}`);
   if (memoryFilter.status) query.push(`status=${encodeURIComponent(memoryFilter.status)}`);
-  const [data, overview] = await Promise.all([
-    api(`/api/projects/${key}/memories?${query.join('&')}`),
-    api(`/api/projects/${key}/progress-overview`),
-  ]);
-  const counts = data.counts || {};
-  const manual = overview.manual || {};
-  const snapshot = overview.snapshot || {};
+  const data = active === 'entries' ? await api(`/api/projects/${key}/memories?${query.join('&')}`) : null;
+  const overview = active === 'overview' ? await api(`/api/projects/${key}/progress-overview`) : null;
+  const intro = active === 'intro' ? await api(`/api/projects/${key}/intro`) : null;
+  const counts = (data && data.counts) || {};
+  const manual = (overview && overview.manual) || {};
+  const snapshot = (overview && overview.snapshot) || {};
+  const memoryCounts = (overview && (overview.memory_counts || snapshot.memory_counts)) || {};
   const canWrite = !isArchived() && !isReadOnly();
-  const canManage = isAdmin();
-  // 待确认记忆可由项目负责人或提案 Agent 的所属自然人本人确认。
-  const canConfirmMemory = (m) => m.status === 'pending'
+  // 归档项目下所有写入口（含「维护概览」）隐藏，与后端 PROJECT_ARCHIVED 拒绝口径一致。
+  const canManage = !isArchived() && !isReadOnly() && isAdmin();
+  const canEditIntro = !isArchived() && !isReadOnly() && hasRole('requirement_admin');
+  // 待确认记忆可由项目负责人或提案 Agent 的所属自然人本人确认；归档项目下不可确认。
+  const canConfirmMemory = (m) => !isArchived() && m.status === 'pending'
     && (canManage || Boolean(m.owner && state.me && m.owner.member_id === state.me.member_id));
   const kinds = [['', '全部类型'], ['constraint', '约束'], ['rule', '规则'], ['lesson', '教训'], ['context', '背景']];
   const statuses = [['', '全部状态'], ['pending', '待确认'], ['active', '生效中'], ['superseded', '已被取代'], ['rejected', '已驳回']];
+  const readOnlyNotice = isArchived()
+    ? '<div class="notice section-gap">项目已归档：项目记忆为只读，新建、确认/驳回、维护概览与编辑介绍均已关闭。</div>'
+    : '';
 
-  $('#view').innerHTML = `
-    <div class="split">
-      <div class="card">
-        <div class="card-head">
-          <div><div class="card-title">项目进度概览</div><div class="card-sub">自动派生部分随迭代发布刷新；人工字段仅三项</div></div>
-          ${canManage ? '<button class="btn sm" id="overview-edit">维护概览</button>' : ''}
-        </div>
-        <div class="card-body" style="padding-top:6px">
-          ${overviewManualHtml(manual)}
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><div class="card-title">自动派生快照</div><div class="card-sub">随记忆一同下发给 Agent，迭代完成后重新读取</div></div></div>
-        <div class="card-body">${overviewSnapshotHtml(snapshot)}</div>
-      </div>
-    </div>
-
-    <div class="card section-gap">
+  let body = '';
+  if (active === 'entries') {
+    body = `
+    <div class="card">
       <div class="card-head">
         <div><div class="card-title">记忆条目</div><div class="card-sub">共 ${data.total || 0} 条 · 生效 ${counts.active || 0} · 待确认 ${counts.pending || 0} · 已被取代 ${counts.superseded || 0} · 已驳回 ${counts.rejected || 0}</div></div>
         ${canWrite ? '<button class="btn sm primary" id="memory-new">新建记忆</button>' : ''}
@@ -3359,7 +3645,7 @@ async function viewMemory() {
             <select id="memory-kind" style="width:auto">${kinds.map(([value, label]) => `<option value="${value}" ${memoryFilter.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
             <select id="memory-status" style="width:auto">${statuses.map(([value, label]) => `<option value="${value}" ${memoryFilter.status === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
           </div>
-          <div class="hint">接取迭代时最多下发 50 条生效记忆，按标签相关度与新旧截断</div>
+          <div class="hint">项目介绍当前版与历史版本不计入此列表与计数；接取迭代时最多下发 50 条生效记忆</div>
         </div>
       </div>
       <div class="table-wrap"><table>
@@ -3383,27 +3669,118 @@ async function viewMemory() {
       </table></div>
       ${pagerHtml('memories', data)}
     </div>`;
+  } else if (active === 'overview') {
+    body = `
+    <div class="split">
+      <div class="card">
+        <div class="card-head">
+          <div><div class="card-title">项目进度概览</div><div class="card-sub">自动派生部分随迭代发布刷新；人工字段仅三项</div></div>
+          <div class="btn-row">
+            <button class="btn sm ghost" id="overview-refresh">刷新快照</button>
+            ${canManage ? '<button class="btn sm" id="overview-edit">维护概览</button>' : ''}
+          </div>
+        </div>
+        <div class="card-body" style="padding-top:6px">
+          ${overviewManualHtml(manual)}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><div class="card-title">自动派生快照</div><div class="card-sub">随记忆一同下发给 Agent，进入本 tab 或手动刷新时重新读取</div></div></div>
+        <div class="card-body">
+          ${overviewSnapshotHtml(snapshot)}
+          <div class="cell-sub" style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+            记忆计数（已排除项目介绍当前版与全部历史版本）：生效 ${memoryCounts.active || 0} · 待确认 ${memoryCounts.pending || 0} · 已被取代 ${memoryCounts.superseded || 0} · 已驳回 ${memoryCounts.rejected || 0}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  } else {
+    body = `
+    <div class="card">
+      <div class="card-head">
+        <div><div class="card-title">项目介绍</div><div class="card-sub">覆盖项目背景、用途与主要功能、技术栈、关键约定与边界；新 Agent 可通过 C6 GET_INTRO 获取</div></div>
+        ${canEditIntro ? '<button class="btn sm" id="intro-edit">编辑介绍</button>' : ''}
+      </div>
+      <div class="card-body">
+        ${intro.intro
+          ? `<div style="white-space:pre-wrap;line-height:1.7">${esc(intro.intro.content)}</div>
+             <div class="cell-sub" style="margin-top:6px">最近更新：${esc((intro.intro.author && intro.intro.author.name) || '—')} · ${fmtTime(intro.intro.updated_at)}${(intro.history || []).length > 1 ? ` · 历史 ${intro.history.length} 个版本` : ''}</div>`
+          : empty('尚未填写项目介绍', '负责人或需求管理员可补充，新 Agent 接入时会优先读取。')}
+        ${(intro.history || []).length > 1 ? `<details class="config-details" style="margin-top:8px"><summary>查看历史版本（${intro.history.length}）</summary>
+          ${intro.history.map((v) => `<div style="padding:8px 0;border-top:1px solid var(--line)"><div class="cell-sub">${esc(v.memory_no)} · ${esc(v.status_label)} · ${fmtTime(v.updated_at)}</div><div style="white-space:pre-wrap">${esc(v.content)}</div></div>`).join('')}
+        </details>` : ''}
+      </div>
+    </div>`;
+  }
 
-  bindPager('memories', data, (page) => {
-    memoryFilter.page = page;
-    viewMemory().catch((err) => errorToast(err));
+  $('#view').innerHTML = `${subtabsHtml(MEMORY_TABS, active, { ariaLabel: '项目记忆子页面' })}${readOnlyNotice}${body}`;
+  bindSubtabs('memory', MEMORY_TABS, active);
+
+  if (active === 'entries') {
+    bindPager('memories', data, (page) => {
+      memoryFilter.page = page;
+      viewMemory('entries').catch((err) => errorToast(err));
+    });
+    $('#memory-kind').addEventListener('change', (event) => {
+      memoryFilter.kind = event.target.value;
+      memoryFilter.page = 1;
+      viewMemory('entries').catch((err) => errorToast(err));
+    });
+    $('#memory-status').addEventListener('change', (event) => {
+      memoryFilter.status = event.target.value;
+      memoryFilter.page = 1;
+      viewMemory('entries').catch((err) => errorToast(err));
+    });
+    const newBtn = $('#memory-new');
+    if (newBtn) newBtn.addEventListener('click', () => openMemoryModal());
+    $$('[data-memory-confirm]').forEach((el) => el.addEventListener('click', () => confirmMemory(el.dataset.memoryConfirm)));
+    $$('[data-memory-reject]').forEach((el) => el.addEventListener('click', () => openRejectMemory(el.dataset.memoryReject)));
+  } else if (active === 'overview') {
+    const refreshBtn = $('#overview-refresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', () => viewMemory('overview').catch((err) => errorToast(err)));
+    const editBtn = $('#overview-edit');
+    if (editBtn) editBtn.addEventListener('click', () => openOverviewModal(manual));
+  } else {
+    const introBtn = $('#intro-edit');
+    if (introBtn) introBtn.addEventListener('click', () => openIntroModal(intro.intro));
+  }
+}
+
+function openIntroModal(current) {
+  openModal({
+    title: '编辑项目介绍',
+    sub: '建议覆盖项目背景、用途与主要功能、技术栈、关键约定与边界；保存后保留历史版本',
+    wide: true,
+    body: `<div class="form">
+      <div class="form-row"><label>项目介绍<span class="req">*</span></label>
+        <textarea id="intro-text" class="mono" style="min-height:260px" maxlength="4000" placeholder="项目背景：…&#10;用途与主要功能：…&#10;技术栈：…&#10;关键约定与边界：…">${esc((current && current.content) || '')}</textarea>
+        <div class="form-help">最多 4000 字；变更写入审计并保留历史版本，新 Agent 接入时通过 C6 GET_INTRO 读取。</div>
+      </div>
+      <div class="form-row"><label>变更说明（可选）</label><input id="intro-note" type="text" placeholder="例如：补充技术栈与边界约定"></div>
+      <div class="form-error" id="intro-error" style="display:none"></div>
+    </div>`,
+    footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="intro-save">保存介绍</button>',
+    onMount: (root) => {
+      $('#intro-save', root).addEventListener('click', async () => {
+        const content = $('#intro-text', root).value.trim();
+        const note = $('#intro-note', root).value.trim();
+        const errorBox = $('#intro-error', root);
+        errorBox.style.display = 'none';
+        if (!content) return toast('项目介绍正文不能为空', 'error');
+        try {
+          await api(`/api/projects/${encodeURIComponent(state.projectKey)}/intro`, {
+            method: 'PUT', body: { content, note },
+          });
+          closeModal();
+          toast('项目介绍已保存，并保留历史版本', 'success');
+          await refreshAfterWrite();
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.style.display = 'block';
+        }
+      });
+    },
   });
-  $('#memory-kind').addEventListener('change', (event) => {
-    memoryFilter.kind = event.target.value;
-    memoryFilter.page = 1;
-    viewMemory().catch((err) => errorToast(err));
-  });
-  $('#memory-status').addEventListener('change', (event) => {
-    memoryFilter.status = event.target.value;
-    memoryFilter.page = 1;
-    viewMemory().catch((err) => errorToast(err));
-  });
-  const newBtn = $('#memory-new');
-  if (newBtn) newBtn.addEventListener('click', () => openMemoryModal());
-  const editBtn = $('#overview-edit');
-  if (editBtn) editBtn.addEventListener('click', () => openOverviewModal(manual));
-  $$('[data-memory-confirm]').forEach((el) => el.addEventListener('click', () => confirmMemory(el.dataset.memoryConfirm)));
-  $$('[data-memory-reject]').forEach((el) => el.addEventListener('click', () => openRejectMemory(el.dataset.memoryReject)));
 }
 
 function openMemoryModal() {
@@ -3525,8 +3902,6 @@ function openOverviewModal(manual) {
 
 /* ============================== Agent 接入 ============================== */
 
-let agentGuideTab = 'onboarding';
-
 /* 接入教程按「获取凭证 → 选择方式 → 验证」三步渲染；
    第二步的两种方式来自 Markdown 的并列小节，页面只展开当前选中的一项。 */
 function splitOnboardingDoc(markdown) {
@@ -3581,66 +3956,110 @@ function renderOnboardingGuide(markdown) {
   return { html, bind };
 }
 
-async function viewAgentGuide() {
-  setPage('使用手册', '接入教程、使用教程与故障排查');
+const MANUAL_TABS = [
+  { key: 'onboarding', label: '接入教程' },
+  { key: 'usage', label: '使用教程' },
+  { key: 'commands', label: '命令清单' },
+  { key: 'troubleshooting', label: '故障排除' },
+];
+
+/* 操作手册：接入教程 → 使用教程 → 命令清单 → 故障排除 四个子 tab（0083）。
+   接入教程为独立 tab、内容完整可访问，不折叠进使用教程；命令清单固定在使用教程与故障排除之间。
+   共用 0089 的左上角子 tab 样式与交互；旧 #/commands 与旧锚点由路由重定向到命令清单 tab。 */
+async function viewManual(tab = 'usage', anchor = '') {
+  const allowed = MANUAL_TABS.map((item) => item.key);
+  if (!ensureSubtab('manual', tab, allowed, 'usage')) return;
+  const active = allowed.includes(tab) ? tab : 'usage';
   const data = await api('/api/agent-guide');
   const pages = data.pages || [];
   const local = data.local || {};
   const remote = data.remote || {};
-  if (!pages.length) {
-    $('#view').innerHTML = `<div class="card"><div class="card-body">${empty('文档缺失', '请检查 docs 目录下的三份 Agent 文档。')}</div></div>`;
+  const usagePage = pages.find((page) => page.id === 'usage');
+  const onboardingPage = pages.find((page) => page.id === 'onboarding');
+  const troublePage = pages.find((page) => page.id === 'troubleshooting');
+  const commandsPage = data.commands;
+  const current = active === 'onboarding'
+    ? onboardingPage
+    : active === 'usage' ? usagePage : active === 'commands' ? commandsPage : troublePage;
+  const pageTitle = active === 'troubleshooting' ? '故障排除' : (current && current.title) || '';
+  setPage('操作手册', '接入教程、使用教程、命令清单与故障排除');
+  if (!current || !String(current.markdown || '').trim()) {
+    $('#view').innerHTML = `${subtabsHtml(MANUAL_TABS, active, { ariaLabel: '操作手册子页面' })}
+      <div class="card"><div class="card-body">${empty('文档缺失', '请检查 docs 目录下的 Agent 文档。')}</div></div>`;
+    bindSubtabs('manual', MANUAL_TABS, active);
     return;
   }
-  if (!pages.some((p) => p.id === agentGuideTab)) agentGuideTab = pages[0].id;
+  const subtitle = active === 'commands'
+    ? `只读 · C1–C19 命令速查 · 文档版本 v${esc(data.doc_version || '—')}`
+    : `${esc(current.subtitle || '')} · 文档版本 v${esc(data.doc_version || '—')}`;
+  // 接入教程作为独立 tab：保留下载入口与分步引导，不复用使用教程的折叠块。
+  const onboardingDownloads = active === 'onboarding'
+    ? `<div class="btn-row" style="margin-bottom:14px">
+         <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
+         <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包</a>
+         <a class="btn sm" href="${esc(local.server_download_path || '')}">下载 server.py</a>
+       </div>` : '';
+  const bodyHtml = active === 'onboarding' ? '<div id="manual-onboarding"></div>' : '<div class="md" id="manual-md"></div>';
   $('#view').innerHTML = `
+    ${subtabsHtml(MANUAL_TABS, active, { ariaLabel: '操作手册子页面' })}
     <div class="card">
       <div class="card-head">
-        <div><div class="card-title">Agent 接入</div><div class="card-sub">统一入口 · 三页各自独立，可单独下载 Markdown · 文档版本 v${esc(data.doc_version || '—')}</div></div>
-        <div class="tabs" id="guide-tabs">${pages.map((p) => `<button data-tab="${esc(p.id)}" class="${p.id === agentGuideTab ? 'active' : ''}">${esc(p.title)}</button>`).join('')}</div>
+        <div><div class="card-title">${esc(pageTitle)}</div><div class="card-sub">${subtitle}</div></div>
+        <div class="btn-row">
+          <button class="btn sm" id="manual-copy">复制 Markdown</button>
+          <a class="btn sm" href="${esc(current.download_path)}">下载 .md</a>
+        </div>
       </div>
       <div class="card-body">
-        <div class="guide-head">
-          <div><div class="guide-title" id="guide-title"></div><div class="hint" id="guide-sub"></div></div>
-          <div class="btn-row" id="guide-actions"></div>
-        </div>
-        <div id="guide-md"></div>
+        ${onboardingDownloads}
+        ${bodyHtml}
       </div>
     </div>`;
-
-  const paint = () => {
-    const page = pages.find((p) => p.id === agentGuideTab) || pages[0];
-    agentGuideTab = page.id;
-    $$('#guide-tabs button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === page.id));
-    $('#guide-title').textContent = page.title;
-    $('#guide-sub').textContent = page.subtitle || '';
-    $('#guide-actions').innerHTML = `
-      ${page.id === 'onboarding' ? `
-        <a class="btn sm primary" href="${esc(remote.template_path || data.mcp_template_path)}">下载远程模板</a>
-        <a class="btn sm" href="${esc(local.package_path || '')}">下载本地包</a>
-        <a class="btn sm" href="${esc(local.server_download_path || '')}">下载 server.py</a>` : ''}
-      <button class="btn sm" id="guide-copy">复制 Markdown</button>
-      <a class="btn sm" href="${esc(page.download_path)}">下载 .md</a>`;
-    if (page.id === 'onboarding') {
-      const rendered = renderOnboardingGuide(page.markdown || '');
-      $('#guide-md').innerHTML = rendered.html;
-      if (rendered.bind) rendered.bind(document);
-    } else {
-      $('#guide-md').innerHTML = `<div class="md">${renderMarkdown(page.markdown || '')}</div>`;
+  bindSubtabs('manual', MANUAL_TABS, active);
+  if (active === 'onboarding') {
+    const holder = $('#manual-onboarding');
+    const rendered = renderOnboardingGuide(current.markdown || '');
+    holder.innerHTML = rendered.html;
+    if (rendered.bind) rendered.bind(document);
+  } else {
+    const body = $('#manual-md');
+    body.innerHTML = renderMarkdown(current.markdown);
+    const headings = $$('h1, h2, h3', body);
+    if (active === 'commands') {
+      headings.forEach((heading) => {
+        const text = heading.textContent.trim();
+        heading.id = `cmd-${text}`;
+        if (!/^H[23]$/.test(heading.tagName)) return;
+        // 空章节：标题后到下一个标题之间没有任何内容时，显示「暂无命令」而不是空表格/孤立标题。
+        let node = heading.nextElementSibling;
+        let hasContent = false;
+        while (node && !/^H[123]$/.test(node.tagName)) {
+          if (node.textContent.trim() || node.querySelector('table, li, code')) hasContent = true;
+          node = node.nextElementSibling;
+        }
+        if (!hasContent) {
+          const hint = document.createElement('p');
+          hint.className = 'hint';
+          hint.textContent = '暂无命令';
+          heading.after(hint);
+        }
+      });
     }
-    $('#guide-copy').addEventListener('click', () => {
-      navigator.clipboard.writeText(page.markdown || '')
-        .then(() => toast(`${page.title} Markdown 已复制，可直接发给 Agent`, 'success'))
-        .catch(() => toast('复制失败', 'error'));
-    });
-  };
-
-  $$('#guide-tabs button').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      agentGuideTab = btn.dataset.tab;
-      paint();
-    });
+    if (active === 'commands' && anchor) {
+      const normalize = (value) => String(value || '').replace(/[（）()、，,。;；#/\s]/g, '').toLowerCase();
+      const target = normalize(anchor);
+      const hit = headings.find((heading) => {
+        const text = normalize(heading.textContent);
+        return text && (text.includes(target) || target.includes(text));
+      });
+      if (hit) hit.scrollIntoView({ block: 'start' });
+    }
+  }
+  $('#manual-copy').addEventListener('click', () => {
+    navigator.clipboard.writeText(current.markdown || '')
+      .then(() => toast(`${pageTitle} Markdown 已复制，可直接发给 Agent`, 'success'))
+      .catch(() => toast('复制失败', 'error'));
   });
-  paint();
 }
 
 async function openCreateProject() {
@@ -3773,24 +4192,47 @@ function confirmProjectStatus(kind, projectName) {
   });
 }
 
-async function viewSettings(section = 'config') {
+async function viewSettings(section = 'config', memberTab = 'natural') {
   setPage(section === 'members' ? '成员管理' : '项目配置',
-    section === 'members' ? '自然人成员、Agent 凭据与进出历史' : '基础配置、公开反馈、操作日志与危险操作分区查看');
+    section === 'members' ? '自然人成员、Agent 成员与进出历史' : '基础配置、公开反馈、操作日志与危险操作分区查看');
   if (projectLogState.projectKey !== state.projectKey) {
     Object.assign(projectLogState, { page: 1, start: '', end: '', projectKey: state.projectKey });
     settingsMemberFilter.page = 1;
     memberExitFilter.page = 1;
   }
   const admin = isAdmin() && !isArchived();
+  const memberTabs = [{ key: 'natural', label: '自然人成员' }, { key: 'agent', label: 'Agent 成员' }];
+  if (admin) memberTabs.push({ key: 'history', label: '历史成员' });
+  const allowedMemberTabs = memberTabs.map((item) => item.key);
+  // 历史成员 tab 仅项目负责人可见；未知或无权 hash 回退到有权限的 tab。
+  if (section === 'members' && memberTab && !allowedMemberTabs.includes(memberTab)) {
+    location.replace('#/members/natural');
+    return;
+  }
+  const activeMemberTab = allowedMemberTabs.includes(memberTab) ? memberTab : 'natural';
+  const isMembersPage = section === 'members';
+  const memberKind = activeMemberTab === 'agent' ? 'agent' : 'human';
+  // 按 tab 只取所需数据：历史成员 tab 不请求成员列表；无权限时也不请求历史成员接口；
+  // Agent 执行中的迭代仅在 Agent 成员 tab 请求；自然人 / Agent 两个 tab 各取各的类型。
+  if (isMembersPage && settingsMemberFilter.kind !== memberKind) {
+    settingsMemberFilter.kind = memberKind;
+    settingsMemberFilter.page = 1;
+  }
+  const emptyPage = { items: [], total: 0, page: 1, page_size: 20, pages: 1 };
   const [projects, archivedProjects, memberData, audit, agentExec, memberExitData] = await Promise.all([
     api('/api/projects'),
     api('/api/projects?archived=1'),
-    api(`/api/projects/${encodeURIComponent(state.projectKey)}/members?page=${settingsMemberFilter.page}&page_size=${settingsMemberFilter.size}`),
+    (!isMembersPage || activeMemberTab !== 'history')
+      ? api(`/api/projects/${encodeURIComponent(state.projectKey)}/members?kind=${memberKind}&page=${settingsMemberFilter.page}&page_size=${settingsMemberFilter.size}`)
+      : Promise.resolve(emptyPage),
     api(`/api/projects/${encodeURIComponent(state.projectKey)}/audit?${logQuery(projectLogState)}`),
-    api(`/api/projects/${encodeURIComponent(state.projectKey)}/agent-executions`).catch(() => ({ agents: [] })),
-    admin ? api(`/api/projects/${encodeURIComponent(state.projectKey)}/member-exits?page=${memberExitFilter.page}&page_size=${memberExitFilter.size}`)
-      .catch(() => ({ items: [], total: 0, page: 1, page_size: 20, pages: 1 }))
-      : Promise.resolve({ items: [], total: 0, page: 1, page_size: 20, pages: 1 }),
+    (isMembersPage && activeMemberTab === 'agent')
+      ? api(`/api/projects/${encodeURIComponent(state.projectKey)}/agent-executions`).catch(() => ({ agents: [] }))
+      : Promise.resolve({ agents: [] }),
+    (isMembersPage && activeMemberTab === 'history' && admin)
+      ? api(`/api/projects/${encodeURIComponent(state.projectKey)}/member-exits?page=${memberExitFilter.page}&page_size=${memberExitFilter.size}`)
+        .catch(() => emptyPage)
+      : Promise.resolve(emptyPage),
   ]);
   projectLogState.items = audit.items;
   projectLogState.total = audit.total;
@@ -3817,6 +4259,7 @@ async function viewSettings(section = 'config') {
     ? settingsTabState.config : 'basic';
 
   $('#view').innerHTML = `
+    ${section === 'members' ? subtabsHtml(memberTabs, activeMemberTab, { ariaLabel: '成员管理子页面' }) : ''}
     <div class="tabs" id="settings-tabs" data-sec="config" style="margin-bottom:14px">
       ${settingsTabs.map(([key, label]) => `<button type="button" data-settings-tab="${key}" class="${key === activeSettingsTab ? 'active' : ''}">${label}</button>`).join('')}
     </div>
@@ -3866,7 +4309,7 @@ async function viewSettings(section = 'config') {
           <div class="form-row"><label>Agent 自主转正</label><select id="st-agent-promote">
             <option value="1" ${project.allow_agent_feedback_promote ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_agent_feedback_promote ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C17 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。</div></div>
+          </select><div class="hint">默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C16 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。</div></div>
           <div class="form-row"><label>Agent 代修正发布版本</label><select id="st-release-version-fix-proxy">
             <option value="1" ${project.allow_release_version_fix_proxy ? 'selected' : ''}>允许</option>
             <option value="0" ${project.allow_release_version_fix_proxy ? '' : 'selected'}>不允许</option>
@@ -3895,14 +4338,14 @@ async function viewSettings(section = 'config') {
       </div>
     </div>
 
-    ${noRoleMembers.length ? `<div class="card section-gap" data-sec="members">
+    ${noRoleMembers.length ? `<div class="card section-gap" data-sec="members" data-memsec="natural">
       <div class="card-body">
         <div class="notice warn">有 ${noRoleMembers.length} 名成员还没有功能角色，无法提交需求/BUG；反馈仍可提交。${noRoleMembers.length ? `<div class="hint" style="margin-top:6px">${noRoleMembers.map((m) => esc(m.name)).join('、')}</div>` : ''}</div>
         ${admin ? '<div class="btn-row" style="margin-top:10px"><button class="btn primary" id="bulk-assign-contributor">批量分配「提交者」</button></div>' : ''}
       </div>
     </div>` : ''}
 
-    <div class="card section-gap" data-sec="members">
+    <div class="card section-gap" data-sec="members" data-memsec="natural">
       <div class="card-head"><div><div class="card-title">自然人成员</div><div class="card-sub">成员由系统管理员派遣；项目角色由负责人分配</div></div>
         <div class="hint">${isSystemAdmin() ? '可在系统管理 → 项目管理中派遣或移出成员' : '如需增删成员，请联系系统管理员'}</div>
       </div>
@@ -3931,12 +4374,13 @@ async function viewSettings(section = 'config') {
           </tr>`;
         }).join('') : `<tr><td colspan="5">${empty('还没有自然人成员', '由系统管理员在项目管理中派遣账号。')}</td></tr>`}</tbody>
       </table></div>
+      ${activeMemberTab === 'natural' ? pagerHtml('settings-members', memberData) : ''}
     </div>
 
-    <div class="card section-gap" data-sec="members">
+    <div class="card section-gap" data-sec="members" data-memsec="agent">
       <div class="card-head"><div><div class="card-title">Agent 成员</div><div class="card-sub">每个 Agent 独立身份与凭证；由所属自然人自行签发与管理</div></div>
         <div class="btn-row">
-          <a class="btn sm ghost" href="#/agent-guide">使用手册</a>
+          <a class="btn sm ghost" href="#/manual/usage">操作手册</a>
           ${agentSelfManage() ? '<button class="btn sm primary" id="add-agent">签发 Agent 凭据</button>' : ''}
         </div>
       </div>
@@ -3951,10 +4395,10 @@ async function viewSettings(section = 'config') {
           <td class="nowrap">${m.owner_member_id && state.me && m.owner_member_id === state.me.member_id && !isArchived() ? `<button class="btn sm ghost" data-rotate="${m.member_id}">轮换密钥</button><button class="btn sm ghost" data-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button><button class="btn sm ghost" data-agent-grant="${m.member_id}">授权</button>` : '<span class="hint">仅所属自然人可管理</span>'}</td>
         </tr>`).join('') : `<tr><td colspan="6">${empty('还没有 Agent 成员', '签发后把 token 填入 MCP 客户端配置。')}</td></tr>`}</tbody>
       </table></div>
-      ${pagerHtml('settings-members', memberData)}
+      ${activeMemberTab === 'agent' ? pagerHtml('settings-members', memberData) : ''}
     </div>
 
-    <div class="card section-gap" data-sec="members">
+    <div class="card section-gap" data-sec="members" data-memsec="agent">
       <div class="card-head"><div><div class="card-title">Agent 执行中的迭代</div><div class="card-sub">${agentExec.can_view_all ? '项目负责人可查看全部 Agent' : '仅显示你名下 Agent'} · 执行主理记录到具体 Agent 与所属人</div></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>Agent</th><th>负责人</th><th>正在执行</th><th>迭代</th></tr></thead>
@@ -3967,7 +4411,7 @@ async function viewSettings(section = 'config') {
       </table></div>
     </div>
 
-    ${admin ? `<div class="card section-gap" data-sec="members">
+    ${admin ? `<div class="card section-gap" data-sec="members" data-memsec="history">
       <div class="card-head"><div><div class="card-title">历史成员</div><div class="card-sub">一次「进入 → 退出」记一条；重新加入后再退出另记一条，停用不算退出</div></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>姓名</th><th>角色</th><th>名下 Agent</th><th>受影响迭代</th><th>进入</th><th>退出</th><th>方式 / 操作人</th></tr></thead>
@@ -4013,6 +4457,12 @@ async function viewSettings(section = 'config') {
   $$('[data-sec]').forEach((el) => {
     if (el.dataset.sec !== section) el.style.display = 'none';
   });
+  if (section === 'members') {
+    $$('[data-memsec]').forEach((el) => {
+      if (el.dataset.memsec !== activeMemberTab) el.style.display = 'none';
+    });
+    bindSubtabs('members', memberTabs, activeMemberTab);
+  }
   if (section === 'config') {
     const showSettingsTab = (tab) => $$('[data-settings-sec]').forEach((el) => {
       el.style.display = el.dataset.settingsSec === tab ? '' : 'none';
@@ -4027,11 +4477,11 @@ async function viewSettings(section = 'config') {
   bindLogControls('project');
   bindPager('settings-members', memberData, (page) => {
     settingsMemberFilter.page = page;
-    viewSettings(section).catch(errorToast);
+    viewSettings(section, activeMemberTab).catch(errorToast);
   });
   bindPager('member-exits', memberExitData, (page) => {
     memberExitFilter.page = page;
-    viewSettings(section).catch(errorToast);
+    viewSettings(section, activeMemberTab).catch(errorToast);
   });
   $('#copy-feedback-url').addEventListener('click', () => {
     navigator.clipboard.writeText(feedbackUrl).then(() => toast('反馈入口已复制', 'success')).catch(() => toast('复制失败', 'error'));
@@ -4174,7 +4624,7 @@ function openMemberRolesModal(member) {
       <div class="form-row"><label>登录账号</label><div class="mono">${esc(member.account_username || '—')}</div></div>
       ${(member.roles || []).includes('project_admin') ? `<div class="notice"><strong>项目负责人</strong>（身份固定）：${esc(ROLE_HINTS.project_admin)}</div>` : ''}
       <div class="form-row"><label>项目角色</label><div class="role-option-list">${roleCheckboxes('mr', selected)}</div>
-        <div class="hint">不勾选任何功能角色即为只读：仅可查看，不能提交需求/BUG；反馈仍可提交。「提交者」可提交反馈与需求/BUG，并编辑自己创建的内容。</div></div>
+        <div class="hint">不勾选任何功能角色即为只读：仅可查看，不能提交需求/BUG；反馈仍可提交。任意功能角色（含执行成员、评审人、需求管理员）都可提交需求/BUG；「提交者」只是进入功能角色集合的入口，无专属校验。</div></div>
       <div class="form-error" id="mr-error" style="display:none"></div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="mr-save">保存角色</button>',
@@ -4243,7 +4693,7 @@ function openAddAgent() {
           ? owned.map((r) => roleOption('ag', r, ROLE_LABELS[r] || r, r === 'executor' ? ['executor'] : [])).join('')
           : '<div class="hint">你当前没有可授予的项目角色。</div>'
       }</div><div class="hint">只能授予你自己当前拥有的角色；Agent 的实际权限 = 已授予角色与你当前角色的交集。</div></div>
-      <div class="notice">C1/C2 需要成员身份；C3/C4/C5/C6 需要执行成员角色；C11 有效成员 Agent 即可（不检查功能角色）；C12 需 Agent 与所属自然人均具备功能角色（含提交者）；C13 需功能角色且只能改自己创建的内容；C14 查询本人未读通知。负责人失权时 Agent 同步收敛。</div>
+      <div class="notice">C1 池评估需成员身份（Agent + 非只读）；C2/C3/C4/C5 需要执行成员或负责人角色；C10 有效成员 Agent 即可（不检查功能角色）；C11 需 Agent 与所属自然人均具备功能角色（含提交者）；C12 需功能角色且只能改自己创建的内容；C13 查询本人未读通知。负责人可把 project_admin 授予名下 Agent，但仍受角色交集约束；重置迭代、换执行主理、项目设置、成员角色分配、启停成员、历史成员查看等负责人专属管理动作一律要求自然人本人操作。</div>
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ag-save">签发</button>',
     onMount: (root) => {
@@ -4760,6 +5210,10 @@ async function viewSystem(tab = 'accounts') {
   state.systemProjects = projectData.items || [];
   const projects = projectData.items || [];
   const tabs = [['accounts', '账号管理'], ['projects', '项目管理'], ['org', '组织架构'], ['migration', '迁移报告'], ['audit', '系统日志']];
+  if (tab && !tabs.some(([key]) => key === tab)) {
+    location.replace('#/system/accounts');
+    return;
+  }
   const activeTab = tabs.some(([key]) => key === tab) ? tab : 'accounts';
   setPage(activeTab === 'audit' ? '系统日志' : '系统管理',
     activeTab === 'audit' ? '系统级操作记录，按时间倒序展示，可筛选与翻页' : '系统级权限只管人事与项目分配，不参与项目内角色与内容');
@@ -4769,18 +5223,16 @@ async function viewSystem(tab = 'accounts') {
         : activeTab === 'projects' ? systemProjectsHtml(projectData, missingData)
           : systemAccountsHtml(accountData, orgs);
 
+  const tabItems = tabs.map(([key, label]) => ({ key, label }));
   $('#view').innerHTML = `
+    ${subtabsHtml(tabItems, activeTab, { ariaLabel: '系统管理子页面' })}
     <div class="card">
       <div class="card-head">
         <div><div class="card-title">系统管理</div><div class="card-sub">${isSuperAdmin() ? '超级管理员' : '子管理员'} · 账号全局唯一，可加入多个项目</div></div>
-        <div class="btn-row">${tabs.map(([key, label]) => `<button class="btn sm ${key === activeTab ? 'primary' : 'ghost'}" data-sys-tab="${key}">${label}</button>`).join('')}</div>
       </div>
       <div class="card-body">${body}</div>
     </div>`;
-
-  $$('[data-sys-tab]').forEach((btn) => btn.addEventListener('click', () => {
-    location.hash = `#/system/${btn.dataset.sysTab}`;
-  }));
+  bindSubtabs('system', tabItems, activeTab);
   if (activeTab === 'audit') bindLogControls('system');
 
   if (activeTab === 'accounts') {
