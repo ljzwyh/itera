@@ -68,6 +68,25 @@ def reject_memory(memory_no: str, payload: dict | None = None,
     return _ok(memory.reject(conn, principal, row, str((payload or {}).get("reason") or "")))
 
 
+@router.get("/api/projects/{project_key}/intro")
+def get_project_intro(project_key: str, principal: Principal = Depends(current_principal),
+                      conn: sqlite3.Connection = Depends(get_db)):
+    """项目介绍：任何项目成员可读；返回生效版本与历史版本。"""
+    require_project(principal, project_key)
+    return _ok(memory.intro_payload(conn, principal.project_id))
+
+
+@router.put("/api/projects/{project_key}/intro")
+def update_project_intro(project_key: str, payload: dict,
+                         principal: Principal = Depends(current_principal),
+                         conn: sqlite3.Connection = Depends(get_db)):
+    """编辑项目介绍：负责人或需求管理员本人操作；历史版本与审计自动保留。"""
+    require_project(principal, project_key)
+    require_human(principal)
+    result = memory.set_project_intro(conn, principal, payload.get("content"), payload.get("note"))
+    return _ok({**result, "history": memory.intro_payload(conn, principal.project_id)["history"]})
+
+
 @router.get("/api/projects/{project_key}/progress-overview")
 def get_progress_overview(project_key: str, principal: Principal = Depends(current_principal),
                           conn: sqlite3.Connection = Depends(get_db)):

@@ -177,6 +177,10 @@ MEMORY_KIND_LABELS = {
     "lesson": "教训",
     "context": "背景",
 }
+# 项目介绍：项目记忆中的单例背景条目，用固定标签识别，便于新 Agent 快速建立项目认知。
+PROJECT_INTRO_KIND = "context"
+PROJECT_INTRO_TAG = "项目介绍"
+PROJECT_INTRO_MAX_CHARS = 4000
 # 教训与背景由 Agent 提交后立即生效；约束与规则需负责人确认。
 MEMORY_AUTO_ACTIVE_KINDS = ("lesson", "context")
 

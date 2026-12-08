@@ -15,6 +15,10 @@ from ..constants import (
     MEMORY_REVIEW_STATUS_LABELS,
     MEMORY_STATUS_LABELS,
     OPEN_ITERATION_STATUSES,
+    PROJECT_INTRO_MAX_CHARS,
+    PROJECT_INTRO_TAG,
+    ROLE_ADMIN,
+    ROLE_REQUIREMENT_ADMIN,
     STAGE_LABELS,
     SUBJECT_TYPE_LABELS,
     ITERATION_STATUS_LABELS,
@@ -187,7 +191,7 @@ def _apply_supersede(conn: sqlite3.Connection, row: sqlite3.Row) -> str | None:
 
 
 def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
-    """C7 / 界面共用入口：教训与背景立即生效，约束与规则进入待确认。"""
+    """C6 / 界面共用入口：教训与背景立即生效，约束与规则进入待确认。"""
     kind = (payload.get("kind") or "").strip()
     if kind not in MEMORY_KINDS:
         raise ApiError("INVALID_MEMORY", "记忆类型只能是约束、规则、教训或背景", 400,
@@ -271,6 +275,101 @@ def propose(conn: sqlite3.Connection, principal, payload: dict) -> dict:
     }
 
 
+# ============================== 项目介绍（单例背景记忆） ==============================
+
+def _intro_rows(conn: sqlite3.Connection, project_id: int) -> list[sqlite3.Row]:
+    """项目介绍使用 context 类记忆 + 固定标签承载；按写入顺序返回，历史版本一并保留。"""
+    rows = conn.execute(
+        "SELECT * FROM project_memories WHERE project_id = ? AND kind = 'context' ORDER BY id",
+        (project_id,),
+    ).fetchall()
+    return [row for row in rows if PROJECT_INTRO_TAG in load_json(row["tags"], [])]
+
+
+def get_project_intro(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row | None:
+    for row in reversed(_intro_rows(conn, project_id)):
+        if row["status"] == "active":
+            return row
+    return None
+
+
+def _can_edit_intro(principal) -> bool:
+    from ..auth import is_read_only
+
+    if is_read_only(principal):
+        return False
+    # 负责人或需求管理员本人；Agent 需在这两个角色上与所属自然人取交集后具备权限。
+    return principal.has_authority(ROLE_ADMIN) or principal.has_authority(ROLE_REQUIREMENT_ADMIN)
+
+
+def intro_payload(conn: sqlite3.Connection, project_id: int) -> dict:
+    from ..auth import member_summary
+
+    current = get_project_intro(conn, project_id)
+    history = [
+        {
+            "memory_no": row["memory_no"],
+            "content": row["content"],
+            "status": row["status"],
+            "status_label": MEMORY_STATUS_LABELS.get(row["status"], row["status"]),
+            "author": member_summary(conn, row["author_member_id"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        for row in _intro_rows(conn, project_id)
+    ]
+    return {
+        "intro": memory_row(conn, current) if current else None,
+        "history": list(reversed(history)),
+        "has_content": bool(current),
+        "editable_roles": [ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN],
+    }
+
+
+def set_project_intro(conn: sqlite3.Connection, principal, content: str,
+                      note: str | None = None) -> dict:
+    """新增或编辑项目介绍：写入审计并保留历史版本；空内容与无权限编辑均拒绝。"""
+    text = str(content or "").strip()
+    if not text:
+        raise ApiError("INVALID_PROJECT_INTRO", "项目介绍正文不能为空", 400, {"field": "content"})
+    if len(text) > PROJECT_INTRO_MAX_CHARS:
+        raise ApiError("INVALID_PROJECT_INTRO", f"项目介绍不能超过 {PROJECT_INTRO_MAX_CHARS} 个字符", 400,
+                       {"field": "content", "max": PROJECT_INTRO_MAX_CHARS})
+    if not _can_edit_intro(principal):
+        raise ApiError("FORBIDDEN", "只有项目负责人或需求管理员可以编辑项目介绍", 403,
+                       {"required_role": [ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN]})
+    previous = get_project_intro(conn, principal.project_id)
+    project = conn.execute("SELECT * FROM projects WHERE id = ?", (principal.project_id,)).fetchone()
+    memory_no, seq = _memory_no(conn, principal.project_id, project["project_key"])
+    now = utcnow()
+    owner_member_id = principal.owner_member_id if principal.is_agent else None
+    identity = submit_identity(principal, "MCP" if principal.is_agent else "NATURAL_API")
+    conn.execute(
+        "INSERT INTO project_memories(project_id, memory_no, seq, kind, content, tags, source_iteration_id, "
+        "source_item_id, author_member_id, author_owner_member_id, submit_channel, subject_type, "
+        "subject_owner_member_id, status, supersedes_id, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?)",
+        (
+            principal.project_id, memory_no, seq, "context", text, dump_json([PROJECT_INTRO_TAG]),
+            None, None, principal.member_id, owner_member_id,
+            identity["channel"], identity["subject_type"], identity["subject_owner_member_id"],
+            int(previous["id"]) if previous else None, now, now,
+        ),
+    )
+    row = get_memory(conn, principal.project_id, memory_no)
+    superseded = _apply_supersede(conn, row) if previous else None
+    audit_create(
+        conn, principal.project_id, principal.member_id, "project_intro_update", "project_memory",
+        memory_no, identity,
+        extra={"previous": superseded, "chars": len(text), "note": (note or "").strip() or None},
+    )
+    return {
+        "memory": memory_row(conn, row),
+        "previous": superseded,
+        "history": intro_payload(conn, principal.project_id)["history"],
+    }
+
+
 def confirm(conn: sqlite3.Connection, principal, memory: sqlite3.Row, *,
             mode: str = "HUMAN", confirmed_by_member_id: int | None = None,
             agent_member_id: int | None = None, owner_member_id: int | None = None,
@@ -351,11 +450,30 @@ def reject(conn: sqlite3.Connection, principal, memory: sqlite3.Row, reason: str
     }
 
 
+def _intro_exclusion() -> tuple[str, str]:
+    """项目介绍（固定标签）不进入记忆条目列表、总数与状态计数；下发给 Agent 的生效记忆不受影响。"""
+    return "NOT (kind = 'context' AND tags LIKE ?)", f'%"{PROJECT_INTRO_TAG}"%'
+
+
+def memory_status_counts(conn: sqlite3.Connection, project_id: int) -> dict:
+    """记忆状态计数：与记忆条目列表使用同一排除口径，剔除项目介绍当前版与全部历史版本。"""
+    exclude_sql, exclude_value = _intro_exclusion()
+    counts = {key: 0 for key in MEMORY_STATUS_LABELS}
+    for row in conn.execute(
+        f"SELECT status, COUNT(*) AS n FROM project_memories WHERE project_id = ? AND {exclude_sql} "
+        "GROUP BY status",
+        (project_id, exclude_value),
+    ):
+        counts[row["status"]] = int(row["n"])
+    return counts
+
+
 def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = None,
                   status: str | None = None, page: int = 1,
                   page_size: int = 20) -> dict:
-    clauses = ["project_id = ?"]
-    values: list = [project_id]
+    exclude_sql, exclude_value = _intro_exclusion()
+    clauses = ["project_id = ?", exclude_sql]
+    values: list = [project_id, exclude_value]
     if kind:
         if kind not in MEMORY_KINDS:
             raise ApiError("INVALID_MEMORY_KIND", "记忆类型不合法", 400)
@@ -374,12 +492,7 @@ def list_memories(conn: sqlite3.Connection, project_id: int, kind: str | None = 
         "updated_at DESC, id DESC LIMIT ? OFFSET ?",
         (*values, size, (page - 1) * size),
     ).fetchall()
-    counts = {key: 0 for key in MEMORY_STATUS_LABELS}
-    for row in conn.execute(
-        "SELECT status, COUNT(*) AS n FROM project_memories WHERE project_id = ? GROUP BY status",
-        (project_id,),
-    ):
-        counts[row["status"]] = int(row["n"])
+    counts = memory_status_counts(conn, project_id)
     return {
         "items": [memory_row(conn, row) for row in rows],
         "counts": counts,
@@ -570,12 +683,12 @@ def build_completion_memory_review(conn: sqlite3.Connection, iteration: sqlite3.
     signals.append(f"现有生效记忆 {meta['active_total']} 条，待确认 {len(pending)} 条")
     instruction = (
         f"迭代 {iteration['iteration_no']} 的记忆评估随完成报告一并提交："
-        "提交 C4 SUBMIT_REPORT 时必须同时给出评估结论——"
+        "提交 C3 SUBMIT_REPORT 时必须同时给出评估结论——"
         "UPDATED 列出本轮新增或更新的记忆编号，或 SKIPPED 写明无需更新的理由。"
         "先读 basis 中现有生效记忆、待确认项与本轮条目/报告/评审线索；"
-        "新的教训(lesson)或背景(context)可直接 C7 PROPOSE 生效；"
+        "新的教训(lesson)或背景(context)可直接 C6 PROPOSE 生效；"
         "新的约束(constraint)或规则(rule)提案后，须请所属自然人在会话中明确确认，"
-        "再用 C7 CONFIRM 落库（owner_confirmed=true 且填写原话）；"
+        "再用 C6 CONFIRM 落库（owner_confirmed=true 且填写原话）；"
         "旧口径被替代时用 supersedes 取代，重复内容不要重复写入。"
     )
     return {
@@ -604,10 +717,10 @@ def build_completion_memory_review(conn: sqlite3.Connection, iteration: sqlite3.
         },
         "last_review": summary["last_review"],
         "next": {
-            "evaluate": (f"C7 action=EVALUATE iteration_no={iteration['iteration_no']} "
+            "evaluate": (f"C6 action=EVALUATE iteration_no={iteration['iteration_no']} "
                          "decision=UPDATED|SKIPPED reason=... memory_nos=[...]"),
-            "propose": "C7 action=PROPOSE kind=lesson|context|constraint|rule content=...",
-            "confirm": ("C7 action=CONFIRM memory_no=... owner_confirmed=true "
+            "propose": "C6 action=PROPOSE kind=lesson|context|constraint|rule content=...",
+            "confirm": ("C6 action=CONFIRM memory_no=... owner_confirmed=true "
                         "owner_confirmation_note=所属自然人原话"),
         },
     }
@@ -725,6 +838,8 @@ def refresh_overview(conn: sqlite3.Connection, project_id: int) -> dict:
         "recent_releases": releases,
         "backlog_count": int(backlog),
         "open_iteration_count": int(open_count),
+        # 概览内的记忆计数与记忆条目列表同一排除口径（剔除项目介绍当前版与全部历史版本）。
+        "memory_counts": memory_status_counts(conn, project_id),
         "generated_at": now,
     }
     conn.execute(
@@ -753,6 +868,7 @@ def overview_payload(conn: sqlite3.Connection, project_id: int) -> dict:
         },
         "snapshot": load_json(row["snapshot"], {}),
         "snapshot_at": row["snapshot_at"],
+        "memory_counts": memory_status_counts(conn, project_id),
     }
 
 
