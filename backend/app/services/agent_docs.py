@@ -31,7 +31,7 @@ AGENT_DOCS = (
         "id": "usage",
         "filename": "agent-usage.md",
         "title": "使用教程",
-        "subtitle": "C1–C21 命令、完整研发流程与图片取用",
+        "subtitle": "C1–C19 命令、完整研发流程与图片取用",
     },
     {
         "id": "troubleshooting",
@@ -39,7 +39,16 @@ AGENT_DOCS = (
         "title": "故障排查",
         "subtitle": "接入失败自查与拒绝码按场景归类",
     },
+    {
+        "id": "commands",
+        "filename": "agent-commands.md",
+        "title": "命令清单",
+        "subtitle": "C1–C19 命令速查、权限与开关口径",
+    },
 )
+
+# 使用手册页面只展示三份讲解型文档；命令清单作为独立子页单独提供。
+GUIDE_PAGE_IDS = ("onboarding", "usage", "troubleshooting")
 
 
 def _sha256(blob: bytes) -> str:
@@ -153,7 +162,12 @@ def doc_page(doc_id: str, with_markdown: bool = True) -> dict:
 
 
 def all_pages() -> list[dict]:
-    return [doc_page(entry["id"]) for entry in AGENT_DOCS]
+    """使用手册三页；命令清单独立成页，由 command_page() 提供。"""
+    return [doc_page(doc_id) for doc_id in GUIDE_PAGE_IDS]
+
+
+def command_page(with_markdown: bool = True) -> dict:
+    return doc_page("commands", with_markdown=with_markdown)
 
 
 def select_sections(markdown: str, keywords: tuple[str, ...]) -> str:

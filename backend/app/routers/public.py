@@ -35,6 +35,7 @@ def agent_guide():
         "filename": onboarding["filename"],
         "download_path": onboarding["download_path"],
         "pages": pages,
+        "commands": agent_docs.command_page(),
         "doc_version": agent_docs.AGENT_DOC_VERSION,
         "mcp_template_path": f"/docs/{agent_docs.MCP_TEMPLATE_FILE.name}",
         "mcp_template_filename": agent_docs.MCP_TEMPLATE_FILE.name,
@@ -81,6 +82,11 @@ def download_agent_usage():
 @router.get("/docs/agent-troubleshooting.md")
 def download_agent_troubleshooting():
     return _markdown_download("troubleshooting", "agent-troubleshooting.md")
+
+
+@router.get("/docs/agent-commands.md")
+def download_agent_commands():
+    return _markdown_download("commands", "agent-commands.md")
 
 
 @router.get("/docs/mcp_config.example.json")

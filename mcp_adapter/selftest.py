@@ -1,4 +1,4 @@
-"""MCP 适配层自测：启动 stdio 服务端，列出十四个工具并调用 C4 LIST 与 C8。
+"""MCP 适配层自测：启动 stdio 服务端，列出十九个工具并调用 C3 LIST 与 C7。
 
 用法：python mcp_adapter/selftest.py
 需要后端已启动；Agent token 可用环境变量 ITERA_AGENT_TOKEN 覆盖。
@@ -17,19 +17,25 @@ from mcp.client.stdio import stdio_client
 
 SERVER = Path(__file__).with_name("server.py")
 EXPECTED = {
-    "c1_feedback_evaluate",
-    "c2_workitem_evaluate",
-    "c3_iteration_create",
-    "c4_iteration_execute",
-    "c5_iteration_item_submit",
-    "c6_iteration_progress_update",
-    "c7_memory_propose",
-    "c8_usage_guide",
-    "c9_feedback_list",
-    "c10_workitem_list",
-    "c11_feedback_submit",
-    "c12_workitem_submit",
-    "c13_content_update",
+    "c1_pool_evaluate",
+    "c2_iteration_create",
+    "c3_iteration_execute",
+    "c4_iteration_item_submit",
+    "c5_iteration_progress_update",
+    "c6_memory_propose",
+    "c7_usage_guide",
+    "c8_feedback_list",
+    "c9_workitem_list",
+    "c10_feedback_submit",
+    "c11_workitem_submit",
+    "c12_content_update",
+    "c13_notification_list",
+    "c14_iteration_design_check",
+    "c15_iteration_goal_update",
+    "c16_feedback_promote",
+    "c17_workitem_lifecycle",
+    "c18_iteration_item_remove",
+    "c19_iteration_release_version_fix",
 }
 
 
@@ -49,16 +55,16 @@ async def main() -> None:
             missing = EXPECTED - names
             if missing:
                 raise SystemExit(f"缺少工具: {sorted(missing)}")
-            result = await session.call_tool("c4_iteration_execute", {"action": "LIST"})
+            result = await session.call_tool("c3_iteration_execute", {"action": "LIST"})
             text = "".join(getattr(item, "text", "") for item in result.content)
-            print("C4 LIST 返回:", text[:500])
+            print("C3 LIST 返回:", text[:500])
             payload = json.loads(text)
             print("活跃迭代数:", len(payload.get("data", {}).get("items", [])))
-            result = await session.call_tool("c8_usage_guide", {})
+            result = await session.call_tool("c7_usage_guide", {})
             text = "".join(getattr(item, "text", "") for item in result.content)
-            print("C8 返回:", text[:500])
-            c8_payload = json.loads(text)
-            print("可用工具数:", c8_payload.get("data", {}).get("environment", {}).get("available_tools"))
+            print("C7 返回:", text[:500])
+            c7_payload = json.loads(text)
+            print("可用工具数:", c7_payload.get("data", {}).get("environment", {}).get("available_tools"))
             print("MCP 适配层自测通过。")
 
 

@@ -164,7 +164,7 @@ def main() -> None:
         for item in items:
             created_items.append(pools.create_work_item(conn, project, qa_p, item, source="MEMBER"))
 
-        # 给部分反馈和工作项补评估，演示 C1/C2 的产出形态
+        # 给部分反馈和工作项补评估，演示 C1 池评估（反馈 / 需求两个 kind）的产出形态
         pools.evaluate(conn, qa_p, "feedback", fb_rows[1]["feedback_no"], {
             "conclusion": "可复现，需求成立", "reproduced": False,
             "completeness_check": {"type": "REQ", "domain": "客户管理", "acceptance": "可导入 1000 行以内 Excel"},

@@ -71,8 +71,9 @@ def main() -> None:
     }))
     print("反馈编号:", feedback["feedback_no"])
 
-    step("2. Agent C1 反馈池评估")
+    step("2. Agent C1 池评估（反馈池）")
     c1 = agent("POST", "/commands/c1", {
+        "kind": "FEEDBACK",
         "items": [{
             "feedback_no": feedback["feedback_no"],
             "evaluation": {"conclusion": "可复现，属缺陷", "reproduced": True,
@@ -91,8 +92,8 @@ def main() -> None:
     })
     print("转正条目:", promoted["work_item"]["item_no"])
 
-    step("4. Agent C3 创建迭代草案")
-    c3 = agent("POST", "/commands/c3", {
+    step("4. Agent C2 创建迭代草案")
+    c3 = agent("POST", "/commands/c2", {
         "goal_period": "演示迭代 · 第 1 周",
         "idempotency_key": key(),
     })
@@ -109,8 +110,8 @@ def main() -> None:
                      json={"decision": "APPROVE", "comment": "范围与阶段目标一致，同意进入执行。"})
     print("迭代状态:", approved["status_label"])
 
-    step("7. Agent C7 沉淀教训（提交即生效）")
-    c7_lesson = agent("POST", "/commands/c7", {
+    step("7. Agent C6 沉淀教训（提交即生效）")
+    c7_lesson = agent("POST", "/commands/c6", {
         "kind": "lesson",
         "content": "客户列表筛选条件必须与账号绑定存储，刷新后从服务端恢复。",
         "tags": ["客户管理", "筛选"],
@@ -121,8 +122,8 @@ def main() -> None:
           "状态:", c7_lesson["data"]["memory"]["status_label"],
           "立即生效:", c7_lesson["data"]["effective"])
 
-    step("8. Agent C7 提交规则，负责人确认后生效")
-    proposed = agent("POST", "/commands/c7", {
+    step("8. Agent C6 提交规则，负责人确认后生效")
+    proposed = agent("POST", "/commands/c6", {
         "kind": "rule",
         "content": "筛选类问题在修复后必须补一条刷新恢复的回归用例。",
         "tags": ["客户管理", "回归"],
@@ -135,8 +136,8 @@ def main() -> None:
     print("确认后状态:", confirmed["memory"]["status_label"],
           "剩余待确认:", confirmed["pending_count"])
 
-    step("9. Agent C4 接取迭代")
-    taken = agent("POST", "/commands/c4/take", {"iteration_no": iteration_no, "idempotency_key": key()})
+    step("9. Agent C3 接取迭代")
+    taken = agent("POST", "/commands/c3/take", {"iteration_no": iteration_no, "idempotency_key": key()})
     pack = taken["data"]["pack"]
     print("任务包条目数:", pack["item_count"], "执行主理: 研发 Agent（负责人 王涛）")
     print("随任务下发记忆:", len(pack["memories"]), "条，截断:", pack["memory_meta"]["truncated"],
@@ -144,8 +145,8 @@ def main() -> None:
     print("概览当前重心:", pack["progress_overview"]["manual"]["focus"])
     assert any(m["memory_no"] == memory_no for m in pack["memories"]), "确认后的规则应随任务下发"
 
-    step("10. Agent C5 登记临时加入条目")
-    c5 = agent("POST", "/commands/c5", {
+    step("10. Agent C4 登记临时加入条目")
+    c5 = agent("POST", "/commands/c4", {
         "iteration_no": iteration_no, "type": "BUG",
         "title": "客户详情页导出按钮无响应",
         "description": "与负责人沟通后确认：客户详情页点击导出无任何反馈。",
@@ -155,14 +156,14 @@ def main() -> None:
     })
     print("新增条目:", c5["data"]["item"]["item_no"], c5["data"]["item"]["source_label"])
 
-    step("11. Agent C6 更新一句话进展")
-    c6 = agent("POST", "/commands/c6", {
+    step("11. Agent C5 更新一句话进展")
+    c6 = agent("POST", "/commands/c5", {
         "iteration_no": iteration_no, "progress": "主链路开发完成，联调自测中，仅剩导出按钮问题待修。",
         "idempotency_key": key(),
     })
     print("进展:", c6["data"]["progress"], "上一句:", c6["data"]["previous_progress"])
 
-    step("12. Agent C4 SUBMIT_REPORT 一次提交完成报告、更新说明草稿与记忆评估")
+    step("12. Agent C3 SUBMIT_REPORT 一次提交完成报告、更新说明草稿与记忆评估")
     report_md = """# 迭代概述
 
 本轮围绕客户列表与报表导出完成 5 个计划内条目与 1 个临时加入条目，目标周期为第 20 周，全部条目已关闭并完成验收。
@@ -201,7 +202,7 @@ def main() -> None:
         {"item_no": item["item_no"], "diff": "CONSISTENT", "note": ""}
         for item in [*pack["items"], c5["data"]["item"]]
     ]
-    c4 = agent("POST", "/commands/c4/submit-report", {
+    c4 = agent("POST", "/commands/c3/submit-report", {
         "iteration_no": iteration_no,
         "completion_report": {"markdown": report_md},
         "items_diff": items_diff,
