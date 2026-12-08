@@ -38,6 +38,7 @@ logs/
 2026-11-15/
 specs/
 docs/qa-test-cases.md
+docs/community-post-draft.md
 
 # ---- 其他过程产物与临时文件 ----
 .screenshots/
@@ -49,5 +50,8 @@ tests/tmp/
 # ---- 编辑器与系统 ----
 .idea/
 .vscode/
+.trae/
+.claude/
+.cursor/
 .DS_Store
 Thumbs.db

@@ -18,6 +18,7 @@ COPY frontend ./frontend
 COPY mcp_adapter ./mcp_adapter
 COPY docs ./docs
 COPY run.py seed_demo.py reset_admin_password.py ./
+COPY LICENSE ./
 COPY docker/entrypoint.sh /usr/local/bin/itera-entrypoint
 RUN chmod +x /usr/local/bin/itera-entrypoint && sed -i 's/\r$//' /usr/local/bin/itera-entrypoint
 

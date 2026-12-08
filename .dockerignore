@@ -9,6 +9,8 @@ data
 .screenshots
 .trae
 .trae-html-share-packages
+.claude
+.cursor
 2026-11-15
 specs
 tests
@@ -16,3 +18,7 @@ docs/qa-test-cases.md
 .env
 dist
 *.tar
+*.db
+*.db-wal
+*.db-shm
+demo-agent-token.txt
