@@ -390,6 +390,15 @@ def can_promote(p: Principal) -> bool:
     return (not p.is_agent) and (not is_read_only(p)) and (p.is_admin or p.has_authority(ROLE_REQUIREMENT_ADMIN))
 
 
+def can_close_feedback(p: Principal) -> bool:
+    """反馈结案属于管理动作：负责人或需求管理员可执行，无功能角色成员不可。
+
+    Agent 与自然人同口径：Agent 需同时满足自身角色与所属自然人当前角色的交集；
+    额外的项目开关与本人确认条件在服务层校验。
+    """
+    return (not is_read_only(p)) and (p.is_admin or p.has_authority(ROLE_REQUIREMENT_ADMIN))
+
+
 def can_create_iteration(p: Principal) -> bool:
     if is_read_only(p):
         return False

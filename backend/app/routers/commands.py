@@ -1,8 +1,9 @@
-"""Agent 十九条命令：C1 池评估（kind=FEEDBACK / WORKITEM）、C2 创建迭代、C3 执行迭代、
+"""Agent 二十条命令：C1 池评估（kind=FEEDBACK / WORKITEM）、C2 创建迭代、C3 执行迭代、
 C4 迭代条目登记、C5 更新进展说明、C6 项目记忆、C7 使用教程、C8 反馈清单查询、
 C9 需求/BUG 清单查询、C10 反馈代提交、C11 需求/BUG 代提交、C12 修改条目内容、
 C13 通知查询、C14 迭代条目设计信息完备度检查、C15 修改迭代目标描述、C16 反馈转正、
-C17 条目生命周期（action=CLOSE / REOPEN / MERGE）、C18 移出迭代、C19 修正发布版本号。
+C17 条目生命周期（action=CLOSE / REOPEN / MERGE）、C18 移出迭代、C19 修正发布版本号、
+C20 附件上传。
 
 这里只做参数整理与权限入口，业务规则全部在 services 层。
 """
@@ -10,6 +11,7 @@ C17 条目生命周期（action=CLOSE / REOPEN / MERGE）、C18 移出迭代、C
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from collections import defaultdict
 
@@ -25,6 +27,7 @@ from ..config import (
     PROJECT_CONCURRENCY,
 )
 from ..constants import (
+    CLOSE_REASONS,
     DELIVERY_PROGRESS_LABELS,
     DELIVERY_PROGRESS_ORDER,
     FEEDBACK_STATUS_LABELS,
@@ -106,6 +109,25 @@ def _iteration_for_agent(conn: sqlite3.Connection, principal: Principal, iterati
 def _assert_executor(principal: Principal, iteration: sqlite3.Row) -> None:
     if principal.member_id != iteration["executor_member_id"]:
         raise ApiError("NOT_ITERATION_OWNER", "只有本迭代执行主理可以执行该操作", 403)
+
+
+def _attach_images(conn: sqlite3.Connection, principal: Principal, image_ids, owner_type: str,
+                   owner_no: str) -> list[dict]:
+    """把 C20 暂存附件挂到目标对象；image_ids 为空时不做任何事。"""
+    return image_service.attach_images(
+        conn, principal.project_id, owner_type, owner_no, image_ids or [], principal.member_id
+    )
+
+
+def _attachment_ids(payload: dict) -> list[str]:
+    """合并 attachment_ids 与兼容字段 image_ids，去重并保持顺序。"""
+    ordered: list[str] = []
+    for key in ("attachment_ids", "image_ids"):
+        for raw in payload.get(key) or []:
+            image_id = str(raw or "").strip()
+            if image_id and image_id not in ordered:
+                ordered.append(image_id)
+    return ordered
 
 
 def _paging(page, page_size) -> tuple[int, int]:
@@ -530,6 +552,12 @@ async def c4(payload: dict, principal: Principal = Depends(current_principal),
                     str(entry.get("filename") or ""), str(entry.get("content_base64") or ""),
                     principal.member_id,
                 )
+        image_service.attach_content_attachments(
+            conn, principal.project_id, "work_item", item["item_no"],
+            [item["description"] or "", item["acceptance"] or ""],
+            actor_member_id=principal.member_id,
+            explicit_ids=_attachment_ids(payload),
+        )
         data = work_item_row(conn, item)
         return {"command": "C4", "command_name": "迭代条目登记", "iteration_no": iteration["iteration_no"],
                 "item": data, "owner": iteration["executor_owner_member_id"] and
@@ -808,12 +836,26 @@ async def c10(payload: dict, principal: Principal = Depends(current_principal),
 
     def run():
         row, owner = pools.agent_submit_feedback(conn, principal.project, principal, payload)
+        for entry in payload.get("images") or []:
+            if isinstance(entry, dict):
+                image_service.add_image(
+                    conn, principal.project_id, "feedback", row["feedback_no"],
+                    str(entry.get("filename") or ""), str(entry.get("content_base64") or ""),
+                    principal.member_id,
+                )
+        image_service.attach_content_attachments(
+            conn, principal.project_id, "feedback", row["feedback_no"],
+            [row["description"] or ""],
+            actor_member_id=principal.member_id,
+            explicit_ids=_attachment_ids(payload),
+        )
         label = FEEDBACK_STATUS_LABELS.get(row["status"], row["status"])
         return {
             "command": "C10", "command_name": "反馈代提交",
             "feedback_no": row["feedback_no"], "title": row["title"],
             "status": row["status"], "status_label": label,
             "source": row["source"], "source_label": SOURCE_LABELS.get(row["source"], row["source"]),
+            "images": image_service.images_for(conn, principal.project_id, "feedback", row["feedback_no"]),
             "agent": {"member_id": principal.member_id, "name": principal.display_name},
             "owner": owner,
             "next_step": "已进入问题反馈池，等待需求管理员评估；判断值得做后会转成需求或 BUG。",
@@ -847,6 +889,12 @@ async def c11(payload: dict, principal: Principal = Depends(current_principal),
                     str(entry.get("filename") or ""), str(entry.get("content_base64") or ""),
                     principal.member_id,
                 )
+        image_service.attach_content_attachments(
+            conn, principal.project_id, "work_item", item["item_no"],
+            [item["description"] or "", item["acceptance"] or ""],
+            actor_member_id=principal.member_id,
+            explicit_ids=_attachment_ids(payload),
+        )
         data = work_item_row(conn, item)
         return {
             "command": "C11", "command_name": "需求/BUG 代提交",
@@ -1124,7 +1172,7 @@ async def c16(payload: dict, principal: Principal = Depends(current_principal),
 @router.post("/commands/c17")
 async def c17(payload: dict, principal: Principal = Depends(current_principal),
               conn: sqlite3.Connection = Depends(get_db)):
-    """C17 条目生命周期：action=CLOSE 关闭、REOPEN 重开、MERGE 合并并迁移关联数据。"""
+    """C17 条目生命周期：action=CLOSE 关闭条目或反馈、REOPEN 重开、MERGE 合并并迁移关联数据。"""
     _require_agent(principal)
     _require_agent_role(principal, ROLE_REQUIREMENT_ADMIN, ROLE_ADMIN)
     action = str(payload.get("action") or "").strip().upper()
@@ -1144,6 +1192,27 @@ async def c17(payload: dict, principal: Principal = Depends(current_principal),
             raise ApiError("MISSING_FIELDS",
                            "必须提供 item_no 与 target_no" if action == "MERGE" else "必须提供 item_no",
                            400, {"missing": missing})
+        if item_no.upper().startswith("FB-"):
+            # 反馈编号走结案入口：角色口径与条目一致，Agent 另需项目开关与所属自然人明确确认。
+            if action != "CLOSE":
+                raise ApiError("INVALID_TARGET", "反馈编号只支持 action=CLOSE 结案", 400,
+                               {"item_no": item_no})
+            feedback = get_feedback(conn, principal.project_id, item_no)
+            reason = str(payload.get("reason") or "").strip()
+            if not reason:
+                raise ApiError("MISSING_FIELDS", "反馈结案必须提供 reason", 400,
+                               {"missing": ["reason"], "allowed": CLOSE_REASONS})
+            feedback = pools.close_feedback(conn, principal, feedback, reason, payload)
+            return {"command": "C17", "command_name": "条目生命周期", "action": action,
+                    "target_type": "feedback", "mode": "AGENT_PROXY",
+                    "feedback": feedback_row(conn, feedback),
+                    "agent": {"member_id": principal.member_id, "name": principal.display_name},
+                    "owner": ({"member_id": principal.owner_member_id,
+                               "name": (conn.execute("SELECT name FROM members WHERE id = ?",
+                                                     (principal.owner_member_id,)).fetchone()
+                                        or {"name": None})["name"]}
+                              if principal.owner_member_id else None),
+                    "brief": f"反馈 {item_no} 已结案（原因：{reason}）。"}
         item = get_work_item(conn, principal.project_id, item_no)
         if action == "MERGE":
             item = pools.mark_duplicate(conn, principal, item, target_no)
@@ -1209,6 +1278,47 @@ async def c19(payload: dict, principal: Principal = Depends(current_principal),
 
     async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
         data, replayed = _idem(conn, principal, "c19", payload.get("idempotency_key"), run)
+    conn.commit()
+    return _ok(data, replayed)
+
+
+@router.post("/commands/c20")
+async def c20(payload: dict, principal: Principal = Depends(current_principal),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """C20 附件上传：Agent 先上传图片或文件拿 image_id / file_id，再在 C10/C11/C4 用 attachment_ids 引用。
+
+    暂存归属固定为当前 Agent，提交时由 attach_images 校验归属并挂到目标对象；
+    这样正文里只存稳定引用，不需要把 base64 塞进描述。
+    """
+    _require_agent(principal)
+
+    def run():
+        owner_no = str(principal.member["client_id"] or "")
+        try:
+            image_service.cleanup_expired_draft_images(conn)
+        except Exception:  # noqa: BLE001 - 清理失败不能阻断上传
+            logging.getLogger("itera").exception("C20 暂存图片清理失败，继续上传")
+        image = image_service.add_image(
+            conn, principal.project_id, image_service.STAGING_OWNER_TYPE, owner_no,
+            str(payload.get("filename") or ""), str(payload.get("content_base64") or ""),
+            principal.member_id, allow_draft=True,
+        )
+        reference = ("![说明](itera://image/" + image["id"] + ")" if image["is_image"]
+                     else f"[{image['original_name']}](itera://file/{image['id']})")
+        return {
+            "command": "C20", "command_name": "附件上传",
+            "image_id": image["id"], "file_id": image["id"], "attachment_id": image["id"],
+            "kind": image["kind"], "is_image": image["is_image"], "attachment": image, "image": image,
+            "staging_owner": {"type": image_service.STAGING_OWNER_TYPE, "no": owner_no},
+            "next_step": ("把 image_id / file_id 传给 C10/C11/C4 的 attachment_ids（兼容 image_ids），"
+                          f"或在正文中引用 {reference}；不要传完附件后再把 base64 放进正文。"),
+            "brief": (f"{'图片' if image['is_image'] else '文件'}已上传，"
+                      f"{'image_id' if image['is_image'] else 'file_id'}={image['id']}；"
+                      "提交反馈/条目时用 attachment_ids 引用。"),
+        }
+
+    async with _agent_locks[principal.member["client_id"]], _project_locks[principal.project_id]:
+        data, replayed = _idem(conn, principal, "c20", payload.get("idempotency_key"), run)
     conn.commit()
     return _ok(data, replayed)
 
@@ -1338,8 +1448,13 @@ def command_help(principal: Principal = Depends(current_principal)):
         "C4": {"name": "迭代条目登记", "method": "POST", "path": "/commands/c4",
                "body": {"iteration_no": "IT-XXX-0001", "item_no": "可选，池中已有条目编号",
                         "type": "REQ|BUG（新建时必填）", "title": "新建时必填",
-                        "description": "新建时必填", "conversation_summary": "...", "idempotency_key": "...",
-                        "说明": "池中已有条目只传 item_no 即走加入，避免重复新建；执行中加入记为临时加入。"}},
+                        "description": "新建时必填", "conversation_summary": "...",
+                        "images": [{"filename": "x.png", "content_base64": "..."}],
+                        "image_ids": ["C20 返回的 image_id"],
+                        "idempotency_key": "...",
+                        "说明": ("池中已有条目只传 item_no 即走加入，避免重复新建；执行中加入记为临时加入。"
+                                 "图片优先用 C20 上传后的 image_ids，兼容旧 content_base64；"
+                                 "不要把 base64 放进正文描述。")}},
         "C5": {"name": "更新进展说明", "method": "POST", "path": "/commands/c5",
                "body": {"iteration_no": "IT-XXX-0001", "progress": "...",
                         "expected_updated_at": "...", "idempotency_key": "..."}},
@@ -1403,17 +1518,23 @@ def command_help(principal: Principal = Depends(current_principal)):
         "C10": {"name": "反馈代提交", "method": "POST", "path": "/commands/c10/feedback",
                 "body": {"title": "...", "description": "...", "user_role": "用户是谁",
                          "scenario": "什么场景", "expectation": "要解决什么",
-                         "contact": "可选", "idempotency_key": "..."},
-                "说明": ("任何有效项目成员的 Agent 均可提交，不检查功能角色；来源记为 Agent 与其所属自然人；"
-                         "三要素缺失返回 MISSING_FIELDS 中文清单。")},
+                         "contact": "可选",
+                         "images": [{"filename": "x.png", "content_base64": "..."}],
+                         "image_ids": ["C20 返回的 image_id"],
+                         "idempotency_key": "...",
+                         "说明": ("任何有效项目成员的 Agent 均可提交，不检查功能角色；来源记为 Agent 与其所属自然人；"
+                                 "三要素缺失返回 MISSING_FIELDS 中文清单。图片优先用 C20 上传后的 image_ids，"
+                                 "兼容旧 content_base64；不要把 base64 放进正文。")}},
         "C11": {"name": "需求/BUG 代提交", "method": "POST", "path": "/commands/c11/workitems",
                 "body": {"type": "REQ|BUG", "title": "...", "description": "...", "user_role": "...",
                          "scenario": "...", "expectation": "...", "domain": "可选", "acceptance": "可选",
                          "impact": "SINGLE|SOME|MOST|ALL", "severity": "LOW|MEDIUM|HIGH|BLOCKER",
                          "importance": False, "urgency": False,
                          "images": [{"filename": "x.png", "content_base64": "..."}],
+                         "image_ids": ["C20 返回的 image_id"],
                          "idempotency_key": "..."},
-                "说明": "需 Agent 自身与所属自然人均具备功能角色（含提交者）；图片规则与 C3 一致。"},
+                "说明": ("需 Agent 自身与所属自然人均具备功能角色（含提交者）；图片优先用 C20 上传后的 "
+                         "image_ids，兼容旧 content_base64；不要把 base64 放进正文。")},
         "C12": {"name": "修改条目内容", "method": "POST", "path": "/commands/c12",
                 "body": {"kind": "REQ|BUG|FEEDBACK", "target_no": "REQ-XXX-0001",
                          "changes": {"title": "可选", "description": "可选", "acceptance": "可选",
@@ -1453,21 +1574,31 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "AGENT_FEEDBACK_PROMOTE_DISABLED；已转正返回 FEEDBACK_ALREADY_PROMOTED，"
                          "已关闭返回 FEEDBACK_CLOSED；相同 idempotency_key 重放返回首次结果。")},
         "C17": {"name": "条目生命周期", "method": "POST", "path": "/commands/c17",
-                "body": {"action": "CLOSE|REOPEN|MERGE（必填）", "item_no": "WI-XXX-0001（必填）",
+                "body": {"action": "CLOSE|REOPEN|MERGE（必填）",
+                         "item_no": "WI-XXX-0001；CLOSE 也可传反馈编号 FB-XXX-0001（必填）",
                          "target_no": "WI-XXX-0002（MERGE 必填，兼容 merged_into）",
-                         "reason": "可选，CLOSE 关闭原因", "idempotency_key": "..."},
+                         "reason": "CLOSE 关闭原因；反馈结案必填，取值见 CLOSE_REASONS",
+                         "owner_confirmed": "Agent 结案反馈时须为 true",
+                         "owner_confirmation_note": "Agent 结案反馈时须填写所属自然人的明确确认表述",
+                         "idempotency_key": "..."},
                 "说明": ("action=CLOSE 关闭未交付条目：待处理、已排期、执行中未提交报告可关闭；"
-                         "已完成、已合并、已进入验收阶段的条目拒绝关闭。action=REOPEN 重开并写审计。"
-                         "action=MERGE 一次完成关闭源条目、写入 merged_into、解除源条目迭代关联，并迁移图片、"
-                         "评估意见与反馈关联；允许跨类型合并；源条目保留只读快照；重复合并返回明确错误。"
-                         "仅需求管理员/项目负责人可调用；非授权角色返回 FORBIDDEN 且写审计。")},
+                         "已完成、已合并、已进入验收阶段的条目拒绝关闭。item_no 传 FB 编号时按反馈结案处理："
+                         "原因须为「非问题/无法复现/重复/提交方撤回」，Agent 另需项目开启 "
+                         "allow_agent_feedback_close（默认关闭）且 owner_confirmed=true 并留下原话。"
+                         "action=REOPEN 重开并写审计。action=MERGE 一次完成关闭源条目、写入 merged_into、"
+                         "解除源条目迭代关联，并迁移图片、评估意见与反馈关联；允许跨类型合并；"
+                         "源条目保留只读快照；重复合并返回明确错误。仅需求管理员/项目负责人可调用；"
+                         "非授权角色返回 FORBIDDEN 且写审计。反馈结案审计记 feedback_close，"
+                         "mode 为 HUMAN 或 AGENT_PROXY。")},
         "C18": {"name": "移出迭代", "method": "POST", "path": "/commands/c18",
                 "body": {"iteration_no": "IT-XXX-0001", "item_no": "WI-XXX-0001",
                          "reason": "可选，移出原因", "idempotency_key": "..."},
-                "说明": ("已研发完成/已发布/已中止迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定。"
+                "说明": ("已研发完成/已发布/已中止迭代禁止移出；条目已完成不可移出。已提交完成报告或"
+                         "进入验收阶段仍可移出：C18 为 Agent 通道，移出后强制重交（report_needs_resubmit=1，"
+                         "确认/发布前须重新提交完成报告）；人工网页移出只做软提示，不强制重交。"
                          "草案/待评审：迭代创建者、项目负责人、需求管理员可移出；已通过/执行中：仅"
                          "项目负责人、需求管理员可移出并记录范围变更、通知执行主理；执行主理只能发起"
-                         "移出请求（REMOVE_REQUEST_REQUIRED）。移出后条目回到待处理。")},
+                         "移出请求（REMOVE_REQUEST_REQUIRED）。移出后条目回到待处理，并写入审计（谁、何时、原因、来源）。")},
         "C19": {"name": "修正发布版本号", "method": "POST", "path": "/commands/c19/release-version",
                 "body": {"iteration_no": "IT-XXX-0001", "release_version": "1.13.1",
                          "reason": "修正原因（必填，非空）",
@@ -1482,4 +1613,11 @@ def command_help(principal: Principal = Depends(current_principal)):
                          "返回 PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED；非已发布迭代返回 "
                          "ITERATION_NOT_RELEASED。审计记 iteration_release_version_fix，"
                          "保留原值、新值、操作者、所属自然人、时间、授权方式与原因。")},
+        "C20": {"name": "附件上传", "method": "POST", "path": "/commands/c20",
+                "body": {"filename": "x.png", "content_base64": "...", "idempotency_key": "..."},
+                "说明": ("Agent 先上传图片或文件拿 image_id / file_id，再在 C10/C11/C4 用 attachment_ids"
+                         "（兼容 image_ids）引用；暂存归属为当前 Agent，提交时校验归属后挂到目标对象。"
+                         "图片单张 ≤10MB，文件单个 ≤50MB；允许 pdf/office/文本/日志/zip/录屏，"
+                         "禁止 exe/bat/cmd/sh/ps1/js/html/svg；不要把 base64 放进正文。"
+                         "正文插图用 ![说明](itera://image/<image_id>)，渲染时自动换成当前签名链接。")},
     })

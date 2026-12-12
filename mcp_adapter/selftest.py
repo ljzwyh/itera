@@ -1,4 +1,4 @@
-"""MCP 适配层自测：启动 stdio 服务端，列出十九个工具并调用 C3 LIST 与 C7。
+"""MCP 适配层自测：启动 stdio 服务端，列出二十个工具并调用 C3 LIST 与 C7。
 
 用法：python mcp_adapter/selftest.py
 需要后端已启动；Agent token 可用环境变量 ITERA_AGENT_TOKEN 覆盖。
@@ -36,6 +36,7 @@ EXPECTED = {
     "c17_workitem_lifecycle",
     "c18_iteration_item_remove",
     "c19_iteration_release_version_fix",
+    "c20_image_upload",
 }
 
 

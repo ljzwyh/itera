@@ -1,6 +1,6 @@
 """itera MCP 薄适配层。
 
-只做协议转换：把十九条 Agent 命令映射成十九个 MCP 工具，透传凭证到 HTTP 内核。
+只做协议转换：把二十条 Agent 命令映射成二十个 MCP 工具，透传凭证到 HTTP 内核。
 不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。
 
 本文件同时被两种运行方式复用：
@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 RequestFn = Callable[[str, str, dict | None], Awaitable[str]]
 # 本机缩略图读取器：入参是结果里的图片对象，返回 JPEG 字节；返回 None 表示读取失败。
@@ -30,7 +30,7 @@ TIMEOUT = float(os.environ.get("ITERA_TIMEOUT", "120"))
 MAX_IMAGE_BLOCKS = 3
 
 INSTRUCTIONS = (
-    "itera 的十九条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
+    "itera 的二十条 Agent 命令工具。凭证由调用方透传，工具本身不做鉴权、不缓存、不重试；"
     "业务规则与审计均由 itera 内核负责。"
 )
 
@@ -146,7 +146,7 @@ async def _with_images(text: str, thumb_loader: ThumbLoader | None = None) -> li
 
 
 def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) -> MCPServer:
-    """注册十九个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
+    """注册二十个工具并返回 MCPServer；request 负责把调用送到业务内核。"""
     mcp = MCPServer(
         name="itera",
         title="itera 智能迭代系统",
@@ -313,7 +313,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "仅在迭代处于执行中且调用者是本迭代执行主理时可用。"
             "新建条目传 type/title/description；池中已有条目只传 item_no 即走加入，避免重复新建。"
             "执行中加入的条目记为「临时加入」，并需重新提交完成报告。"
-            "images 可传 [{filename, content_base64}] 随条目上传截图，单条最多 6 张、单张 ≤10MB。"
+            "附件先用 C20 上传拿 image_id/file_id，再传 attachment_ids（兼容 image_ids）；"
+            "旧 images=[{filename, content_base64}] 仍兼容。"
+            "单条最多 6 个附件、图片单张 ≤10MB、文件单个 ≤50MB；不要把 base64 放进正文描述。"
         ),
     )
     async def c4_iteration_item_submit(
@@ -332,6 +334,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         prereq_note: str | None = None,
         conversation_summary: str | None = None,
         images: list[dict[str, Any]] | None = None,
+        image_ids: list[str] | None = None,
+        attachment_ids: list[str] | None = None,
     ) -> list[str | Image]:
         if item_no:
             payload: dict[str, Any] = {"iteration_no": iteration_no, "item_no": item_no,
@@ -358,6 +362,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
                 "idempotency_key": idempotency_key,
             }
         payload["images"] = images
+        payload["image_ids"] = image_ids
+        payload["attachment_ids"] = attachment_ids
         return await with_images(await request("POST", "/commands/c4", payload))
 
     @mcp.tool(
@@ -482,11 +488,16 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "C10 反馈代提交：成员经 Agent 提交问题反馈，落到问题反馈池，来源记为 Agent 与其所属自然人。"
             "提交前必须补齐三要素：user_role（用户是谁）、scenario（什么场景）、expectation（要解决什么）。"
             "有效项目成员的 Agent 均可提交，不检查功能角色；非成员 Agent 会被拒绝。"
+            "附件先用 C20 上传拿 image_id/file_id，再传 attachment_ids（兼容 image_ids）；"
+            "旧 images=[{filename, content_base64}] 仍兼容。不要把 base64 放进正文。"
         ),
     )
     async def c10_feedback_submit(title: str, description: str, user_role: str, scenario: str,
                                   expectation: str, idempotency_key: str,
-                                  contact: str | None = None) -> list[str | Image]:
+                                  contact: str | None = None,
+                                  images: list[dict[str, Any]] | None = None,
+                                  image_ids: list[str] | None = None,
+                                  attachment_ids: list[str] | None = None) -> list[str | Image]:
         return await with_images(await request("POST", "/commands/c10/feedback", {
             "title": title,
             "description": description,
@@ -494,6 +505,9 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "scenario": scenario,
             "expectation": expectation,
             "contact": contact,
+            "images": images,
+            "image_ids": image_ids,
+            "attachment_ids": attachment_ids,
             "idempotency_key": idempotency_key,
         }))
 
@@ -503,7 +517,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "C11 需求/BUG 代提交：成员经 Agent 直接新增需求或 BUG 到池子，状态待处理，"
             "来源记为 Agent 与其所属自然人。需 Agent 自身与所属自然人均具备功能角色（含提交者）。"
             "提交前必须补齐三要素：user_role、scenario、expectation。"
-            "images 可传 [{filename, content_base64}] 随条目上传截图，规则与 C4 一致。"
+            "附件先用 C20 上传拿 image_id/file_id，再传 attachment_ids（兼容 image_ids），规则与 C4 一致。"
+            "不要把 base64 放进正文。"
         ),
     )
     async def c11_workitem_submit(
@@ -521,6 +536,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         importance: bool = False,
         urgency: bool = False,
         images: list[dict[str, Any]] | None = None,
+        image_ids: list[str] | None = None,
+        attachment_ids: list[str] | None = None,
     ) -> list[str | Image]:
         return await with_images(await request("POST", "/commands/c11/workitems", {
             "type": type,
@@ -536,6 +553,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "importance": importance,
             "urgency": urgency,
             "images": images,
+            "image_ids": image_ids,
+            "attachment_ids": attachment_ids,
             "idempotency_key": idempotency_key,
         }))
 
@@ -643,13 +662,16 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         name="c17_workitem_lifecycle",
         description=(
             "C17 条目生命周期：action=CLOSE 关闭未交付条目（待处理、已排期、执行中未提交报告），reason 可选；"
-            "已完成条目、已合并条目与进入验收阶段的条目会被拒绝。"
+            "已完成条目、已合并条目与进入验收阶段的条目会被拒绝。item_no 传反馈编号（FB-…）时按反馈结案处理，"
+            "reason 必填且只能是非问题/无法复现/重复/提交方撤回；Agent 结案反馈须项目开启 "
+            "allow_agent_feedback_close（默认关闭），并传 owner_confirmed=true 与 owner_confirmation_note（所属自然人原话）。"
             "action=REOPEN 由需求管理员/项目负责人重开已关闭条目并写审计。"
             "action=MERGE 把源条目合并到 target_no，一次完成关闭源条目、写入 merged_into、"
             "解除源条目迭代关联，并迁移图片、评估意见与反馈关联；不同条目类型之间也可合并，"
             "源条目保留只读快照且不可再编辑，重复合并返回明确错误且不产生重复数据。"
             "权限均为 Agent + 需求管理员/项目负责人，非授权角色返回 FORBIDDEN 并写审计；"
-            "审计动作名依次为 work_item_close / work_item_reopen / work_item_mark_duplicate。"
+            "审计动作名依次为 work_item_close / work_item_reopen / work_item_mark_duplicate，"
+            "反馈结案记 feedback_close 并以 mode=AGENT_PROXY 区分操作来源。"
         ),
     )
     async def c17_workitem_lifecycle(
@@ -658,12 +680,16 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         idempotency_key: str,
         target_no: str | None = None,
         reason: str | None = None,
+        owner_confirmed: bool = False,
+        owner_confirmation_note: str | None = None,
     ) -> list[str | Image]:
         return await with_images(await request("POST", "/commands/c17", {
             "action": action,
             "item_no": item_no,
             "target_no": target_no,
             "reason": reason,
+            "owner_confirmed": owner_confirmed,
+            "owner_confirmation_note": owner_confirmation_note,
             "idempotency_key": idempotency_key,
         }))
 
@@ -671,9 +697,11 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         name="c18_iteration_item_remove",
         description=(
             "C18 移出迭代：把条目从指定迭代移出并回到待处理。已研发完成/已发布/已中止的迭代禁止移出；"
-            "条目已提交完成报告或进入验收阶段后锁定。草案/待评审由迭代创建者、项目负责人、需求管理员操作；"
+            "条目已完成不可移出。已提交完成报告或进入验收阶段仍允许移出，但 C18 为 Agent 通道，"
+            "移出后强制重交完成报告（report_needs_resubmit=1，确认/发布前须重新 SUBMIT_REPORT）；"
+            "人工网页移出只做软提示、不强制重交。草案/待评审由迭代创建者、项目负责人、需求管理员操作；"
             "已通过/执行中仅项目负责人、需求管理员操作，执行主理只能发起移出请求。"
-            "执行中移出会记录范围变更并通知执行主理。"
+            "执行中移出会记录范围变更并通知执行主理，并写入审计（谁、何时、原因、来源）。"
         ),
     )
     async def c18_iteration_item_remove(
@@ -715,6 +743,28 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
             "reason": reason,
             "owner_confirmed": owner_confirmed,
             "owner_confirmation_note": owner_confirmation_note,
+            "idempotency_key": idempotency_key,
+        }))
+
+    @mcp.tool(
+        name="c20_image_upload",
+        description=(
+            "C20 附件上传：先把图片或文件上传到暂存归属，返回 image_id / file_id；"
+            "再在 C10/C11/C4 传 attachment_ids（兼容 image_ids）引用。"
+            "图片单张 ≤10MB，文件单个 ≤50MB；同一对象最多 6 个附件（图片与文件合计）。"
+            "允许类型：jpg/jpeg/png/webp/gif、pdf、doc/docx、xls/xlsx、ppt/pptx、txt/log/md/csv/json、zip、mp4/webm；"
+            "禁止 exe/bat/cmd/sh/ps1/js/html/svg 等可执行与脚本类。"
+            "正文插图用 ![说明](itera://image/<image_id>)；不要把 base64 放进正文描述。"
+        ),
+    )
+    async def c20_image_upload(
+        filename: str,
+        content_base64: str,
+        idempotency_key: str,
+    ) -> list[str | Image]:
+        return await with_images(await request("POST", "/commands/c20", {
+            "filename": filename,
+            "content_base64": content_base64,
             "idempotency_key": idempotency_key,
         }))
 

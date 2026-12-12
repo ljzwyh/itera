@@ -290,24 +290,42 @@ def _apply_items_diff(conn: sqlite3.Connection, iteration: sqlite3.Row, principa
 
 
 def report_state(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
-    """完成报告与当前条目的对照状态：缺差异、条目变化或原文源头修改都视为需重新提交。"""
+    """完成报告与当前条目的对照状态：缺差异、条目变化或原文源头修改都视为需重新提交。
+
+    报告提交后移出条目：人工（网页）移出只做软提示，不把报告判为过期；Agent 通道（C18）
+    移出会把 report_needs_resubmit 置 1，强制在确认/发布前重新提交完成报告。
+    """
     items = _diff_items(conn, iteration)
     summary = _diff_summary(items)
     missing = [i["item_no"] for i in items if not i["diff"]]
     stored = load_json(iteration["completion_report"], None)
     stored = stored if isinstance(stored, dict) else {}
     stored_items = stored.get("items_diff")
+    try:
+        removal_log = load_json(iteration["report_removal_log"], []) or []
+    except (IndexError, KeyError):
+        removal_log = []
+    if not isinstance(removal_log, list):
+        removal_log = []
+    try:
+        resubmit_required = bool(iteration["report_needs_resubmit"])
+    except (IndexError, KeyError):
+        resubmit_required = False
+    human_removed = {e.get("item_no") for e in removal_log
+                     if isinstance(e, dict) and e.get("source") == "HUMAN"}
     stale = False
     reasons: list[str] = []
     if isinstance(stored_items, list) and stored_items:
         stored_map = {str(r.get("item_no")): r for r in stored_items if isinstance(r, dict)}
         current_map = {i["item_no"]: i for i in items}
-        if set(stored_map) != set(current_map):
+        # 人工移出的条目不算范围不一致：只在界面软提示，不阻断确认。
+        effective_stored = {k: v for k, v in stored_map.items() if k not in human_removed}
+        if set(effective_stored) != set(current_map):
             stale = True
             reasons.append("条目范围已变化")
         else:
             for item_no, item in current_map.items():
-                saved = stored_map[item_no]
+                saved = effective_stored[item_no]
                 if saved.get("diff") != item["diff"]:
                     stale = True
                     reasons.append("实现差异选择已变化")
@@ -315,7 +333,7 @@ def report_state(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
             now_sources = {no: i["source_change_fields"] for no, i in current_map.items()}
             saved_sources = {
                 no: list(saved.get("source_change_fields") or [])
-                for no, saved in stored_map.items()
+                for no, saved in effective_stored.items()
             }
             if now_sources != saved_sources and "条目范围已变化" not in reasons:
                 stale = True
@@ -328,12 +346,18 @@ def report_state(conn: sqlite3.Connection, iteration: sqlite3.Row) -> dict:
     elif stored.get("submitted_at"):
         stale = True
         reasons.append("报告尚未逐条登记实现差异")
+    if resubmit_required:
+        stale = True
+        reasons.append("移出条目后需重新提交完成报告")
     return {
         "items": items,
         "summary": summary,
         "missing": missing,
         "stale": stale,
         "stale_reason": "；".join(dict.fromkeys(reasons)),
+        "scope_removals": [e for e in removal_log if isinstance(e, dict)],
+        "scope_removal_after_report": bool(removal_log),
+        "resubmit_required": resubmit_required,
     }
 
 
@@ -1120,7 +1144,8 @@ def submit_completion_report(conn: sqlite3.Connection, principal, iteration: sql
         "diff_summary": diff_summary,
     })
     conn.execute(
-        "UPDATE iterations SET completion_report = ?, updated_at = ? WHERE id = ?",
+        "UPDATE iterations SET completion_report = ?, report_removal_log = NULL, "
+        "report_needs_resubmit = 0, updated_at = ? WHERE id = ?",
         (dump_json(draft), now, iteration["id"]),
     )
     # 报告与评估留痕同请求写入，任一步失败整体回滚，不产生「报告已交、评估待处理」中间态。
@@ -1239,7 +1264,8 @@ def confirm_completion(conn: sqlite3.Connection, principal, iteration: sqlite3.R
     })
     conn.execute(
         "UPDATE iterations SET status = 'DEV_DONE', stage = 'READY_RELEASE', ended_at = ?, "
-        "completion_report = ?, release_note = ?, release_note_generated_by = ?, "
+        "completion_report = ?, report_removal_log = NULL, report_needs_resubmit = 0, "
+        "release_note = ?, release_note_generated_by = ?, "
         "release_note_generated_at = ?, completion_confirmed_by = ?, completion_confirmed_at = ?, "
         "completion_confirm_mode = ?, completion_confirm_agent_member_id = ?, "
         "completion_confirm_owner_member_id = ?, completion_confirm_note = ?, updated_at = ? WHERE id = ?",
@@ -1837,6 +1863,7 @@ def reset_iteration(conn: sqlite3.Connection, principal, iteration: sqlite3.Row,
         "executor_member_id = NULL, executor_owner_member_id = NULL, suggested_agent_member_id = NULL, "
         "started_at = NULL, ended_at = NULL, stage = NULL, progress_text = NULL, "
         "progress_updated_at = NULL, progress_by_member_id = NULL, completion_report = NULL, "
+        "report_removal_log = NULL, report_needs_resubmit = 0, "
         "completion_confirmed_by = NULL, completion_confirmed_at = NULL, completion_confirm_mode = NULL, "
         "completion_confirm_agent_member_id = NULL, completion_confirm_owner_member_id = NULL, "
         "completion_confirm_note = NULL, release_note = NULL, release_note_generated_by = NULL, "
@@ -2033,7 +2060,9 @@ def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite
                           reason: str | None = None) -> sqlite3.Row:
     """移出迭代条目（REQ-itera-0065）。
 
-    边界：已研发完成/已发布/已中止的迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定。
+    边界：已研发完成/已发布/已中止的迭代禁止移出；条目已完成不可移出。已提交完成报告或进入
+    验收阶段仍允许移出：人工（网页）移出只记录「报告提交后条目有变动」软提示，不强制重交；
+    Agent 通道（C18）移出会把 report_needs_resubmit 置 1，强制在确认/发布前重新提交完成报告。
     权限：草案/待评审由迭代创建者、项目负责人、需求管理员操作；已通过/执行中仅项目负责人、
     需求管理员操作，执行主理只能发起移出请求。执行中移出会记录范围变更并通知执行主理。
     """
@@ -2050,9 +2079,6 @@ def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite
     if item["status"] == "DONE":
         raise ApiError("WORK_ITEM_LOCKED", "条目已完成，不能移出迭代", 409,
                        {"item_no": item_no, "status": item["status"]})
-    if iteration["completion_report"] or iteration["stage"] == "READY_RELEASE":
-        raise ApiError("ITEM_LOCKED_FOR_REMOVAL", "迭代已提交完成报告或进入验收阶段，条目已锁定，不能移出",
-                       409, {"item_no": item_no, "stage": iteration["stage"]})
     is_manager = principal.is_admin or principal.has_authority(ROLE_REQUIREMENT_ADMIN)
     is_creator = iteration["created_by"] == principal.member_id
     if iteration["status"] in ("DRAFT", "PENDING_REVIEW"):
@@ -2071,11 +2097,33 @@ def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite
                            {"iteration_no": iteration["iteration_no"], "item_no": item_no})
         raise ApiError("FORBIDDEN", "当前角色无权移出该迭代条目", 403)
     scope_changed = iteration["status"] in ("APPROVED", "IN_EXECUTION")
+    is_agent_channel = bool(principal.is_agent)
     conn.execute("DELETE FROM iteration_items WHERE iteration_id = ? AND item_no = ?", (iteration["id"], item_no))
     conn.execute(
         "UPDATE work_items SET status = 'PENDING', iteration_id = NULL, updated_at = ? WHERE id = ?",
         (utcnow(), item["id"]),
     )
+    # 报告提交后移出：记录变动时间与条目编号；人工移出只做软提示，Agent 通道移出强制重交报告。
+    needs_resubmit = bool(iteration["report_needs_resubmit"])
+    removal_log: list[dict] = []
+    if iteration["completion_report"]:
+        removal_log = load_json(iteration["report_removal_log"], []) or []
+        if not isinstance(removal_log, list):
+            removal_log = []
+        removal_log.append({
+            "item_no": item_no,
+            "title": item["title"],
+            "at": utcnow(),
+            "by_member_id": principal.member_id,
+            "source": "AGENT" if is_agent_channel else "HUMAN",
+            "reason": reason,
+        })
+        if is_agent_channel:
+            needs_resubmit = True
+        conn.execute(
+            "UPDATE iterations SET report_removal_log = ?, report_needs_resubmit = ? WHERE id = ?",
+            (dump_json(removal_log), 1 if needs_resubmit else 0, iteration["id"]),
+        )
     if scope_changed:
         from ..store import append_scope_change
         append_scope_change(conn, iteration, "REMOVE", item_no, principal.member_id, reason)
@@ -2083,6 +2131,10 @@ def remove_iteration_item(conn: sqlite3.Connection, principal, iteration: sqlite
                         f"迭代 {iteration['iteration_no']} 移出条目 {item_no}：{item['title']}")
     audit(conn, iteration["project_id"], principal.member_id, "iteration_item_remove", "work_item",
           item_no, {"iteration_no": iteration["iteration_no"], "status": item["status"]},
-          {"status": "PENDING", "scope_changed": scope_changed, "reason": reason})
+          {"status": "PENDING", "scope_changed": scope_changed,
+           "source": "AGENT" if is_agent_channel else "HUMAN",
+           "report_removal": bool(iteration["completion_report"]),
+           "report_removed_items": [e["item_no"] for e in removal_log],
+           "report_needs_resubmit": needs_resubmit, "reason": reason})
     conn.execute("UPDATE iterations SET updated_at = ? WHERE id = ?", (utcnow(), iteration["id"]))
     return get_iteration(conn, iteration["project_id"], iteration["iteration_no"])

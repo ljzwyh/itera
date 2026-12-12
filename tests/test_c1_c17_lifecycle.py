@@ -6,6 +6,7 @@
 覆盖：
 - C1 kind=FEEDBACK / WORKITEM 两个分支、权限、错误码、幂等重放与 scope 隔离、审计 target_type。
 - C17 action=CLOSE / REOPEN / MERGE 三个分支、权限、状态约束、错误码、幂等重放与 scope 隔离、审计动作名。
+- C17 CLOSE 传反馈编号的结案通道：项目开关、本人确认与原话、角色交集、无角色拒绝、审计 HUMAN/AGENT_PROXY。
 - 重排后 C8 反馈清单（progress）与 C9 需求/BUG 清单（type）参数未受影响。
 """
 
@@ -45,6 +46,8 @@ READONLY_TOKEN = f"{READONLY_ID}.test-secret"
 LOWPRIV_ID = "agt_test_lowpriv"
 LOWPRIV_TOKEN = f"{LOWPRIV_ID}.test-secret"
 
+HUMAN_TOKEN = "sess_test_human"
+
 FEEDBACK_NO = "FB-test-0001"
 ITEM_CLOSE = "REQ-test-0101"
 ITEM_DONE = "REQ-test-0102"
@@ -74,10 +77,19 @@ def reset_db() -> None:
             (PROJECT_KEY, PROJECT_KEY, now),
         )
         project_id = conn.execute("SELECT id FROM projects WHERE project_key = ?", (PROJECT_KEY,)).fetchone()["id"]
+        account_id = conn.execute(
+            "INSERT INTO accounts(username, password_hash, display_name, active, created_at) "
+            "VALUES('web_tester', 'x', '页面负责人', 1, ?)",
+            (now,),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO sessions(token, account_id, created_at, expires_at) VALUES(?, ?, ?, ?)",
+            (HUMAN_TOKEN, account_id, now, "2099-01-01T00:00:00+00:00"),
+        )
         owner_id = conn.execute(
-            "INSERT INTO members(project_id, kind, name, roles, active, joined_at, created_at) "
-            "VALUES(?, 'human', '测试负责人', ?, 1, ?, ?)",
-            (project_id, json.dumps(FULL_ROLES), now, now),
+            "INSERT INTO members(project_id, kind, name, account_id, roles, active, joined_at, created_at) "
+            "VALUES(?, 'human', '测试负责人', ?, ?, 1, ?, ?)",
+            (project_id, account_id, json.dumps(FULL_ROLES), now, now),
         ).lastrowid
         for client_id, roles in (
             (AGENT_ID, ["agent_member", *FULL_ROLES]),
@@ -349,6 +361,181 @@ class C17LifecycleTest(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(scopes, {"c17_close", "c17_reopen"})
+
+
+class FeedbackCloseAgentTest(unittest.TestCase):
+    """C17 CLOSE 反馈结案：角色交集 + 项目开关 + 本人确认原话 + 审计来源。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        reset_db()
+
+    def _enable(self, allow: bool = True):
+        conn = connect()
+        try:
+            conn.execute("UPDATE projects SET allow_agent_feedback_close = ?", (1 if allow else 0,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _close(self, payload, token=AGENT_TOKEN):
+        return self.client.post("/commands/c17", json=payload,
+                                headers={"Authorization": f"Bearer {token}"})
+
+    def _feedback(self):
+        conn = connect()
+        try:
+            return conn.execute("SELECT * FROM feedbacks WHERE feedback_no = ?",
+                                (FEEDBACK_NO,)).fetchone()
+        finally:
+            conn.close()
+
+    def _close_audit(self):
+        conn = connect()
+        try:
+            row = conn.execute(
+                "SELECT before_value, after_value FROM audit_logs WHERE action = 'feedback_close' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            return json.loads(row["after_value"])
+        finally:
+            conn.close()
+
+    def test_close_feedback_success_and_audit(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "owner_confirmed": True,
+            "owner_confirmation_note": "这个不算问题，直接结案",
+            "idempotency_key": "c17-fb-close-1",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["command"], "C17")
+        self.assertEqual(data["action"], "CLOSE")
+        self.assertEqual(data["target_type"], "feedback")
+        self.assertEqual(data["feedback"]["feedback_no"], FEEDBACK_NO)
+        self.assertEqual(self._feedback()["status"], "CLOSED")
+        self.assertEqual(self._feedback()["close_reason"], "非问题")
+        after = self._close_audit()
+        self.assertEqual(after["mode"], "AGENT_PROXY")
+        self.assertEqual(after["reason"], "非问题")
+        self.assertEqual(after["owner_confirmation_note"], "这个不算问题，直接结案")
+        self.assertIn("agent_member_id", after)
+        self.assertIn("owner_member_id", after)
+        self.assertEqual(after["setting"], "allow_agent_feedback_close")
+
+    def test_close_feedback_switch_disabled(self):
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "owner_confirmed": True, "owner_confirmation_note": "同意结案",
+            "idempotency_key": "c17-fb-close-off",
+        })
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.json()["error"]["code"], "AGENT_FEEDBACK_CLOSE_DISABLED")
+        self.assertEqual(self._feedback()["status"], "RECEIVED")
+
+    def test_close_feedback_requires_owner_confirmation(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "idempotency_key": "c17-fb-close-noconfirm",
+        })
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "FEEDBACK_CLOSE_CONFIRMATION_REQUIRED")
+
+    def test_close_feedback_requires_confirmation_note(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "owner_confirmed": True, "owner_confirmation_note": "   ",
+            "idempotency_key": "c17-fb-close-nonote",
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "FEEDBACK_CLOSE_CONFIRMATION_REQUIRED")
+
+    def test_close_feedback_requires_reason(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO,
+            "owner_confirmed": True, "owner_confirmation_note": "同意结案",
+            "idempotency_key": "c17-fb-close-noreason",
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "MISSING_FIELDS")
+
+    def test_close_feedback_rejects_unknown_reason(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "已处理",
+            "owner_confirmed": True, "owner_confirmation_note": "同意结案",
+            "idempotency_key": "c17-fb-close-badreason",
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "INVALID_CLOSE_REASON")
+
+    def test_close_feedback_readonly_agent_forbidden(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "owner_confirmed": True, "owner_confirmation_note": "同意结案",
+            "idempotency_key": "c17-fb-close-readonly",
+        }, token=READONLY_TOKEN)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.json()["error"]["code"], "FORBIDDEN")
+        self.assertEqual(self._feedback()["status"], "RECEIVED")
+
+    def test_close_feedback_executor_agent_forbidden(self):
+        self._enable()
+        response = self._close({
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "非问题",
+            "owner_confirmed": True, "owner_confirmation_note": "同意结案",
+            "idempotency_key": "c17-fb-close-lowpriv",
+        }, token=LOWPRIV_TOKEN)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.json()["error"]["code"], "FORBIDDEN")
+
+    def test_feedback_only_supports_close(self):
+        response = self._close({"action": "REOPEN", "item_no": FEEDBACK_NO,
+                                "idempotency_key": "c17-fb-reopen"})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "INVALID_TARGET")
+
+    def test_human_close_audit_mode_human(self):
+        response = self.client.post(
+            f"/api/feedback/{FEEDBACK_NO}/close", json={"reason": "非问题"},
+            headers={"Authorization": f"Bearer {HUMAN_TOKEN}", "X-Project-Key": PROJECT_KEY},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self._feedback()["status"], "CLOSED")
+        self.assertEqual(self._close_audit()["mode"], "HUMAN")
+
+    def test_close_feedback_idempotent_replay(self):
+        self._enable()
+        payload = {
+            "action": "CLOSE", "item_no": FEEDBACK_NO, "reason": "重复",
+            "owner_confirmed": True, "owner_confirmation_note": "重复反馈，结案",
+            "idempotency_key": "c17-fb-close-idem",
+        }
+        first = self._close(payload)
+        second = self._close(payload)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertTrue(second.json()["replayed"])
+        self.assertEqual(first.json()["data"], second.json()["data"])
+        conn = connect()
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'feedback_close'"
+            ).fetchone()["n"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
 
 
 class ListFilterRegressionTest(unittest.TestCase):
