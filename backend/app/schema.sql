@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS projects (
   allow_self_review INTEGER NOT NULL DEFAULT 0,
   allow_abort_proxy INTEGER NOT NULL DEFAULT 0,
   allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0,
+  allow_agent_feedback_close INTEGER NOT NULL DEFAULT 0,
   allow_release_version_fix_proxy INTEGER NOT NULL DEFAULT 0,
+  allow_public_attachment_upload INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -155,10 +157,12 @@ CREATE INDEX IF NOT EXISTS idx_items_iteration ON work_items(iteration_id);
 CREATE TABLE IF NOT EXISTS images (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id),
-  owner_type TEXT NOT NULL CHECK(owner_type IN ('feedback', 'work_item', 'iteration', 'report')),
+  owner_type TEXT NOT NULL CHECK(owner_type IN ('feedback', 'work_item', 'iteration', 'report', 'draft')),
   owner_no TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'image' CHECK(kind IN ('image', 'file')),
+  original_name TEXT NOT NULL DEFAULT '',
   file_name TEXT NOT NULL,
-  thumb_name TEXT NOT NULL,
+  thumb_name TEXT NOT NULL DEFAULT '',
   mime TEXT NOT NULL,
   width INTEGER NOT NULL,
   height INTEGER NOT NULL,
@@ -223,6 +227,8 @@ CREATE TABLE IF NOT EXISTS iterations (
   completion_confirm_agent_member_id INTEGER REFERENCES members(id),
   completion_confirm_owner_member_id INTEGER REFERENCES members(id),
   completion_confirm_note TEXT,
+  report_removal_log TEXT,
+  report_needs_resubmit INTEGER NOT NULL DEFAULT 0,
   release_note TEXT,
   release_note_generated_by INTEGER REFERENCES members(id),
   release_note_generated_at TEXT,

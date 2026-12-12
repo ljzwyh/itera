@@ -13,7 +13,7 @@ from typing import Any
 
 from ..auth import Principal, is_read_only, member_summary
 from ..common import ApiError, dump_json, load_json, utcnow
-from ..constants import ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN
+from ..constants import CONTENT_MAX_CHARS, ROLE_ADMIN, ROLE_REQUIREMENT_ADMIN, TITLE_MAX_CHARS
 from ..store import audit
 
 TARGET_WORK_ITEM = "work_item"
@@ -218,6 +218,12 @@ def _normalize(target_type: str, payload: dict, current: sqlite3.Row) -> dict[st
             raise ApiError("MISSING_FIELDS", "以下字段不能为空", 400, {"missing": [key]})
         if key in ("title", "description", "domain", "acceptance", "contact", "environment", "prereq_note"):
             value = str(value or "").strip() or (None if key in ("prereq_note", "contact", "environment") else "")
+        if key == "title" and len(value or "") > TITLE_MAX_CHARS:
+            raise ApiError("TITLE_TOO_LONG", f"标题不能超过 {TITLE_MAX_CHARS} 字符", 400,
+                           {"field": "title", "max_chars": TITLE_MAX_CHARS, "actual": len(value or "")})
+        if key in ("description", "acceptance") and len(value or "") > CONTENT_MAX_CHARS:
+            raise ApiError("CONTENT_TOO_LONG", f"正文不能超过 {CONTENT_MAX_CHARS} 字符", 400,
+                           {"field": key, "max_chars": CONTENT_MAX_CHARS, "actual": len(value or "")})
         if current[key] == value:
             continue
         changes[key] = value

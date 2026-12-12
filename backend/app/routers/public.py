@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import json
+import re
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from ..common import ApiError, dump_json, utcnow
-from ..config import DOCS_DIR, FRONTEND_DIR, MAX_IMAGES_PER_OWNER
+from ..config import DOCS_DIR, FRONTEND_DIR, MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_OWNER
 from ..database import get_db
 from ..presenters import feedback_row
 from ..services import agent_docs
@@ -169,16 +172,83 @@ def public_project(project_key: str, conn: sqlite3.Connection = Depends(get_db))
     if not project:
         raise ApiError("PROJECT_NOT_FOUND", "反馈入口不存在", 404)
     _require_active_project(project)
-    return _ok({"project_key": project["project_key"], "name": project["name"]})
+    return _ok({
+        "project_key": project["project_key"],
+        "name": project["name"],
+        "allow_public_attachment_upload": bool(project["allow_public_attachment_upload"]),
+        "attachment_limits": _public_attachment_limits(),
+    })
+
+
+def _public_attachment_limits() -> dict:
+    return {
+        "max_attachments": MAX_IMAGES_PER_OWNER,
+        "max_image_bytes": MAX_IMAGE_BYTES,
+        "max_file_bytes": MAX_FILE_BYTES,
+        "allowed_images": ["jpg", "jpeg", "png", "webp", "gif"],
+        "allowed_files": sorted(image_service.FILE_RULES),
+    }
+
+
+def _public_upload_owner(token: str) -> str:
+    return f"public:{token}"
+
+
+def _validate_upload_token(raw: str) -> str:
+    token = str(raw or "").strip()
+    if not token:
+        return secrets.token_hex(16)
+    if not re.fullmatch(r"[A-Za-z0-9]{8,64}", token):
+        raise ApiError("INVALID_UPLOAD_TOKEN", "上传令牌不合法", 400)
+    return token
+
+
+@router.post("/api/public/f/{project_key}/attachments")
+@router.post("/api/public/feedback/{project_key}/attachments")
+async def public_upload_attachment(project_key: str, request: Request,
+                                   conn: sqlite3.Connection = Depends(get_db)):
+    """公开反馈页的匿名附件上传：仅当项目开启 allow_public_attachment_upload 时可用。
+
+    上传落 draft 暂存，owner_no 绑定本次上传令牌；提交反馈时必须带回同一令牌，
+    正文引用只会挂载该令牌名下的暂存附件，避免匿名用户互相占用附件。
+    """
+    project = conn.execute("SELECT * FROM projects WHERE project_key = ?", (project_key,)).fetchone()
+    if not project:
+        raise ApiError("PROJECT_NOT_FOUND", "反馈入口不存在", 404)
+    _require_active_project(project)
+    if not project["allow_public_attachment_upload"]:
+        raise ApiError("PUBLIC_UPLOAD_DISABLED", "该项目未开启公开反馈附件上传", 403,
+                       {"setting": "allow_public_attachment_upload"})
+    try:
+        payload = json.loads(await request.body() or b"{}")
+    except ValueError as exc:
+        raise ApiError("INVALID_JSON", "请求体不是合法 JSON", 400) from exc
+    token = _validate_upload_token(payload.get("upload_token"))
+    owner_no = _public_upload_owner(token)
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM images WHERE project_id = ? AND owner_type = ? AND owner_no = ? "
+        "AND deleted_at IS NULL",
+        (project["id"], image_service.STAGING_OWNER_TYPE, owner_no),
+    ).fetchone()["n"]
+    if count >= MAX_IMAGES_PER_OWNER:
+        raise ApiError("TOO_MANY_IMAGES", f"单条最多 {MAX_IMAGES_PER_OWNER} 个附件", 400,
+                       {"max_images": MAX_IMAGES_PER_OWNER, "max_attachments": MAX_IMAGES_PER_OWNER})
+    attachment = image_service.add_image(
+        conn, project["id"], image_service.STAGING_OWNER_TYPE, owner_no,
+        str(payload.get("filename") or ""), str(payload.get("content_base64") or ""),
+        None, allow_draft=True,
+    )
+    return _ok({"upload_token": token, "attachment": attachment,
+                "limits": _public_attachment_limits()})
 
 
 def _save_screenshots(feedback_no: str, files: list[dict], project_id: int,
                       conn: sqlite3.Connection) -> list[str]:
-    """公开反馈的截图随提交动作落库，不开放单独的列表浏览。"""
+    """公开反馈的旧版截图字段随提交动作落库，不开放单独的列表浏览。"""
     if not isinstance(files, list):
         return []
     if len(files) > MAX_IMAGES_PER_OWNER:
-        raise ApiError("TOO_MANY_IMAGES", f"截图最多 {MAX_IMAGES_PER_OWNER} 张", 400)
+        raise ApiError("TOO_MANY_IMAGES", f"附件最多 {MAX_IMAGES_PER_OWNER} 个", 400)
     saved: list[str] = []
     for entry in files:
         if not isinstance(entry, dict):
@@ -204,7 +274,6 @@ async def submit_feedback(project_key: str, request: Request, conn: sqlite3.Conn
         expected = hmac.new(project["feedback_secret"].encode(), raw, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(signature, expected):
             raise ApiError("SIGNATURE_INVALID", "反馈签名校验失败", 401)
-    import json
     try:
         payload = json.loads(raw or b"{}")
     except ValueError as exc:
@@ -214,6 +283,12 @@ async def submit_feedback(project_key: str, request: Request, conn: sqlite3.Conn
     description = str(payload.get("description") or "").strip()
     if not title or not description:
         raise ApiError("MISSING_FIELDS", "标题与描述必填", 400)
+    screenshots = payload.get("screenshots") or []
+    upload_token = str(payload.get("upload_token") or "").strip()
+    attachment_ids = payload.get("attachment_ids") or []
+    if (screenshots or upload_token or attachment_ids) and not project["allow_public_attachment_upload"]:
+        raise ApiError("PUBLIC_UPLOAD_DISABLED", "该项目未开启公开反馈附件上传", 403,
+                       {"setting": "allow_public_attachment_upload"})
     fingerprint = hashlib.sha256(f"{title}\n{description}".encode()).hexdigest()
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
     duplicate = conn.execute(
@@ -227,11 +302,17 @@ async def submit_feedback(project_key: str, request: Request, conn: sqlite3.Conn
         return _ok(data)
 
     feedback = pools.create_feedback(conn, project, payload, source="PUBLIC", fingerprint=fingerprint)
-    screenshots = _save_screenshots(feedback["feedback_no"],
-                                    payload.get("screenshots") or [], project["id"], conn)
-    if screenshots:
+    staged_owner_no = _public_upload_owner(_validate_upload_token(upload_token)) if upload_token else None
+    image_service.attach_content_attachments(
+        conn, project["id"], "feedback", feedback["feedback_no"], [description],
+        actor_member_id=None, staged_owner_no=staged_owner_no, explicit_ids=attachment_ids,
+    )
+    saved = _save_screenshots(feedback["feedback_no"], screenshots, project["id"], conn)
+    attachments = image_service.images_for(conn, project["id"], "feedback", feedback["feedback_no"])
+    screenshots_json = saved or [item["original_url"] for item in attachments]
+    if screenshots_json:
         conn.execute("UPDATE feedbacks SET screenshots = ?, updated_at = ? WHERE id = ?",
-                     (dump_json(screenshots), utcnow(), feedback["id"]))
+                     (dump_json(screenshots_json), utcnow(), feedback["id"]))
     data = feedback_row(conn, get_feedback(conn, project["id"], feedback["feedback_no"]),
                         with_evaluations=False)
     data["deduplicated"] = False

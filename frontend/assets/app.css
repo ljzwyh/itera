@@ -179,6 +179,11 @@ p { margin: 0; }
 .kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px 14px; font-size: 13px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; color: var(--ink-2); word-break: break-word; }
+/* 只读配置摘要：成对挤进紧凑栅格，不再一项一行；说明统一挂在 info 图标上。 */
+.kv-grid { grid-template-columns: repeat(auto-fill, minmax(264px, 1fr)); gap: 7px 16px; align-items: center; }
+.kv-grid > div { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.kv-grid dt { flex: none; }
+.kv-grid dd { display: flex; align-items: center; gap: 6px; min-width: 0; }
 
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -270,6 +275,38 @@ input[type=text], input[type=password], input[type=number], input[type=date], se
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13, 107, 95, .09); }
 textarea { resize: vertical; min-height: 78px; }
+
+/* 项目配置：紧凑栅格，每项一行「名称 + 窄控件」，控件不再拉满整行；
+   说明文字收进 info 图标，悬停或键盘聚焦时才展开，页面不再被常驻说明一路撑长。 */
+.cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(264px, 1fr)); gap: 8px 12px; }
+.cfg-item {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.cfg-item:hover { border-color: var(--line-strong); }
+.cfg-label { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cfg-label label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cfg-select { flex: 0 0 auto; width: auto; max-width: 52%; margin-left: auto; padding: 5px 8px; border-radius: 8px; font-size: 12.5px; }
+.cfg-actions { grid-column: 1 / -1; display: grid; gap: 8px; margin-top: 4px; }
+.cfg-actions-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cfg-info {
+  flex: none; width: 15px; height: 15px; padding: 0; cursor: help;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface);
+  color: var(--muted); font-size: 10px; font-weight: 700; line-height: 1;
+}
+.cfg-info:hover, .cfg-info:focus-visible { color: var(--accent-dark); border-color: var(--accent); background: var(--accent-soft); }
+.cfg-info:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 气泡挂到整行（.cfg-item / 摘要格）上并限制在该格宽度内，窄窗口也不会溢出屏幕。 */
+.cfg-tip {
+  position: absolute; left: 0; bottom: calc(100% + 6px);
+  z-index: 40; width: max-content; max-width: min(264px, 100%); padding: 8px 10px;
+  border-radius: 8px; background: #22302c; color: #f3f6f4;
+  font-size: 11.5px; font-weight: 400; line-height: 1.6; text-align: left; white-space: normal;
+  box-shadow: 0 10px 24px rgba(24, 34, 30, .2);
+  opacity: 0; visibility: hidden; transition: opacity .12s ease, visibility .12s ease; pointer-events: none;
+}
+.cfg-info:hover .cfg-tip, .cfg-info:focus-visible .cfg-tip { opacity: 1; visibility: visible; }
 .check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink-2); font-weight: 500; }
 .check input { width: 15px; height: 15px; accent-color: var(--accent); }
 .role-option-list { display: flex; flex-direction: column; gap: 10px; width: 100%; }
@@ -375,6 +412,48 @@ textarea { resize: vertical; min-height: 78px; }
   font-size: 12px; cursor: pointer; background: var(--surface-soft);
 }
 .image-add:hover { border-color: var(--accent); color: var(--accent-dark); }
+.file-thumb { display: flex; align-items: center; justify-content: center; background: var(--surface); }
+.file-thumb-link { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px; text-decoration: none; color: var(--ink-2); width: 100%; }
+.file-ext { font-size: 11px; font-weight: 700; color: var(--accent-dark); letter-spacing: .04em; }
+.file-thumb-name { font-size: 10px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 附件历史列表：正文未引用的历史附件与文件 */
+.attach-history { margin-top: 6px; }
+.attach-list { display: flex; flex-direction: column; gap: 8px; }
+.attach-item {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft);
+}
+.attach-thumb { width: 46px; height: 46px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; cursor: zoom-in; flex: none; }
+.attach-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attach-ext {
+  width: 46px; height: 46px; flex: none; display: grid; place-items: center; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line); font-size: 10px; font-weight: 700;
+  color: var(--accent-dark); letter-spacing: .04em;
+}
+.attach-main { min-width: 0; flex: 1; }
+.attach-name { font-size: 13px; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+a.attach-name:hover { color: var(--accent-dark); text-decoration: underline; }
+.attach-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.attach-item .btn { flex: none; }
+/* 编辑器：工具栏 + 所见即所得/Markdown 切换 */
+.md-editor { margin-top: 2px; }
+.md-editor .toastui-editor-defaultUI { border-radius: 9px; }
+.md-editor-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+.md-editor-meta .over-limit { color: var(--red); font-weight: 600; }
+.md-attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.md-attach-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line-strong);
+  border-radius: 999px; background: var(--surface-soft); font-size: 12px; color: var(--ink-2); max-width: 100%;
+}
+.md-attach-chip button { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+.md-attach-chip button:hover { color: var(--red); }
+.md img.md-inline-image { cursor: zoom-in; border-radius: 6px; }
+.lightbox-delete {
+  position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%);
+  padding: 7px 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .35);
+  background: rgba(178, 59, 59, .82); color: #fff; font-size: 12.5px; cursor: pointer;
+}
+.lightbox-delete:hover { background: rgba(178, 59, 59, 1); }
 .lightbox {
   position: fixed; inset: 0; z-index: 3000; background: rgba(10, 16, 14, .92);
   display: flex; align-items: center; justify-content: center;
@@ -505,6 +584,8 @@ pre.report {
 .md img { max-width: 100%; height: auto; }
 .md strong { color: var(--ink); }
 .md a { color: var(--accent, inherit); text-decoration: underline; }
+/* 表单内 Markdown 实时预览：与详情正文同一套渲染样式，空内容时只显示提示 */
+.md-preview { margin-top: 6px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--surface-soft); min-height: 44px; }
 
 /* 日志：日期筛选、分页与叙述正文 */
 .log-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }

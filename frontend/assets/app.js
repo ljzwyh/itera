@@ -121,6 +121,13 @@ function badge(text, cls) {
   return `<span class="badge ${cls || 'gray'}">${esc(text)}</span>`;
 }
 
+/* 配置项说明：默认收进 info 图标，悬停或键盘聚焦时才显示，避免说明文字常驻把页面拉长。
+   标题旁只保留这一处图标，文案里不再叠加提示字符；图标只带自定义气泡，不再加 title 以免重复提示。 */
+function infoTip(text, label = '说明') {
+  if (!text) return '';
+  return `<button type="button" class="cfg-info" aria-label="${esc(label)}：${esc(text)}"><span aria-hidden="true">i</span><span class="cfg-tip" role="tooltip" aria-hidden="true">${esc(text)}</span></button>`;
+}
+
 /* 角色徽标：悬停展示该角色的一句话说明，文案与分配角色弹窗一致。 */
 function roleBadge(key, label, cls) {
   const hint = ROLE_HINTS[key];
@@ -331,10 +338,13 @@ const AUDIT_SENTENCES = {
       allow_iteration_review_proxy: 'Agent 代评审', allow_completion_confirm_proxy: 'Agent 代确认',
       allow_release_proxy: 'Agent 代发布', allow_self_review: '创建者自评审',
       allow_abort_proxy: 'Agent 代中止', allow_agent_feedback_promote: 'Agent 自主转正',
-      allow_release_version_fix_proxy: 'Agent 代修正发布版本' };
+      allow_agent_feedback_close: 'Agent 代结案反馈',
+      allow_release_version_fix_proxy: 'Agent 代修正发布版本',
+      allow_public_attachment_upload: '公开反馈页上传附件' };
     const flags = ['allow_iteration_review_proxy', 'allow_completion_confirm_proxy',
       'allow_release_proxy', 'allow_self_review', 'allow_abort_proxy', 'allow_agent_feedback_promote',
-      'allow_release_version_fix_proxy'];
+      'allow_agent_feedback_close',
+      'allow_release_version_fix_proxy', 'allow_public_attachment_upload'];
     const fmt = (key, value) => flags.includes(key) ? (value ? '允许' : '不允许') : (value ?? '—');
     const changes = Object.keys(fields)
       .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
@@ -343,9 +353,9 @@ const AUDIT_SENTENCES = {
   },
   image_upload: (r, a) => {
     const after = r.after || {};
-    return `${a} 为${auditObjectLabel(r.object_type)}「${r.object_id}」上传了图片「${after.original_name || `#${after.image_id}`}」`;
+    return `${a} 为${auditObjectLabel(r.object_type)}「${r.object_id}」上传了附件「${after.original_name || `#${after.image_id}`}」`;
   },
-  image_delete: (r, a) => `${a} 删除了${auditObjectLabel(r.object_type)}「${r.object_id}」的图片 #${(r.before || {}).image_id}`,
+  image_delete: (r, a) => `${a} 删除了${auditObjectLabel(r.object_type)}「${r.object_id}」的附件 #${(r.before || {}).image_id}`,
   memory_propose: (r, a) => {
     const after = r.after || {};
     const pending = after.status === 'pending' ? '，等待确认' : '，已生效';
@@ -539,18 +549,280 @@ function bindPager(prefix, data, onChange) {
   }));
 }
 
-/* Markdown 渲染：本地打包 marked + DOMPurify，支持 GFM 表格与代码块 */
+/* Markdown 渲染：本地打包 marked + DOMPurify，支持 GFM 表格与代码块。
+   链接与图片只允许 http(s)、mailto/tel 与站内相对路径，显式挡掉 javascript: 等非预期协议。 */
+const MARKDOWN_ALLOWED_URI = /^(?:(?:https?|mailto|tel):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i;
+const SAFE_IMAGE_SRC = /^(?:https?:\/\/|\/(?!\/)|\.{1,2}\/)/i;
+
+function guardImageSources(html) {
+  return String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const match = tag.match(/\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const src = (match ? (match[1] ?? match[2] ?? match[3]) : '').trim();
+    return SAFE_IMAGE_SRC.test(src) ? tag : '';
+  });
+}
+
 function renderMarkdown(source) {
   const text = String(source || '').replace(/\r\n?/g, '\n');
   if (!window.marked) return `<pre class="md-code">${esc(text)}</pre>`;
   const raw = window.marked.parse(text, { gfm: true, breaks: false });
   const safe = window.DOMPurify
-    ? window.DOMPurify.sanitize(raw, { FORBID_TAGS: ['style'], FORBID_ATTR: ['style'] })
+    ? window.DOMPurify.sanitize(raw, {
+      FORBID_TAGS: ['style'],
+      FORBID_ATTR: ['style'],
+      ALLOWED_URI_REGEXP: MARKDOWN_ALLOWED_URI,
+    })
     : raw;
-  return safe
+  return guardImageSources(safe)
     .replace(/<table>/g, '<div class="md-table-wrap"><table>')
     .replace(/<\/table>/g, '</table></div>')
     .replace(/<a /g, '<a target="_blank" rel="noopener noreferrer" ');
+}
+
+/* 正文内联附件：正文只存稳定占位符 itera://image/<id>（图片）或 itera://file/<id>（文件），
+   渲染时换成当前签名链接。附件已删除或不属于当前对象时降级为可见文字，不产生破图。 */
+const POOL_IMAGE_PLACEHOLDER = /!\[([^\]\n]*)\]\(itera:\/\/image\/([A-Za-z0-9_-]+)\)/g;
+const ATTACH_PLACEHOLDER_ANY = /itera:\/\/(?:image|file)\/([A-Za-z0-9_-]+)/g;
+const ATTACH_MAX = 6;
+const ATTACH_IMAGE_BYTES = 10 * 1024 * 1024;
+const ATTACH_FILE_BYTES = 50 * 1024 * 1024;
+const ATTACH_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+const ATTACH_FILE_EXT = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  'txt', 'log', 'md', 'csv', 'json', 'zip', 'mp4', 'webm'];
+const ATTACH_ACCEPT = ATTACH_IMAGE_EXT.concat(ATTACH_FILE_EXT).map((ext) => `.${ext}`).join(',');
+
+function attachmentExt(name) {
+  const text = String(name || '').toLowerCase();
+  const dot = text.lastIndexOf('.');
+  return dot >= 0 ? text.slice(dot + 1) : '';
+}
+
+function attachmentIsImage(attachment) {
+  if (!attachment) return false;
+  if (typeof attachment.is_image === 'boolean') return attachment.is_image;
+  return String(attachment.mime || '').startsWith('image/');
+}
+
+function attachmentName(attachment) {
+  return (attachment && (attachment.original_name || attachment.filename)) || '附件';
+}
+
+function attachmentSizeLabel(size) {
+  const bytes = Number(size || 0);
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+}
+
+function referencedAttachmentIds(...texts) {
+  const ids = new Set();
+  texts.forEach((text) => {
+    const matches = String(text || '').match(ATTACH_PLACEHOLDER_ANY) || [];
+    matches.forEach((token) => {
+      const parts = token.split('/');
+      if (parts.length) ids.add(parts[parts.length - 1]);
+    });
+  });
+  return ids;
+}
+
+function renderPoolMarkdown(source, images, options = {}) {
+  const byId = new Map((images || []).map((image) => [String(image.id), image]));
+  const text = String(source || '').replace(/\r\n?/g, '\n').replace(
+    POOL_IMAGE_PLACEHOLDER,
+    (_all, alt, imageId) => {
+      const image = byId.get(imageId);
+      if (!image) return `\n\n**［附件已删除或不属于本对象：${imageId}］**\n\n`;
+      if (!attachmentIsImage(image)) {
+        return `\n\n📎 **[${attachmentName(image)}](${imageSrc(image, false)})**\n\n`;
+      }
+      const src = imageSrc(image, false);
+      if (options.interactive) {
+        return `<img src="${esc(src)}" alt="${esc(alt || '图片')}" data-md-image="${esc(image.id)}" class="md-inline-image">`;
+      }
+      return `![${alt || '图片'}](${src})`;
+    },
+  );
+  return renderMarkdown(text);
+}
+
+const MARKDOWN_FIELD_HINT = '支持 Markdown；可直接粘贴截图或选择图片/文件，图片会自动插入正文。单条最多 6 个附件（图片与文件合计），图片单张 ≤10MB，文件单个 ≤50MB。';
+
+function bindMarkdownPreview(root, sourceSelector, targetSelector, images) {
+  const source = $(sourceSelector, root);
+  const target = $(targetSelector, root);
+  if (!source || !target) return;
+  const update = () => {
+    const text = source.value.trim();
+    target.innerHTML = text
+      ? renderPoolMarkdown(text, images)
+      : '<div class="hint">预览区：输入后在此查看渲染效果</div>';
+  };
+  source.addEventListener('input', update);
+  update();
+}
+
+/* 编辑器展示值：把 itera:// 占位符换成本次会话可访问的签名链接，便于所见即所得直接显示图片。 */
+function attachmentDisplayMarkdown(source, images) {
+  const byId = new Map((images || []).map((image) => [String(image.id), image]));
+  return String(source || '').replace(
+    /itera:\/\/(image|file)\/([A-Za-z0-9_-]+)/g,
+    (all, kind, imageId) => {
+      const attachment = byId.get(imageId);
+      if (!attachment) return all;
+      return imageSrc(attachment, false);
+    },
+  );
+}
+
+/* 编辑器保存值：把签名链接换回稳定占位符；非图片链接写成 itera://file/<id>。 */
+function attachmentStorageMarkdown(markdown) {
+  return String(markdown || '').replace(
+    /(!?)\[([^\]\n]*)\]\(([^)\s]*)\/api\/images\/([A-Za-z0-9_-]+)(?:\/thumb)?(?:\?[^)\s]*)?\)/g,
+    (all, bang, alt, prefix, imageId) => `${bang}[${alt}](itera://${bang ? 'image' : 'file'}/${imageId})`,
+  );
+}
+
+function syncMarkdownEditors(root) {
+  $$('textarea[data-md-editor]', root || document).forEach((textarea) => {
+    if (!textarea._iteraEditor || !textarea.isConnected) return;
+    try {
+      textarea.value = attachmentStorageMarkdown(textarea._iteraEditor.editor.getMarkdown());
+    } catch (err) { /* 编辑器已销毁时保留 textarea 原值 */ }
+  });
+}
+
+function editorAttachmentIds(root, selector) {
+  const textarea = $(selector, root);
+  if (!textarea || !textarea._iteraEditor) return [];
+  return Array.from(textarea._iteraEditor.uploads.keys());
+}
+
+/* 接入 vendored Toast UI Editor：工具栏 + 所见即所得/Markdown 切换 + 粘贴图片自动上传。
+   原 textarea 保留为数据源（隐藏），表单提交逻辑继续读取 .value；无编辑器资源时回退纯文本。 */
+function mountMarkdownEditor(root, selector, options = {}) {
+  const host = root || document;
+  const textarea = $(selector, host);
+  if (!textarea) return null;
+  const images = options.images || [];
+  if (!window.toastui || !window.toastui.Editor) {
+    textarea.hidden = false;
+    if (options.previewSelector) bindMarkdownPreview(host, selector, options.previewSelector, images);
+    return null;
+  }
+  const uploads = new Map();
+  const container = document.createElement('div');
+  container.className = 'md-editor';
+  textarea.parentNode.insertBefore(container, textarea);
+  textarea.hidden = true;
+  const meta = document.createElement('div');
+  meta.className = 'md-editor-meta';
+  const attachmentList = document.createElement('div');
+  attachmentList.className = 'md-attach-list';
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  fileInput.accept = ATTACH_ACCEPT;
+  textarea.parentNode.insertBefore(meta, textarea);
+  textarea.parentNode.insertBefore(attachmentList, textarea);
+  textarea.parentNode.insertBefore(fileInput, textarea);
+
+  const updateMeta = () => {
+    const chars = textarea.value.length;
+    const total = images.length + uploads.size;
+    meta.innerHTML = `<span class="${chars > 20000 ? 'over-limit' : ''}">${chars} / 20000 字符</span>
+      <span class="${total >= ATTACH_MAX ? 'over-limit' : ''}">附件 ${total} / ${ATTACH_MAX}</span>`;
+    if (options.onChange) options.onChange(textarea.value);
+  };
+
+  const renderAttachments = () => {
+    const rows = Array.from(uploads.values()).map((attachment) => `
+      <span class="md-attach-chip" data-chip="${esc(attachment.id)}">
+        ${attachment.is_image ? '图片' : '文件'} · ${esc(attachmentName(attachment))}
+        <button type="button" data-chip-remove="${esc(attachment.id)}" title="移除">×</button>
+      </span>`).join('');
+    attachmentList.innerHTML = rows;
+    $$('[data-chip-remove]', attachmentList).forEach((button) => {
+      button.addEventListener('click', async () => {
+        const imageId = button.dataset.chipRemove;
+        try {
+          await api(`/api/images/${encodeURIComponent(imageId)}`, { method: 'DELETE' });
+        } catch (err) { errorToast(err); return; }
+        uploads.delete(imageId);
+        renderAttachments();
+        updateMeta();
+      });
+    });
+  };
+
+  const readBase64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+
+  const uploadOne = async (file) => {
+    const ext = attachmentExt(file.name);
+    const looksImage = ATTACH_IMAGE_EXT.includes(ext) || String(file.type || '').startsWith('image/');
+    if (!ATTACH_IMAGE_EXT.includes(ext) && !ATTACH_FILE_EXT.includes(ext)) {
+      throw new Error(`「${file.name}」类型不支持，仅允许图片、PDF、Office 文档、文本/日志、zip 与录屏`);
+    }
+    if (looksImage && file.size > ATTACH_IMAGE_BYTES) throw new Error(`「${file.name}」超过 10MB`);
+    if (!looksImage && file.size > ATTACH_FILE_BYTES) throw new Error(`「${file.name}」超过 50MB`);
+    if (images.length + uploads.size >= ATTACH_MAX) throw new Error(`单条最多 ${ATTACH_MAX} 个附件`);
+    const content = await readBase64(file);
+    const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/images`, {
+      method: 'POST',
+      body: { owner_type: 'draft', filename: file.name, content_base64: content },
+    });
+    uploads.set(data.id, data);
+    renderAttachments();
+    updateMeta();
+    return data;
+  };
+
+  const editor = new window.toastui.Editor({
+    el: container,
+    height: options.height || '260px',
+    initialEditType: 'wysiwyg',
+    previewStyle: 'tab',
+    usageStatistics: false,
+    initialValue: attachmentDisplayMarkdown(textarea.value, images),
+    toolbarItems: [
+      ['heading', 'bold', 'italic', 'strike'],
+      ['hr', 'quote'],
+      ['ul', 'ol', 'task'],
+      ['table', 'link'],
+      ['code', 'codeblock'],
+      ['image', { name: 'attachFile', tooltip: '上传文件', command: 'attachFile' }],
+    ],
+    hooks: {
+      addImageBlobHook: async (blob, callback) => {
+        try {
+          const name = blob.name || `pasted-${Date.now()}.png`;
+          const data = await uploadOne(new File([blob], name, { type: blob.type || 'image/png' }));
+          callback(data.signed_url, data.original_name || name);
+        } catch (err) { errorToast(err); }
+      },
+    },
+  });
+  editor.addCommand('attachFile', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const files = Array.from(fileInput.files || []);
+    fileInput.value = '';
+    for (const file of files) {
+      try { await uploadOne(file); } catch (err) { errorToast(err); }
+    }
+  });
+  editor.on('change', () => {
+    textarea.value = attachmentStorageMarkdown(editor.getMarkdown());
+    updateMeta();
+  });
+  textarea._iteraEditor = { editor, uploads };
+  renderAttachments();
+  updateMeta();
+  return textarea._iteraEditor;
 }
 
 const REPORT_SKELETON = [
@@ -718,7 +990,12 @@ async function api(path, options = {}) {
   if (body !== null) headers['Content-Type'] = 'application/json';
   let response;
   try {
-    response = await fetch(path, { method, headers, body: body === null ? undefined : JSON.stringify(body) });
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === null ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+    });
   } catch (err) {
     throw new Error('无法连接服务器，请确认后端已启动');
   }
@@ -759,7 +1036,23 @@ function clearSession() {
 
 let modalReturnFocus = null;
 
+/* 列表与详情请求序号：写入后重新拉取时，丢弃更早发出的旧响应，避免旧数据覆盖新数据。 */
+let poolListRequestSeq = 0;
+let detailRequestSeq = 0;
+
+/* 销毁编辑器实例，避免关闭/替换弹窗后旧实例继续持有旧值并触发 change。 */
+function destroyMarkdownEditors(root) {
+  $$('textarea[data-md-editor]', root || document).forEach((textarea) => {
+    const handle = textarea._iteraEditor;
+    if (!handle) return;
+    try { handle.editor.destroy(); } catch (err) { /* 实例已销毁时忽略 */ }
+    delete textarea._iteraEditor;
+  });
+}
+
 function closeModal() {
+  detailRequestSeq += 1;
+  destroyMarkdownEditors($('#modal-root'));
   $('#modal-root').innerHTML = '';
   const target = modalReturnFocus;
   modalReturnFocus = null;
@@ -769,6 +1062,7 @@ function closeModal() {
 function openModal({ title, sub = '', body = '', footer = '', wide = false, onMount = null }) {
   modalReturnFocus = document.activeElement;
   const root = $('#modal-root');
+  destroyMarkdownEditors(root);
   root.innerHTML = `
     <div class="modal-overlay">
       <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
@@ -1163,12 +1457,48 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 /*
- * 写操作统一刷新入口：关闭弹窗后从服务端重新取数，避免操作后仍需手动刷新。
- * context=true 用于影响全局上下文的写入（成员/角色/项目设置/项目归档恢复/创建项目等）。
+ * 写操作统一刷新入口（唯一入口，所有写操作都必须走这里）。
+ * - detail：写入后重新打开/替换当前详情弹窗，先刷新详情，避免关闭重开造成闪烁；
+ * - context：影响成员/角色/项目上下文的写入；
+ * - to：需要跳转的目标地址。
+ * 当前页是反馈池或需求/BUG 池时，直接原地重新拉取列表，保留筛选、分页与滚动位置，
+ * 不再整页替换成「加载中…」；其他页面走 route() 重新渲染。
  */
-async function refreshAfterWrite(options = {}) {
-  const { context = false, to = null } = options;
+let writeRefreshSeq = 0;
+
+function currentPoolListView() {
+  const raw = (location.hash || '').replace(/^#\/?/, '');
+  const page = raw.split('/').filter(Boolean)[0] || 'dashboard';
+  if (page === 'feedback') return viewFeedback;
+  if (page === 'items') return viewItems;
+  return null;
+}
+
+async function refreshCurrentView() {
+  const listView = currentPoolListView();
+  if (!listView) {
+    await route();
+    return;
+  }
+  const scrollY = window.scrollY;
+  try {
+    await listView();
+  } catch (err) {
+    await route();
+    return;
+  }
+  const top = Math.min(scrollY, document.documentElement.scrollHeight);
+  window.scrollTo(0, top);
+  requestAnimationFrame(() => window.scrollTo(0, top));
+}
+
+async function afterWrite(options = {}) {
+  const { context = false, to = null, detail = null } = options;
+  const seq = ++writeRefreshSeq;
   closeModal();
+  if (detail) {
+    try { await detail(); } catch (err) { /* 详情刷新失败时由列表与路由兜底 */ }
+  }
   if (context) {
     if (state.token) {
       try {
@@ -1195,9 +1525,26 @@ async function refreshAfterWrite(options = {}) {
     location.hash = to;
     return;
   }
-  await route();
+  // 后一次写入优先：更早的刷新流程不再覆盖新结果。
+  if (seq !== writeRefreshSeq) return;
+  await refreshCurrentView();
   if (state.projectKey) loadNotifications();
 }
+
+/* 回到页面时补拉一次池子列表：覆盖 Agent、其他标签页或后台写入后页面没有主动通知的情况。 */
+let lastReturnRefreshAt = 0;
+function refreshPoolOnReturn() {
+  if (!state.token || document.hidden || !currentPoolListView()) return;
+  if (($('#modal-root') || {}).innerHTML && $('#modal-root').innerHTML.trim()) return;
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+  const now = Date.now();
+  if (now - lastReturnRefreshAt < 5000) return;
+  lastReturnRefreshAt = now;
+  refreshCurrentView().catch(() => {});
+}
+window.addEventListener('focus', refreshPoolOnReturn);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPoolOnReturn(); });
 
 /* ============================== 迭代看板 ============================== */
 
@@ -1321,7 +1668,9 @@ async function viewFeedback() {
   if (feedbackFilter.status) params.set('status', feedbackFilter.status);
   if (feedbackFilter.progress) params.set('progress', feedbackFilter.progress);
   if (feedbackFilter.q) params.set('q', feedbackFilter.q);
+  const seq = ++poolListRequestSeq;
   const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/feedback?${params.toString()}`);
+  if (seq !== poolListRequestSeq || !$('#view')) return;
   const counts = data.counts || {};
   const statuses = data.statuses || {};
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
@@ -1415,21 +1764,32 @@ function imageSrc(image, thumb = true) {
 
 function imageGalleryHtml(images, canWrite) {
   const list = images || [];
-  const thumbs = list.map((image, index) => `
+  const thumbs = list.map((image, index) => {
+    if (!attachmentIsImage(image)) {
+      return `<div class="image-thumb file-thumb">
+        <a class="file-thumb-link" href="${esc(imageSrc(image, false))}" target="_blank" rel="noopener" title="${esc(attachmentName(image))}">
+          <span class="file-ext">${esc((attachmentExt(attachmentName(image)) || 'FILE').toUpperCase().slice(0, 4))}</span>
+          <span class="file-thumb-name">${esc(attachmentName(image))}</span>
+        </a>
+        ${canWrite ? `<button type="button" class="image-del" data-image-delete="${esc(image.id)}" title="删除">×</button>` : ''}
+      </div>`;
+    }
+    return `
     <div class="image-thumb">
-      <button type="button" class="image-open" data-image-index="${index}" title="${esc(`${image.width}×${image.height} · ${Math.round((image.size || 0) / 1024)}KB`)}">
+      <button type="button" class="image-open" data-image-index="${index}" title="${esc(`${image.width}×${image.height} · ${Math.round((image.size || 0) / 1024)}KB · ID ${image.id}`)}">
         <img src="${esc(imageSrc(image, true))}" alt="图片 ${index + 1}" loading="lazy">
       </button>
       ${canWrite ? `<button type="button" class="image-del" data-image-delete="${esc(image.id)}" title="删除">×</button>` : ''}
-    </div>`).join('');
+    </div>`;
+  }).join('');
   const add = canWrite
     ? `<label class="image-add"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-image-input>＋ 添加图片</label>`
     : '';
   return `<div class="image-gallery">${thumbs}${add}</div>
-    <div class="hint" style="margin-top:6px">最多 ${MAX_IMAGE_FILES} 张，单张不超过 10MB；点击缩略图查看原图。</div>`;
+    <div class="hint" style="margin-top:6px">最多 ${MAX_IMAGE_FILES} 个附件（图片与文件合计），单张图片不超过 10MB；点击缩略图查看原图。</div>`;
 }
 
-function openLightbox(images, startIndex) {
+function openLightbox(images, startIndex, options = {}) {
   const list = images || [];
   if (!list.length) return;
   let current = Math.max(0, Math.min(startIndex || 0, list.length - 1));
@@ -1440,14 +1800,15 @@ function openLightbox(images, startIndex) {
     <button type="button" class="lightbox-nav prev" title="上一张">‹</button>
     <img alt="原图">
     <button type="button" class="lightbox-nav next" title="下一张">›</button>
-    <div class="lightbox-caption"></div>`;
+    <div class="lightbox-caption"></div>
+    ${options.canDelete ? '<button type="button" class="lightbox-delete">删除附件</button>' : ''}`;
   document.body.appendChild(overlay);
   const img = overlay.querySelector('img');
   const caption = overlay.querySelector('.lightbox-caption');
   const render = () => {
     const image = list[current];
     img.src = imageSrc(image, false);
-    caption.textContent = `${current + 1} / ${list.length} · ${image.width}×${image.height} · ${Math.round((image.size || 0) / 1024)}KB`;
+    caption.textContent = `${current + 1} / ${list.length} · ${attachmentName(image)} · ${attachmentSizeLabel(image.size)}`;
   };
   const step = (delta) => { current = (current + delta + list.length) % list.length; render(); };
   const close = () => {
@@ -1463,6 +1824,17 @@ function openLightbox(images, startIndex) {
   overlay.querySelector('.lightbox-close').addEventListener('click', close);
   overlay.querySelector('.prev').addEventListener('click', () => step(-1));
   overlay.querySelector('.next').addEventListener('click', () => step(1));
+  const deleteBtn = overlay.querySelector('.lightbox-delete');
+  if (deleteBtn) deleteBtn.addEventListener('click', async () => {
+    const image = list[current];
+    if (!confirm(`确认删除附件「${attachmentName(image)}」？正文中的引用会降级为文字提示。`)) return;
+    try {
+      await api(`/api/images/${encodeURIComponent(image.id)}`, { method: 'DELETE' });
+      close();
+      toast('附件已删除', 'success');
+      if (options.onDelete) options.onDelete(image);
+    } catch (err) { errorToast(err); }
+  });
   document.addEventListener('keydown', onKey);
   render();
 }
@@ -1470,14 +1842,15 @@ function openLightbox(images, startIndex) {
 function mountImageGallery(root, { ownerType, ownerNo, images, canWrite, onChanged }) {
   const list = images || [];
   $$('[data-image-index]', root).forEach((button) => {
-    button.addEventListener('click', () => openLightbox(list, Number(button.dataset.imageIndex)));
+    button.addEventListener('click', () => openLightbox(list, Number(button.dataset.imageIndex),
+      { canDelete: canWrite, onDelete: onChanged }));
   });
   $$('[data-image-delete]', root).forEach((button) => {
     button.addEventListener('click', async () => {
-      if (!confirm('确认删除这张图片？')) return;
+      if (!confirm('确认删除这个附件？')) return;
       try {
         await api(`/api/images/${encodeURIComponent(button.dataset.imageDelete)}`, { method: 'DELETE' });
-        toast('图片已删除', 'success');
+        toast('附件已删除', 'success');
         if (onChanged) onChanged();
       } catch (err) { errorToast(err); }
     });
@@ -1511,6 +1884,75 @@ function mountImageGallery(root, { ownerType, ownerNo, images, canWrite, onChang
       } catch (err) { errorToast(err); }
     }
     if (onChanged) onChanged();
+  });
+}
+
+/* 详情页「历史附件」：正文未引用的图片与所有非图片文件，只读展示但保留删除能力。 */
+function attachmentHistoryHtml(images, texts, canWrite) {
+  const list = images || [];
+  const referenced = referencedAttachmentIds(...(Array.isArray(texts) ? texts : [texts]));
+  const rest = list.filter((image) => !referenced.has(String(image.id)));
+  if (!rest.length) return '';
+  const items = rest.map((image) => {
+    const name = esc(attachmentName(image));
+    const isImage = attachmentIsImage(image);
+    const open = isImage
+      ? `<button type="button" class="attach-thumb" data-history-open="${esc(image.id)}" title="查看原图">
+           <img src="${esc(imageSrc(image, true))}" alt="${name}" loading="lazy"></button>`
+      : `<span class="attach-ext">${esc((attachmentExt(attachmentName(image)) || 'FILE').toUpperCase().slice(0, 4))}</span>`;
+    const nameHtml = isImage
+      ? `<div class="attach-name">${name}</div>`
+      : `<a class="attach-name" href="${esc(imageSrc(image, false))}" target="_blank" rel="noopener">${name}</a>`;
+    return `<div class="attach-item">${open}
+      <div class="attach-main">${nameHtml}
+        <div class="attach-sub">${isImage ? '图片' : '文件'} · ${attachmentSizeLabel(image.size)}${isImage ? ` · ${image.width}×${image.height}` : ''}</div>
+      </div>
+      ${canWrite ? `<button type="button" class="btn sm ghost" data-history-delete="${esc(image.id)}">删除</button>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="attach-history">
+    <div class="card-title" style="font-size:13px;margin-bottom:6px">历史附件</div>
+    <div class="hint" style="margin-bottom:8px">正文未引用的历史附件在此只读展示；正文中的图片请直接在正文查看与删除。</div>
+    <div class="attach-list">${items}</div>
+  </div>`;
+}
+
+function bindAttachmentHistory(root, { images, canWrite, onChanged }) {
+  const list = images || [];
+  const referenced = new Set();
+  $$('img[data-md-image]', root).forEach((img) => referenced.add(img.dataset.mdImage));
+  $$('[data-history-open]', root).forEach((button) => {
+    button.addEventListener('click', () => {
+      const imageId = button.dataset.historyOpen;
+      const ordered = list.filter((image) => attachmentIsImage(image));
+      const index = Math.max(0, ordered.findIndex((image) => String(image.id) === imageId));
+      openLightbox(ordered, index, { canDelete: canWrite, onDelete: onChanged });
+    });
+  });
+  $$('[data-history-delete]', root).forEach((button) => {
+    button.addEventListener('click', async () => {
+      const image = list.find((item) => String(item.id) === button.dataset.historyDelete);
+      if (!confirm(`确认删除附件「${attachmentName(image)}」？`)) return;
+      try {
+        await api(`/api/images/${encodeURIComponent(button.dataset.historyDelete)}`, { method: 'DELETE' });
+        toast('附件已删除', 'success');
+        if (onChanged) onChanged();
+      } catch (err) { errorToast(err); }
+    });
+  });
+}
+
+function bindInlineAttachments(root, { images, canWrite, onChanged }) {
+  const list = images || [];
+  $$('img[data-md-image]', root).forEach((img) => {
+    img.classList.add('md-inline-image');
+    img.title = '点击查看原图';
+    img.addEventListener('click', () => {
+      const imageId = img.dataset.mdImage;
+      const ordered = list.filter((image) => attachmentIsImage(image));
+      const index = Math.max(0, ordered.findIndex((image) => String(image.id) === imageId));
+      openLightbox(ordered, index, { canDelete: canWrite, onDelete: onChanged });
+    });
   });
 }
 
@@ -1549,7 +1991,9 @@ function downstreamHtml(fb) {
 
 async function openFeedback(feedbackNo) {
   try {
+    const seq = ++detailRequestSeq;
     const fb = await api(`/api/feedback/${encodeURIComponent(feedbackNo)}`);
+    if (seq !== detailRequestSeq) return;
     const terminal = ['PROMOTED', 'CLOSED'].includes(fb.status);
     const canWrite = !isArchived() && !isReadOnly();
     const internal = fb.can_view_internal !== false;
@@ -1571,14 +2015,14 @@ async function openFeedback(feedbackNo) {
       body: `
         <div class="item-badges" style="margin-bottom:14px">${feedbackCombinedBadge(fb)} ${fb.promoted_to ? badge(`转正条目：${fb.promoted_to}`, 'green') : ''} ${fb.close_reason ? badge(`结案：${fb.close_reason}`, 'gray') : ''}</div>
         <dl class="kv">
-          <dt>问题描述</dt><dd style="white-space:pre-wrap">${esc(fb.description)}</dd>
+          <dt>问题描述</dt><dd><div class="md">${renderPoolMarkdown(fb.description, fb.images, { interactive: canWrite })}</div></dd>
           ${internal ? `<dt>联系人</dt><dd>${esc(fb.contact || '—')}</dd>
           <dt>环境信息</dt><dd>${esc(fb.environment || '—')}</dd>` : ''}
           <dt>转正条目</dt><dd>${fb.promoted_to ? `<a href="#/items">${esc(fb.promoted_to)}</a>` : '—'}</dd>
           ${internal ? `<dt>结案原因</dt><dd>${esc(fb.close_reason || '—')}</dd>
           <dt>提交通道 / 主体</dt><dd>${esc(fb.submit_channel_label || '历史数据（通道未知）')} / ${esc(fb.subject_type_label || '历史数据（通道未知）')}${fb.subject_owner ? ` <span class="hint">所属自然人：${esc(fb.subject_owner.name)}</span>` : ''}</dd>` : ''}
         </dl>
-        <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">图片附件</div>${imageGalleryHtml(fb.images, canWrite)}</div>
+        <div style="margin-top:18px">${attachmentHistoryHtml(fb.images, [fb.description], canWrite)}</div>
         ${downstreamHtml(fb)}
         ${internal ? `<div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(fb.evaluations)}</div>` : ''}`,
       footer: `<div class="left btn-row">${actions.join('')}<button class="btn" data-versions>版本历史</button></div><button class="btn ghost" data-close>关闭</button>`,
@@ -1598,12 +2042,15 @@ async function openFeedback(feedbackNo) {
         const closeBtn = $('[data-close-feedback]', root);
         if (closeBtn) closeBtn.addEventListener('click', () => openCloseFeedback(fb));
         $$('[data-progress-item]', root).forEach((el) => el.addEventListener('click', () => openItem(el.dataset.progressItem)));
-        mountImageGallery(root, {
-          ownerType: 'feedback',
-          ownerNo: fb.feedback_no,
+        bindInlineAttachments(root, {
           images: fb.images || [],
           canWrite,
-          onChanged: () => { closeModal(); openFeedback(fb.feedback_no); },
+          onChanged: () => afterWrite({ detail: () => openFeedback(fb.feedback_no) }),
+        });
+        bindAttachmentHistory(root, {
+          images: fb.images || [],
+          canWrite,
+          onChanged: () => afterWrite({ detail: () => openFeedback(fb.feedback_no) }),
         });
       },
     });
@@ -1615,7 +2062,7 @@ async function changeFeedbackStatus(feedbackNo, status) {
     await api(`/api/feedback/${encodeURIComponent(feedbackNo)}/status`, { method: 'POST', body: { status } });
     closeModal();
     toast('反馈状态已更新', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
@@ -1653,7 +2100,7 @@ function openEvaluationForm(targetType, targetNo, onDone) {
           await api(path, { method: 'POST', body: { evaluation } });
           closeModal();
           toast('评估已保存', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
           if (onDone) onDone();
         } catch (err) { errorToast(err); }
       });
@@ -1711,7 +2158,7 @@ function openPromoteForm(fb) {
           const result = await api(`/api/feedback/${encodeURIComponent(fb.feedback_no)}/promote`, { method: 'POST', body });
           closeModal();
           toast(`已转正为 ${result.work_item.item_no}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -1731,7 +2178,7 @@ function openCloseFeedback(fb) {
           await api(`/api/feedback/${encodeURIComponent(fb.feedback_no)}/close`, { method: 'POST', body: { reason: $('#close-reason', root).value } });
           closeModal();
           toast('反馈已结案', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -1744,8 +2191,8 @@ function openCreateFeedback() {
     sub: '成员代客户录入，来源标记为成员录入',
     body: `
       <form class="form" id="feedback-create-form">
-        <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="cf-title"></div>
-        <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="cf-description"></textarea></div>
+        <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="cf-title" maxlength="200"></div>
+        <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="cf-description" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row two">
           <div class="form-row"><label>联系人</label><input type="text" id="cf-contact" placeholder="可选"></div>
           <div class="form-row"><label>环境信息</label><input type="text" id="cf-environment" placeholder="可选"></div>
@@ -1754,18 +2201,22 @@ function openCreateFeedback() {
       </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="cf-save">保存</button>',
     onMount: (root) => {
+      mountMarkdownEditor(root, '#cf-description', { images: [], height: '260px' });
       $('#cf-save', root).addEventListener('click', async () => {
+        syncMarkdownEditors(root);
         const title = $('#cf-title', root).value.trim();
         const description = $('#cf-description', root).value.trim();
         if (!title || !description) return toast('标题与描述必填', 'error');
         try {
           await api(`/api/projects/${encodeURIComponent(state.projectKey)}/feedback`, {
             method: 'POST',
-            body: { title, description, contact: $('#cf-contact', root).value.trim(), environment: $('#cf-environment', root).value.trim() },
+            body: { title, description, contact: $('#cf-contact', root).value.trim(),
+              environment: $('#cf-environment', root).value.trim(),
+              attachment_ids: editorAttachmentIds(root, '#cf-description') },
           });
           closeModal();
           toast('反馈已录入', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -1780,7 +2231,9 @@ async function viewItems() {
   if (itemFilter.status) params.set('status', itemFilter.status);
   if (itemFilter.type) params.set('type', itemFilter.type);
   if (itemFilter.q) params.set('q', itemFilter.q);
+  const seq = ++poolListRequestSeq;
   const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/work-items?${params.toString()}`);
+  if (seq !== poolListRequestSeq || !$('#view')) return;
   const counts = data.counts || {};
   const tabs = [['', '全部'], ['PENDING', '待处理'], ['SCHEDULED', '已排期'], ['DONE', '已完成'], ['CLOSED', '已关闭']];
 
@@ -1834,7 +2287,9 @@ async function viewItems() {
 
 async function openItem(itemNo) {
   try {
+    const seq = ++detailRequestSeq;
     const item = await api(`/api/work-items/${encodeURIComponent(itemNo)}`);
+    if (seq !== detailRequestSeq) return;
     const locked = Boolean(item.locked) || ['DONE', 'CLOSED'].includes(item.status);
     const editable = Boolean(item.can_edit) && !locked;
     const canWrite = !isArchived() && !isReadOnly();
@@ -1851,17 +2306,17 @@ async function openItem(itemNo) {
         </div>
         ${locked ? `<div class="notice" style="margin-bottom:12px">条目已${item.status === 'DONE' ? '完成' : '关闭'}，正文、评估与版本回退均已锁定；确需更正请补充说明或新建条目。</div>` : ''}
         <dl class="kv">
-          <dt>描述</dt><dd style="white-space:pre-wrap">${esc(item.description)}</dd>
+          <dt>描述</dt><dd><div class="md">${renderPoolMarkdown(item.description, item.images, { interactive: canWrite })}</div></dd>
           <dt>功能域</dt><dd>${esc(item.domain || '—')}</dd>
           <dt>影响面 / 严重度</dt><dd>${esc(IMPACT_LABELS[item.impact] || item.impact || '—')} / ${esc(SEVERITY_LABELS[item.severity] || item.severity || '—')}</dd>
-          <dt>验收口径</dt><dd style="white-space:pre-wrap">${esc(item.acceptance || '—')}</dd>
+          <dt>验收口径</dt><dd><div class="md">${renderPoolMarkdown(item.acceptance || '—', item.images, { interactive: canWrite })}</div></dd>
           <dt>前置说明</dt><dd>${esc(item.prereq_note || '—')}</dd>
           <dt>来源反馈</dt><dd>${item.source_feedback ? esc(item.source_feedback) : '—'}</dd>
           <dt>所属迭代</dt><dd>${item.iteration_no ? `<a href="#/iterations/${encodeURIComponent(item.iteration_no)}">${esc(item.iteration_no)}</a>` : '—'}</dd>
           <dt>创建 / 负责人</dt><dd>${esc((item.creator && item.creator.name) || '—')} / ${esc((item.owner && item.owner.name) || '—')}</dd>
           <dt>提交通道 / 主体</dt><dd>${esc(item.submit_channel_label || '历史数据（通道未知）')} / ${esc(item.subject_type_label || '历史数据（通道未知）')}${item.subject_owner ? ` <span class="hint">所属自然人：${esc(item.subject_owner.name)}</span>` : ''}</dd>
         </dl>
-        <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:6px">图片附件</div>${imageGalleryHtml(item.images, canWrite)}</div>
+        <div style="margin-top:18px">${attachmentHistoryHtml(item.images, [item.description, item.acceptance], canWrite)}</div>
         <div style="margin-top:18px"><div class="card-title" style="font-size:13px;margin-bottom:4px">评估记录</div>${evaluationHtml(item.evaluations)}</div>`,
       footer: `<div class="left btn-row">
         <button class="btn" data-versions>版本历史</button>
@@ -1879,7 +2334,7 @@ async function openItem(itemNo) {
             await api(`/api/work-items/${encodeURIComponent(item.item_no)}/reopen`, { method: 'POST' });
             closeModal();
             toast('条目已重开', 'success');
-            await refreshAfterWrite();
+            await afterWrite();
           } catch (err) { errorToast(err); }
         });
         const evalBtn = $('[data-eval]', root);
@@ -1892,12 +2347,15 @@ async function openItem(itemNo) {
         if (mergeBtn) mergeBtn.addEventListener('click', () => openMergeItem(item));
         const closeBtn = $('[data-close-item]', root);
         if (closeBtn) closeBtn.addEventListener('click', () => closeWorkItem(item.item_no));
-        mountImageGallery(root, {
-          ownerType: 'work_item',
-          ownerNo: item.item_no,
+        bindInlineAttachments(root, {
           images: item.images || [],
           canWrite,
-          onChanged: () => { closeModal(); openItem(item.item_no); },
+          onChanged: () => afterWrite({ detail: () => openItem(item.item_no) }),
+        });
+        bindAttachmentHistory(root, {
+          images: item.images || [],
+          canWrite,
+          onChanged: () => afterWrite({ detail: () => openItem(item.item_no) }),
         });
       },
     });
@@ -1915,19 +2373,22 @@ function openEditItem(item) {
           <div class="form-row"><label>类型</label><select id="ei-type"><option value="BUG" ${item.type === 'BUG' ? 'selected' : ''}>缺陷</option><option value="REQ" ${item.type === 'REQ' ? 'selected' : ''}>需求</option></select></div>
           <div class="form-row"><label>功能域</label><input type="text" id="ei-domain" value="${esc(item.domain)}"></div>
         </div>
-        <div class="form-row"><label>标题</label><input type="text" id="ei-title" value="${esc(item.title)}"></div>
-        <div class="form-row"><label>描述</label><textarea id="ei-description">${esc(item.description)}</textarea></div>
+        <div class="form-row"><label>标题</label><input type="text" id="ei-title" value="${esc(item.title)}" maxlength="200"></div>
+        <div class="form-row"><label>描述</label><textarea id="ei-description" maxlength="20000" data-md-editor>${esc(item.description)}</textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row three">
           <div class="form-row"><label>影响面</label><select id="ei-impact">${Object.entries(IMPACT_LABELS).map(([k, v]) => `<option value="${k}" ${item.impact === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
           <div class="form-row"><label>严重度</label><select id="ei-severity">${Object.entries(SEVERITY_LABELS).map(([k, v]) => `<option value="${k}" ${item.severity === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
           <div class="form-row"><label>标签</label><div style="display:flex;gap:12px;padding-top:7px"><label class="check"><input type="checkbox" id="ei-important" ${item.importance ? 'checked' : ''}>重要</label><label class="check"><input type="checkbox" id="ei-urgent" ${item.urgency ? 'checked' : ''}>紧急</label></div></div>
         </div>
-        <div class="form-row"><label>验收口径</label><textarea id="ei-acceptance">${esc(item.acceptance)}</textarea></div>
+        <div class="form-row"><label>验收口径</label><textarea id="ei-acceptance" maxlength="20000" data-md-editor>${esc(item.acceptance)}</textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row"><label>前置说明</label><input type="text" id="ei-prereq" value="${esc(item.prereq_note || '')}"></div>
       </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ei-save">保存</button>',
     onMount: (root) => {
+      mountMarkdownEditor(root, '#ei-description', { images: item.images || [], height: '220px' });
+      mountMarkdownEditor(root, '#ei-acceptance', { images: item.images || [], height: '180px' });
       $('#ei-save', root).addEventListener('click', async () => {
+        syncMarkdownEditors(root);
         try {
           const data = await api(`/api/work-items/${encodeURIComponent(item.item_no)}`, {
             method: 'PATCH',
@@ -1942,11 +2403,14 @@ function openEditItem(item) {
               urgency: $('#ei-urgent', root).checked,
               acceptance: $('#ei-acceptance', root).value.trim(),
               prereq_note: $('#ei-prereq', root).value.trim(),
+              attachment_ids: [...new Set([
+                ...editorAttachmentIds(root, '#ei-description'),
+                ...editorAttachmentIds(root, '#ei-acceptance'),
+              ])],
             },
           });
-          closeModal();
           toast(`条目已更新，生成 v${data.version_no}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite({ detail: () => openItem(item.item_no) });
         } catch (err) { errorToast(err); }
       });
     },
@@ -1959,8 +2423,8 @@ function openEditFeedback(fb) {
     sub: fb.feedback_no,
     wide: true,
     body: `<form class="form" id="fb-edit-form">
-      <div class="form-row"><label>标题</label><input type="text" id="ef-title" value="${esc(fb.title)}"></div>
-      <div class="form-row"><label>问题描述</label><textarea id="ef-description">${esc(fb.description)}</textarea></div>
+      <div class="form-row"><label>标题</label><input type="text" id="ef-title" value="${esc(fb.title)}" maxlength="200"></div>
+      <div class="form-row"><label>问题描述</label><textarea id="ef-description" maxlength="20000" data-md-editor>${esc(fb.description)}</textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
       <div class="form-row two">
         <div class="form-row"><label>联系人</label><input type="text" id="ef-contact" value="${esc(fb.contact || '')}"></div>
         <div class="form-row"><label>环境信息</label><input type="text" id="ef-environment" value="${esc(fb.environment || '')}"></div>
@@ -1969,7 +2433,9 @@ function openEditFeedback(fb) {
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ef-save">保存</button>',
     onMount: (root) => {
+      mountMarkdownEditor(root, '#ef-description', { images: fb.images || [], height: '260px' });
       $('#ef-save', root).addEventListener('click', async () => {
+        syncMarkdownEditors(root);
         try {
           const data = await api(`/api/feedback/${encodeURIComponent(fb.feedback_no)}`, {
             method: 'PATCH',
@@ -1978,12 +2444,11 @@ function openEditFeedback(fb) {
               description: $('#ef-description', root).value.trim(),
               contact: $('#ef-contact', root).value.trim(),
               environment: $('#ef-environment', root).value.trim(),
+              attachment_ids: editorAttachmentIds(root, '#ef-description'),
             },
           });
-          closeModal();
           toast(`反馈已更新，生成 v${data.version_no}`, 'success');
-          await refreshAfterWrite();
-          await openFeedback(fb.feedback_no);
+          await afterWrite({ detail: () => openFeedback(fb.feedback_no) });
         } catch (err) { errorToast(err); }
       });
     },
@@ -2073,7 +2538,7 @@ async function openVersions(resource, targetNo, title, canEdit, refresh) {
             { method: 'POST' });
           closeModal();
           toast(`已回退，生成 v${data.version_no}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
           if (refresh) await refresh();
         } catch (err) { errorToast(err); }
       }));
@@ -2087,8 +2552,8 @@ function openOpenFeedback(projectKey, projectName) {
     sub: '无需成为项目成员；提交人会记录为你的登录账号',
     wide: true,
     body: `<form class="form" id="of-form">
-      <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="of-title" maxlength="120"></div>
-      <div class="form-row"><label>问题描述<span class="req">*</span></label><textarea id="of-description" placeholder="发生了什么、在哪个页面、期望结果"></textarea></div>
+      <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="of-title" maxlength="200"></div>
+      <div class="form-row"><label>问题描述<span class="req">*</span></label><textarea id="of-description" maxlength="20000" data-md-editor placeholder="发生了什么、在哪个页面、期望结果"></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
       <div class="form-row two">
         <div class="form-row"><label>联系人</label><input type="text" id="of-contact" placeholder="可选"></div>
         <div class="form-row"><label>环境信息</label><input type="text" id="of-environment" placeholder="可选，例如：Chrome / Windows 11"></div>
@@ -2097,7 +2562,9 @@ function openOpenFeedback(projectKey, projectName) {
     </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="of-save">提交反馈</button>',
     onMount: (root) => {
+      mountMarkdownEditor(root, '#of-description', { images: [], height: '240px' });
       $('#of-save', root).addEventListener('click', async () => {
+        syncMarkdownEditors(root);
         const errorBox = $('#of-error', root);
         errorBox.style.display = 'none';
         const body = {
@@ -2105,13 +2572,14 @@ function openOpenFeedback(projectKey, projectName) {
           description: $('#of-description', root).value.trim(),
           contact: $('#of-contact', root).value.trim(),
           environment: $('#of-environment', root).value.trim(),
+          attachment_ids: editorAttachmentIds(root, '#of-description'),
         };
         if (!body.title || !body.description) return toast('标题与描述必填', 'error');
         try {
           const fb = await api(`/api/projects/${encodeURIComponent(projectKey)}/feedback`, { method: 'POST', body });
           closeModal();
           toast(`已提交 ${fb.feedback_no}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -2156,19 +2624,22 @@ function openCreateItem() {
           <div class="form-row"><label>类型<span class="req">*</span></label><select id="ci-type"><option value="REQ">需求</option><option value="BUG">缺陷</option></select></div>
           <div class="form-row"><label>功能域<span class="req">*</span></label><input type="text" id="ci-domain"></div>
         </div>
-        <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="ci-title"></div>
-        <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="ci-description"></textarea></div>
+        <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="ci-title" maxlength="200"></div>
+        <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="ci-description" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row three">
           <div class="form-row"><label>影响面</label><select id="ci-impact"><option value="SOME">部分用户</option><option value="MOST">多数用户</option><option value="ALL">全部用户</option><option value="SINGLE">单个用户</option></select></div>
           <div class="form-row"><label>严重度</label><select id="ci-severity"><option value="MEDIUM">一般</option><option value="HIGH">严重</option><option value="BLOCKER">阻断</option><option value="LOW">轻微</option></select></div>
           <div class="form-row"><label>标签</label><div style="display:flex;gap:12px;padding-top:7px"><label class="check"><input type="checkbox" id="ci-important">重要</label><label class="check"><input type="checkbox" id="ci-urgent">紧急</label></div></div>
         </div>
-        <div class="form-row"><label>验收口径<span class="req">*</span></label><textarea id="ci-acceptance"></textarea></div>
+        <div class="form-row"><label>验收口径<span class="req">*</span></label><textarea id="ci-acceptance" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row"><label>前置说明</label><input type="text" id="ci-prereq"></div>
       </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ci-save">保存</button>',
     onMount: (root) => {
+      mountMarkdownEditor(root, '#ci-description', { images: [], height: '220px' });
+      mountMarkdownEditor(root, '#ci-acceptance', { images: [], height: '180px' });
       $('#ci-save', root).addEventListener('click', async () => {
+        syncMarkdownEditors(root);
         const body = {
           type: $('#ci-type', root).value,
           domain: $('#ci-domain', root).value.trim(),
@@ -2180,13 +2651,17 @@ function openCreateItem() {
           urgency: $('#ci-urgent', root).checked,
           acceptance: $('#ci-acceptance', root).value.trim(),
           prereq_note: $('#ci-prereq', root).value.trim(),
+          attachment_ids: [...new Set([
+            ...editorAttachmentIds(root, '#ci-description'),
+            ...editorAttachmentIds(root, '#ci-acceptance'),
+          ])],
         };
         if (!body.title || !body.description || !body.domain || !body.acceptance) return toast('类型、标题、描述、功能域与验收口径必填', 'error');
         try {
           const item = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/work-items`, { method: 'POST', body });
           closeModal();
           toast(`已创建 ${item.item_no}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -2207,7 +2682,7 @@ function openMergeItem(item) {
           await api(`/api/work-items/${encodeURIComponent(item.item_no)}/mark-duplicate`, { method: 'POST', body: { target_no: target } });
           closeModal();
           toast('已标记为重复并合并', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -2219,7 +2694,7 @@ async function closeWorkItem(itemNo) {
   try {
     await api(`/api/work-items/${encodeURIComponent(itemNo)}/close`, { method: 'POST', body: {} });
     toast('条目已关闭', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
@@ -2334,7 +2809,7 @@ async function openCreateIteration() {
             const body = { item_nos: itemNos, goal_period: $('#ni-goal', root).value.trim() };
             const iteration = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/iterations`, { method: 'POST', body });
             toast(`已创建 ${iteration.iteration_no}`, 'success');
-            await refreshAfterWrite({ to: `#/iterations/${iteration.iteration_no}` });
+            await afterWrite({ to: `#/iterations/${iteration.iteration_no}` });
           } catch (err) { errorToast(err); }
         });
       },
@@ -2373,8 +2848,8 @@ async function viewIterationDetail(iterationNo, tab = 'overview') {
     </div>` : '';
   const isIterationCreator = Boolean(it.created_by && it.created_by.member_id === state.me.member_id);
   const removableStage = ['DRAFT', 'PENDING_REVIEW', 'APPROVED', 'IN_EXECUTION'].includes(it.status);
-  const removalLocked = Boolean(it.has_report) || it.stage === 'READY_RELEASE';
-  const canRemove = removableStage && !removalLocked
+  // 已提交完成报告或进入验收阶段也允许人工移出：只做软提示、不强制重交；终态迭代仍不可移出。
+  const canRemove = removableStage
     && (hasRole('requirement_admin') || (isIterationCreator && ['DRAFT', 'PENDING_REVIEW'].includes(it.status)));
 
   const renderItemRow = (item) => `
@@ -2389,7 +2864,7 @@ async function viewIterationDetail(iterationNo, tab = 'overview') {
       <td class="nowrap">${fmtTime(item.added_at)}</td>
       <td class="nowrap">
         <button class="btn sm ghost" data-open-item="${esc(item.item_no)}">详情</button>
-        ${canRemove ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
+        ${canRemove && item.status !== 'DONE' ? `<button class="btn sm ghost" data-remove-item="${esc(item.item_no)}">移出</button>` : ''}
       </td>
     </tr>`;
 
@@ -2684,6 +3159,9 @@ async function viewIterationDetail(iterationNo, tab = 'overview') {
             ? `<div class="notice warn">缺少小节：${esc(report.missing_sections.join('、'))} · 确认前须补齐</div>`
             : '<div class="notice">六节骨架齐全</div>'}
           ${report.stale ? `<div class="notice warn">${esc(report.stale_reason || '报告提交后条目有变化')} · 请重新提交完成报告后再确认</div>` : ''}
+          ${!report.stale && it.report_meta && it.report_meta.scope_removal_warning
+            ? `<div class="notice warn">报告提交后条目有变动（${esc((it.report_meta.scope_removals || []).map((r) => `移出 ${r.item_no}`).join('、'))}），报告可能已过期；重新提交完成报告后此提示自动消除。</div>`
+            : ''}
           ${(report.diff_missing && report.diff_missing.length) ? `<div class="notice warn">还有 ${report.diff_missing.length} 条未选择实现差异：${esc(report.diff_missing.join('、'))}</div>` : ''}
           ${report.items_diff_summary ? `<div class="hint" style="margin:10px 0">实现差异：共 ${report.items_diff_summary.total} 条 · 一致 ${report.items_diff_summary.consistent} · 差异 ${report.items_diff_summary.difference} · 未填写 ${report.items_diff_summary.pending}${report.items_diff_summary.source_changed ? ` · 源头修改 ${report.items_diff_summary.source_changed}` : ''}</div>` : ''}
           <div class="hint" style="margin:10px 0">提交人：${esc((report.submitted_by && report.submitted_by.name) || '—')} · ${fmtTime(report.submitted_at)} · ${report.chars} 字${report.revisions.length ? ` · 已追加修订 ${report.revisions.length} 次` : ''}</div>
@@ -2742,7 +3220,7 @@ async function viewIterationDetail(iterationNo, tab = 'overview') {
     iterationItemPage.value = page;
     viewIterationDetail(it.iteration_no, activeTab).catch(errorToast);
   });
-  $$('[data-remove-item]').forEach((el) => el.addEventListener('click', () => removeIterationItem(it.iteration_no, el.dataset.removeItem)));
+  $$('[data-remove-item]').forEach((el) => el.addEventListener('click', () => removeIterationItem(it.iteration_no, el.dataset.removeItem, Boolean(it.has_report))));
   mountImageGallery($('#view'), {
     ownerType: 'report',
     ownerNo: it.iteration_no,
@@ -2831,7 +3309,7 @@ function openReportRevision(it, report) {
           });
           closeModal();
           toast('修订已追加，原文保留', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -2845,7 +3323,7 @@ async function saveIterationProgress(iterationNo) {
   try {
     await api(`/api/iterations/${encodeURIComponent(iterationNo)}/progress`, { method: 'POST', body: { text } });
     toast('进展已更新', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
@@ -2853,17 +3331,20 @@ async function switchStage(iterationNo, stage) {
   try {
     await api(`/api/iterations/${encodeURIComponent(iterationNo)}/stage`, { method: 'POST', body: { stage } });
     toast('阶段已切换', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
-async function removeIterationItem(iterationNo, itemNo) {
-  const reason = prompt(`确认将 ${itemNo} 移出当前迭代？条目会回到待处理。可填写原因（执行中迭代会记录范围变更并通知执行主理）：`, '');
+async function removeIterationItem(iterationNo, itemNo, hasReport) {
+  const tail = hasReport
+    ? '本轮已提交完成报告：移出后报告可能已过期，建议重新提交完成报告后再确认研发完成。'
+    : '';
+  const reason = prompt(`确认将 ${itemNo} 移出当前迭代？条目会回到待处理，可填写原因（执行中迭代会记录范围变更并通知执行主理）。${tail}`, '');
   if (reason === null) return;
   try {
     await api(`/api/iterations/${encodeURIComponent(iterationNo)}/items/${encodeURIComponent(itemNo)}/remove`, { method: 'POST', body: { reason: reason || null } });
     toast('条目已移出迭代', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
@@ -2883,7 +3364,7 @@ function openSubmitReview(it) {
           });
           closeModal();
           toast('已提交评审', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -2932,7 +3413,7 @@ function openAddItems(it) {
           });
           closeModal();
           toast(inExecution ? '条目已加入本轮，请重新提交完成报告' : '条目已添加', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -2974,7 +3455,7 @@ function openEditGoal(it) {
           });
           closeModal();
           toast('目标描述已更新，并已保留历史版本', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3018,7 +3499,7 @@ function openReview(it) {
           });
           closeModal();
           toast(value === 'APPROVE' ? '评审已通过' : '已驳回并回到草案', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3030,7 +3511,7 @@ async function takeIteration(it) {
   try {
     await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/take`, { method: 'POST', body: {} });
     toast('已接取迭代', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
   } catch (err) { errorToast(err); }
 }
 
@@ -3048,11 +3529,14 @@ function confirmCompletion(it) {
           ? `${meta.stale_reason || '报告提交后条目有变化'}，请执行主理重新提交完成报告后再确认。`
           : '';
   const blocked = Boolean(blockReason);
+  const scopeWarning = (!blocked && meta.scope_removal_warning)
+    ? `报告提交后条目有变动（${(meta.scope_removals || []).map((r) => `移出 ${r.item_no}`).join('、')}），报告可能已过期，建议重新提交完成报告后再确认。`
+    : '';
   openModal({
     title: '确认研发完成',
     sub: `${it.iteration_no} · 确认后迭代进入待发布，这是全流程唯一一次状态变更`,
     body: `<div class="form">
-      <div class="notice ${blocked ? 'warn' : ''}">${blocked ? esc(blockReason) : '完成报告已提交、六节齐全且逐条实现差异已登记，请核实本轮条目是否全部完成。'}</div>
+      <div class="notice ${blocked || scopeWarning ? 'warn' : ''}">${blocked ? esc(blockReason) : scopeWarning ? esc(scopeWarning) : '完成报告已提交、六节齐全且逐条实现差异已登记，请核实本轮条目是否全部完成。'}</div>
       <div class="form-row"><label>完成报告</label>
         <div>${meta.has_report
           ? `${meta.draft ? badge('草稿', 'amber') : badge('已定稿', 'green')} <span class="hint">${meta.chars || 0} 字 · 缺节：${missing.length ? esc(missing.join('、')) : '无'}</span>`
@@ -3073,7 +3557,7 @@ function confirmCompletion(it) {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/confirm-completion`, { method: 'POST', body: {} });
           closeModal();
           toast('已确认研发完成，迭代进入待发布', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3201,7 +3685,7 @@ function openSubmitReport(it, report) {
           closeModal();
           const missing = (result.report_meta && result.report_meta.missing_sections) || [];
           toast(missing.length ? `草稿已保存，仍缺少小节：${missing.join('、')}` : '草稿已保存，等待责任主理确认', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3246,7 +3730,7 @@ async function releaseIteration(it) {
           });
           closeModal();
           toast(`迭代已发布（版本 ${version}）`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3282,7 +3766,7 @@ function openFixReleaseVersion(it) {
           });
           closeModal();
           toast(`发布版本号已修正为 ${version}`, 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3324,7 +3808,7 @@ function openReviseReleaseNote(it) {
           });
           closeModal();
           toast('更新说明已订正', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3345,7 +3829,7 @@ function openAbort(it) {
           await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/abort`, { method: 'POST', body: { reason } });
           closeModal();
           toast('迭代已中止', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3396,7 +3880,7 @@ async function openReassign(it) {
           });
           closeModal();
           toast('执行主理已更换', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -3421,7 +3905,7 @@ function openReset(it) {
           });
           closeModal();
           toast('迭代已重置为待执行', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3488,7 +3972,7 @@ async function viewIterationFeedback(iterationNo) {
     </div>`;
 
   $$('[data-open-item]').forEach((el) => el.addEventListener('click', () => openItem(el.dataset.openItem)));
-  $$('[data-remove-item]').forEach((el) => el.addEventListener('click', () => removeIterationItem(it.iteration_no, el.dataset.removeItem)));
+  $$('[data-remove-item]').forEach((el) => el.addEventListener('click', () => removeIterationItem(it.iteration_no, el.dataset.removeItem, Boolean(it.has_report))));
   const form = $('#if-form');
   if (form) form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -3505,7 +3989,7 @@ async function viewIterationFeedback(iterationNo) {
     try {
       const item = await api(`/api/iterations/${encodeURIComponent(it.iteration_no)}/items`, { method: 'POST', body });
       toast(`已创建 ${item.item_no} 并加入本轮，请重新提交完成报告`, 'success');
-      await refreshAfterWrite();
+      await afterWrite();
     } catch (err) { errorToast(err); }
   });
   const poolJoin = $('#if-pool-join');
@@ -3517,7 +4001,7 @@ async function viewIterationFeedback(iterationNo) {
         method: 'POST', body: { item_nos: itemNos },
       });
       toast('已加入本轮，请重新提交完成报告', 'success');
-      await refreshAfterWrite();
+      await afterWrite();
     } catch (err) { errorToast(err); }
   });
 }
@@ -3773,7 +4257,7 @@ function openIntroModal(current) {
           });
           closeModal();
           toast('项目介绍已保存，并保留历史版本', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -3830,7 +4314,7 @@ function openMemoryModal() {
           const result = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/memories`, { method: 'POST', body });
           closeModal();
           toast(result.requires_confirmation ? '已提交，等待负责人确认' : '记忆已生效', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
           await loadMemoryBadge();
         } catch (err) { errorToast(err); }
       });
@@ -3842,7 +4326,7 @@ async function confirmMemory(memoryNo) {
   try {
     await api(`/api/memories/${encodeURIComponent(memoryNo)}/confirm`, { method: 'POST' });
     toast('记忆已确认生效', 'success');
-    await refreshAfterWrite();
+    await afterWrite();
     await loadMemoryBadge();
   } catch (err) { errorToast(err); }
 }
@@ -3863,7 +4347,7 @@ function openRejectMemory(memoryNo) {
           await api(`/api/memories/${encodeURIComponent(memoryNo)}/reject`, { method: 'POST', body: { reason } });
           closeModal();
           toast('已驳回', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
           await loadMemoryBadge();
         } catch (err) { errorToast(err); }
       });
@@ -3893,7 +4377,7 @@ function openOverviewModal(manual) {
           await api(`/api/projects/${encodeURIComponent(state.projectKey)}/progress-overview`, { method: 'PUT', body });
           closeModal();
           toast('进度概览已更新', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },
@@ -3990,7 +4474,7 @@ async function viewManual(tab = 'usage', anchor = '') {
     return;
   }
   const subtitle = active === 'commands'
-    ? `只读 · C1–C19 命令速查 · 文档版本 v${esc(data.doc_version || '—')}`
+    ? `只读 · C1–C20 命令速查 · 文档版本 v${esc(data.doc_version || '—')}`
     : `${esc(current.subtitle || '')} · 文档版本 v${esc(data.doc_version || '—')}`;
   // 接入教程作为独立 tab：保留下载入口与分步引导，不复用使用教程的折叠块。
   const onboardingDownloads = active === 'onboarding'
@@ -4105,7 +4589,7 @@ async function openCreateProject() {
         try {
           const result = await api('/api/system/projects', { method: 'POST', body });
           toast('项目已创建', 'success');
-          await refreshAfterWrite({ context: true, to: '#/system/projects' });
+          await afterWrite({ context: true, to: '#/system/projects' });
           showProjectCreated(result);
         } catch (err) {
           errorBox.textContent = err.message;
@@ -4182,7 +4666,7 @@ function confirmProjectStatus(kind, projectName) {
           } else {
             toast('项目已恢复', 'success');
           }
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         } catch (err) {
           confirmBtn.disabled = false;
           errorToast(err);
@@ -4257,6 +4741,27 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
   ];
   const activeSettingsTab = settingsTabs.some(([key]) => key === settingsTabState.config)
     ? settingsTabState.config : 'basic';
+  // 项目配置的布尔开关：控件窄、说明交给 info 图标（悬停/聚焦显示），栅格内一项一行。
+  const settingToggles = [
+    ['st-review-proxy', 'Agent 代评审', project.allow_iteration_review_proxy,
+      '开启后，评审人所属自然人在会话中明确确认，Agent 可代提交评审结论；当评审需要完全独立、或团队要求评审必须本人操作时关闭。'],
+    ['st-confirm-proxy', 'Agent 代确认', project.allow_completion_confirm_proxy,
+      '开启后，责任主理所属自然人在会话中明确确认，Agent 可代确认研发完成；当验收必须本人逐项确认、或合规要求本人留痕时关闭。'],
+    ['st-release-proxy', 'Agent 代发布', project.allow_release_proxy,
+      '开启后，项目负责人在会话中明确确认可以发布，其 Agent 可代发布研发完成的迭代；当发布必须由负责人本人点击时关闭。'],
+    ['st-abort-proxy', 'Agent 代中止', project.allow_abort_proxy,
+      '默认关闭。开启后，项目负责人在会话中明确授权，其 Agent 可代为中止非终态迭代；中止须填写原因并记录完整审计。当应急处置必须由负责人本人操作时保持关闭。'],
+    ['st-self-review', '创建者自评审', project.allow_self_review,
+      '开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时关闭。'],
+    ['st-agent-promote', 'Agent 自主转正', project.allow_agent_feedback_promote,
+      '默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C16 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。'],
+    ['st-agent-close', 'Agent 代结案反馈', project.allow_agent_feedback_close,
+      '默认关闭。开启后，具备结案权限的 Agent 可在所属自然人在会话中明确确认后，通过 C17 按指定原因结案反馈（含「非问题」），并记录 Agent、所属自然人与确认原话；关闭时仍由自然人在页面结案。'],
+    ['st-release-version-fix-proxy', 'Agent 代修正发布版本', project.allow_release_version_fix_proxy,
+      '默认关闭。开启后，项目负责人在会话中明确确认，其 Agent 可代修正/补录已发布迭代的发布版本号；修正须填写原因并记录原值、新值、操作者与授权方式。'],
+    ['st-public-upload', '公开反馈页上传附件', project.allow_public_attachment_upload,
+      '默认关闭。开启后，公开反馈页允许匿名访客粘贴或上传图片与文件；仍受 6 个附件、图片 10MB、文件 50MB 与类型白名单限制，暂存附件按 TTL 清理。若反馈入口面向完全公开的互联网，请评估滥用与存储风险后再开启。'],
+  ];
 
   $('#view').innerHTML = `
     ${section === 'members' ? subtabsHtml(memberTabs, activeMemberTab, { ariaLabel: '成员管理子页面' }) : ''}
@@ -4268,54 +4773,40 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
         ${canCreateProject() ? '<button class="btn sm primary" id="settings-new-project">＋ 新建项目</button>' : ''}
       </div>
       <div class="card-body">
-        <dl class="kv">
-          <dt>项目名称</dt><dd>${esc(project.name)}</dd>
-          <dt>项目标识</dt><dd class="mono">${esc(project.project_key)}</dd>
-          <dt>访问模式</dt><dd>${project.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}<span class="hint" style="margin-left:8px">${project.access_mode === 'OPEN' ? '任意已登录账号可提交反馈' : '仅项目成员可提交'}</span></dd>
-          <dt>Agent 代评审</dt><dd>${project.allow_iteration_review_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">评审人所属自然人明确确认后，Agent 可代提交评审结论</span></dd>
-          <dt>Agent 代确认</dt><dd>${project.allow_completion_confirm_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">责任主理所属自然人明确确认后，Agent 可代确认研发完成</span></dd>
-          <dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">项目负责人明确确认后，其 Agent 可代发布研发完成的迭代</span></dd>
-          <dt>Agent 代中止</dt><dd>${project.allow_abort_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确授权，其 Agent 可代中止非终态迭代</span></dd>
-          <dt>Agent 自主转正</dt><dd>${project.allow_agent_feedback_promote ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后具备转正权限的 Agent 可把反馈转为需求/BUG</span></dd>
-          <dt>Agent 代修正发布版本</dt><dd>${project.allow_release_version_fix_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">默认关闭；开启后项目负责人明确确认，其 Agent 可代修正已发布迭代的发布版本号</span></dd>
-          <dt>创建者自评审</dt><dd>${project.allow_self_review ? badge('允许', 'green') : badge('不允许', 'gray')}<span class="hint" style="margin-left:8px">开启后创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审</span></dd>
+        <dl class="kv kv-grid">
+          <div><dt>项目名称</dt><dd>${esc(project.name)}</dd></div>
+          <div><dt>项目标识</dt><dd class="mono">${esc(project.project_key)}</dd></div>
+          <div><dt>访问模式</dt><dd>${project.access_mode === 'OPEN' ? badge('开放提交', 'green') : badge('仅成员', 'gray')}${infoTip(project.access_mode === 'OPEN' ? '任意已登录账号可提交反馈' : '仅项目成员可提交', '访问模式说明')}</dd></div>
+          <div><dt>Agent 代评审</dt><dd>${project.allow_iteration_review_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('评审人所属自然人明确确认后，Agent 可代提交评审结论', 'Agent 代评审说明')}</dd></div>
+          <div><dt>Agent 代确认</dt><dd>${project.allow_completion_confirm_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('责任主理所属自然人明确确认后，Agent 可代确认研发完成', 'Agent 代确认说明')}</dd></div>
+          <div><dt>Agent 代发布</dt><dd>${project.allow_release_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('项目负责人明确确认后，其 Agent 可代发布研发完成的迭代', 'Agent 代发布说明')}</dd></div>
+          <div><dt>Agent 代中止</dt><dd>${project.allow_abort_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('默认关闭；开启后项目负责人明确授权，其 Agent 可代中止非终态迭代', 'Agent 代中止说明')}</dd></div>
+          <div><dt>Agent 自主转正</dt><dd>${project.allow_agent_feedback_promote ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('默认关闭；开启后具备转正权限的 Agent 可把反馈转为需求/BUG', 'Agent 自主转正说明')}</dd></div>
+          <div><dt>Agent 代结案反馈</dt><dd>${project.allow_agent_feedback_close ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('默认关闭；开启后具备结案权限的 Agent 在所属自然人明确确认后可结案反馈', 'Agent 代结案反馈说明')}</dd></div>
+          <div><dt>Agent 代修正发布版本</dt><dd>${project.allow_release_version_fix_proxy ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('默认关闭；开启后项目负责人明确确认，其 Agent 可代修正已发布迭代的发布版本号', 'Agent 代修正发布版本说明')}</dd></div>
+          <div><dt>公开反馈页上传附件</dt><dd>${project.allow_public_attachment_upload ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('默认关闭；开启后匿名访客可在公开反馈页粘贴/上传附件，仍受类型、大小与数量限制', '公开反馈页上传附件说明')}</dd></div>
+          <div><dt>创建者自评审</dt><dd>${project.allow_self_review ? badge('允许', 'green') : badge('不允许', 'gray')}${infoTip('开启后创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审', '创建者自评审说明')}</dd></div>
         </dl>
         ${admin ? `
-        <form class="form section-gap" id="settings-form">
-          <div class="form-row"><label>访问模式</label><select id="st-access">
-            <option value="CLOSED" ${project.access_mode !== 'OPEN' ? 'selected' : ''}>封闭：仅项目成员可提交</option>
-            <option value="OPEN" ${project.access_mode === 'OPEN' ? 'selected' : ''}>开放：任意已登录账号可提交反馈</option>
-          </select><div class="hint">开放只放宽提交入口，不影响项目内查看与其他权限；公开反馈页不受此设置影响。</div></div>
-          <div class="form-row"><label>Agent 代评审</label><select id="st-review-proxy">
-            <option value="1" ${project.allow_iteration_review_proxy ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_iteration_review_proxy ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">开启后，评审人所属自然人在会话中明确确认，Agent 可代提交评审结论；当评审需要完全独立、或团队要求评审必须本人操作时关闭。</div></div>
-          <div class="form-row"><label>Agent 代确认</label><select id="st-confirm-proxy">
-            <option value="1" ${project.allow_completion_confirm_proxy ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_completion_confirm_proxy ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">开启后，责任主理所属自然人在会话中明确确认，Agent 可代确认研发完成；当验收必须本人逐项确认、或合规要求本人留痕时关闭。</div></div>
-          <div class="form-row"><label>Agent 代发布</label><select id="st-release-proxy">
-            <option value="1" ${project.allow_release_proxy ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_release_proxy ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">开启后，项目负责人在会话中明确确认可以发布，其 Agent 可代发布研发完成的迭代；当发布必须由负责人本人点击时关闭。</div></div>
-          <div class="form-row"><label>Agent 代中止</label><select id="st-abort-proxy">
-            <option value="1" ${project.allow_abort_proxy ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_abort_proxy ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">默认关闭。开启后，项目负责人在会话中明确授权，其 Agent 可代为中止非终态迭代；中止须填写原因并记录完整审计。当应急处置必须由负责人本人操作时保持关闭。</div></div>
-          <div class="form-row"><label>创建者自评审</label><select id="st-self-review">
-            <option value="1" ${project.allow_self_review ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_self_review ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">开启后，创建迭代的人可以评审通过自己创建的迭代，评审记录会标注为创建人本人评审；适合一人公司/个人开发者。团队需要独立评审把关时关闭。</div></div>
-          <div class="form-row"><label>Agent 自主转正</label><select id="st-agent-promote">
-            <option value="1" ${project.allow_agent_feedback_promote ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_agent_feedback_promote ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">默认关闭。开启后，具备转正权限的 Agent 可在 C1 评估后直接通过 C16 把反馈转为需求/BUG，并记录 Agent 与其所属自然人；关闭时仍由自然人在页面转正。</div></div>
-          <div class="form-row"><label>Agent 代修正发布版本</label><select id="st-release-version-fix-proxy">
-            <option value="1" ${project.allow_release_version_fix_proxy ? 'selected' : ''}>允许</option>
-            <option value="0" ${project.allow_release_version_fix_proxy ? '' : 'selected'}>不允许</option>
-          </select><div class="hint">默认关闭。开启后，项目负责人在会话中明确确认，其 Agent 可代修正/补录已发布迭代的发布版本号；修正须填写原因并记录原值、新值、操作者与授权方式。</div></div>
-          <div class="form-error" id="st-error" style="display:none"></div>
-          <div><button class="btn primary" type="submit">保存配置</button><span class="hint" style="margin-left:8px">保存会生成新的策略版本</span></div>
+        <form class="form cfg-grid section-gap" id="settings-form">
+          <div class="cfg-item">
+            <div class="cfg-label"><label for="st-access">访问模式</label>${infoTip('开放提交：任意已登录账号可提交反馈；仅成员：仅项目成员可提交。开放只放宽提交入口，不影响项目内查看与其他权限；公开反馈页不受此设置影响。', '访问模式说明')}</div>
+            <select id="st-access" class="cfg-select">
+              <option value="CLOSED" ${project.access_mode !== 'OPEN' ? 'selected' : ''}>仅成员</option>
+              <option value="OPEN" ${project.access_mode === 'OPEN' ? 'selected' : ''}>开放提交</option>
+            </select>
+          </div>
+          ${settingToggles.map(([id, label, on, tip]) => `<div class="cfg-item">
+            <div class="cfg-label"><label for="${id}">${label}</label>${infoTip(tip, `${label}说明`)}</div>
+            <select id="${id}" class="cfg-select">
+              <option value="1" ${on ? 'selected' : ''}>允许</option>
+              <option value="0" ${on ? '' : 'selected'}>不允许</option>
+            </select>
+          </div>`).join('')}
+          <div class="cfg-actions">
+            <div class="form-error" id="st-error" style="display:none"></div>
+            <div class="cfg-actions-row"><button class="btn primary" type="submit">保存配置</button><span class="hint">保存会生成新的策略版本</span></div>
+          </div>
         </form>` : '<div class="hint section-gap">仅项目负责人可以修改项目配置。</div>'}
       </div>
     </div>
@@ -4500,11 +4991,13 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
         allow_self_review: $('#st-self-review').value === '1',
         allow_abort_proxy: $('#st-abort-proxy').value === '1',
         allow_agent_feedback_promote: $('#st-agent-promote').value === '1',
+        allow_agent_feedback_close: $('#st-agent-close').value === '1',
         allow_release_version_fix_proxy: $('#st-release-version-fix-proxy').value === '1',
+        allow_public_attachment_upload: $('#st-public-upload').value === '1',
       };
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
       toast('项目配置已更新', 'success');
-      await refreshAfterWrite({ context: true });
+      await afterWrite({ context: true });
     } catch (err) {
       errorBox.textContent = err.message;
       errorBox.style.display = 'block';
@@ -4525,7 +5018,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
       const body = { feedback_secret: secretInput === '-' ? null : secretInput };
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/settings`, { method: 'PUT', body });
       toast('反馈签名密钥已更新', 'success');
-      await refreshAfterWrite({ context: true });
+      await afterWrite({ context: true });
     } catch (err) {
       errorBox.textContent = err.message;
       errorBox.style.display = 'block';
@@ -4548,7 +5041,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
           { method: 'PUT', body: { roles: nextRoles } });
       }
       toast(`已为 ${noRoleMembers.length} 名成员分配「提交者」`, 'success');
-      await refreshAfterWrite({ context: true });
+      await afterWrite({ context: true });
     } catch (err) { errorToast(err); }
   });
   $$('[data-member-toggle]').forEach((el) => el.addEventListener('click', async () => {
@@ -4559,7 +5052,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
       await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${member.member_id}/toggle`,
         { method: 'POST', body: {} });
       toast('成员状态已更新', 'success');
-      await refreshAfterWrite({ context: true });
+      await afterWrite({ context: true });
     } catch (err) { errorToast(err); }
   }));
   $$('[data-member-remove]').forEach((el) => el.addEventListener('click', async () => {
@@ -4579,7 +5072,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
         return;
       }
       toast('成员已移出项目', 'success');
-      await refreshAfterWrite({ context: true });
+      await afterWrite({ context: true });
     } catch (err) { errorToast(err); }
   }));
   const addAgent = $('#add-agent');
@@ -4638,7 +5131,7 @@ function openMemberRolesModal(member) {
             { method: 'PUT', body });
           closeModal();
           toast('成员角色已更新', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -4671,7 +5164,7 @@ function openAgentGrantModal(member) {
             { method: 'PUT', body });
           closeModal();
           toast('Agent 授权已更新', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -4706,7 +5199,7 @@ function openAddAgent() {
         if (!body.name) return toast('Agent 名称必填', 'error');
         try {
           const member = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/agent`, { method: 'POST', body });
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
           showCredential(member);
         } catch (err) { errorToast(err); }
       });
@@ -4789,7 +5282,7 @@ async function toggleAgent(memberId) {
   try {
     await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${memberId}/toggle`, { method: 'POST', body: {} });
     toast('成员状态已更新', 'success');
-    await refreshAfterWrite({ context: true });
+    await afterWrite({ context: true });
   } catch (err) { errorToast(err); }
 }
 
@@ -5041,7 +5534,7 @@ async function openSystemProjectMembers(projectKey) {
           await api(`/api/system/projects/${encodeURIComponent(projectKey)}/members/dispatch`,
             { method: 'POST', body: { account_ids: ids } });
           toast('成员已派遣', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
           await openSystemProjectMembers(projectKey);
         } catch (err) { errorToast(err); }
       });
@@ -5063,7 +5556,7 @@ async function openSystemProjectMembers(projectKey) {
             return;
           }
           toast('成员已移出', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
           await openSystemProjectMembers(projectKey);
         } catch (err) { errorToast(err); }
       }));
@@ -5106,7 +5599,7 @@ async function openReassignExecutor(projectKey, iterationNo) {
           });
           closeModal();
           toast('已指派新的执行主理', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           btn.disabled = false;
           errorToast(err);
@@ -5138,7 +5631,7 @@ function openAbortMissingIteration(projectKey, iterationNo) {
           });
           closeModal();
           toast('迭代已中止', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           btn.disabled = false;
           errorToast(err);
@@ -5172,7 +5665,7 @@ async function openSystemChangeOwner(projectKey) {
             { method: 'PUT', body: { account_id: accountId } });
           closeModal();
           toast('项目负责人已改派', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         } catch (err) { errorToast(err); }
       });
     },
@@ -5293,7 +5786,7 @@ async function viewSystem(tab = 'accounts') {
       api(`/api/system/projects/${encodeURIComponent(project.project_key)}`, { method: 'DELETE' })
         .then(async () => {
           toast('项目已彻底删除', 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         })
         .catch(errorToast);
     }));
@@ -5306,7 +5799,7 @@ async function viewSystem(tab = 'accounts') {
         { method: 'POST', body: {} })
         .then(async () => {
           toast(`项目已${archive ? '归档' : '恢复'}`, 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         })
         .catch(errorToast);
     }));
@@ -5321,7 +5814,7 @@ async function viewSystem(tab = 'accounts') {
           body: { name, parent_id: Number($('#sys-org-parent').value) || null },
         });
         toast('组织已创建', 'success');
-        await refreshAfterWrite();
+        await afterWrite();
       } catch (err) { errorToast(err); }
     });
     $$('[data-org-edit]').forEach((el) => el.addEventListener('click', () => {
@@ -5335,7 +5828,7 @@ async function viewSystem(tab = 'accounts') {
       try {
         await api(`/api/system/org-units/${org.org_unit_id}`, { method: 'DELETE' });
         toast('组织已删除', 'success');
-        await refreshAfterWrite();
+        await afterWrite();
       } catch (err) { errorToast(err); }
     }));
   } else if (activeTab === 'migration') {
@@ -5344,7 +5837,7 @@ async function viewSystem(tab = 'accounts') {
       try {
         await api('/api/system/migrations/account-model/run', { method: 'POST', body: {} });
         toast('迁移已完成', 'success');
-        await refreshAfterWrite();
+        await afterWrite();
       } catch (err) { errorToast(err); }
     });
   }
@@ -5363,7 +5856,7 @@ function bindAccountActions() {
     try {
       await api(`/api/system/accounts/${account.account_id}/toggle`, { method: 'POST', body: {} });
       toast('账号状态已更新', 'success');
-      await refreshAfterWrite();
+      await afterWrite();
     } catch (err) { errorToast(err); }
   }));
   $$('[data-acc-role]').forEach((el) => el.addEventListener('click', async () => {
@@ -5374,7 +5867,7 @@ function bindAccountActions() {
     try {
       await api(`/api/system/accounts/${account.account_id}`, { method: 'PUT', body: { system_role: next } });
       toast('系统角色已更新', 'success');
-      await refreshAfterWrite();
+      await afterWrite();
     } catch (err) { errorToast(err); }
   }));
   $$('[data-acc-delete]').forEach((el) => el.addEventListener('click',
@@ -5421,7 +5914,7 @@ async function openDeleteAccount(accountId) {
           if (result.projects_taken_over.length) notes.push(`接管项目 ${result.projects_taken_over.length} 个`);
           if (result.executor_missing_iterations.length) notes.push(`标记执行主理缺失 ${result.executor_missing_iterations.length} 个迭代`);
           toast(notes.join('，'), 'success');
-          await refreshAfterWrite({ context: true });
+          await afterWrite({ context: true });
         } catch (err) {
           btn.disabled = false;
           errorToast(err);
@@ -5473,7 +5966,7 @@ function openSystemAccountModal(orgs, account = null) {
           else await api('/api/system/accounts', { method: 'POST', body });
           closeModal();
           toast(editing ? '账号已更新' : '账号已创建', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
@@ -5567,7 +6060,7 @@ function openSystemOrgModal(org, orgs) {
           });
           closeModal();
           toast('组织已更新', 'success');
-          await refreshAfterWrite();
+          await afterWrite();
         } catch (err) { errorToast(err); }
       });
     },

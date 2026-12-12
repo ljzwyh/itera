@@ -10,6 +10,7 @@ from ..auth import (
     Principal,
     Submitter,
     can_evaluate,
+    can_close_feedback,
     can_promote,
     current_principal,
     current_submitter,
@@ -39,6 +40,7 @@ from ..presenters import (
     strip_item_internal,
     work_item_row,
 )
+from ..services import images as image_service
 from ..services import pools
 from ..services import versions as version_service
 from ..store import get_feedback, get_work_item, submit_identity
@@ -143,7 +145,7 @@ def create_feedback(project_key: str, payload: dict, request: Request,
     """反馈提交不受角色限制：项目成员无论有无功能角色均可提交；开放项目下非成员账号也可提交。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
-                       {"use": ["C1–C19", "/commands/*", "/mcp"]})
+                       {"use": ["C1–C20", "/commands/*", "/mcp"]})
     source = "MEMBER" if principal.member else "ACCOUNT"
     extra = {"submitter_account_id": principal.account_id}
     if principal.account:
@@ -153,7 +155,13 @@ def create_feedback(project_key: str, payload: dict, request: Request,
                                actor_member_id=principal.member_id,
                                submitter_account_id=principal.account_id,
                                audit_extra=extra, identity=identity)
-    return _ok(feedback_row(conn, fb))
+    image_service.attach_content_attachments(
+        conn, principal.project_id, "feedback", fb["feedback_no"],
+        [str(payload.get("description") or "")],
+        actor_member_id=principal.member_id,
+        explicit_ids=payload.get("attachment_ids"),
+    )
+    return _ok(feedback_row(conn, get_feedback(conn, principal.project_id, fb["feedback_no"])))
 
 
 @router.get("/api/feedback/{feedback_no}")
@@ -214,14 +222,14 @@ def promote_feedback(feedback_no: str, payload: dict, request: Request,
 def close_feedback(feedback_no: str, payload: dict,
                    principal: Principal = Depends(current_principal),
                    conn: sqlite3.Connection = Depends(get_db)):
-    if not can_promote(principal):
+    if not can_close_feedback(principal):
         raise ApiError("FORBIDDEN", "该成员无权结案反馈", 403)
     fb = get_feedback(conn, principal.project_id, feedback_no)
     _check_object_project(principal, fb["project_id"])
     reason = payload.get("reason")
     if not reason:
         raise ApiError("MISSING_FIELDS", "结案须选择原因", 400)
-    fb = pools.close_feedback(conn, principal, fb, reason)
+    fb = pools.close_feedback(conn, principal, fb, reason, payload)
     return _ok(feedback_row(conn, fb))
 
 
@@ -280,7 +288,7 @@ def create_work_item(project_key: str, payload: dict, request: Request,
     """需求/BUG 仅限有效项目成员且具备功能角色（含提交者）；非成员一律拒绝。"""
     if principal.is_agent:
         raise ApiError("AGENT_CREDENTIAL_NOT_ALLOWED", "Agent 请使用命令通道提交", 403,
-                       {"use": ["C1–C19", "/commands/*", "/mcp"]})
+                       {"use": ["C1–C20", "/commands/*", "/mcp"]})
     if not principal.member:
         raise ApiError("NOT_MEMBER_OF_PROJECT", "只有项目成员可以提交需求/BUG", 403,
                        {"project_key": project_key})
@@ -295,7 +303,13 @@ def create_work_item(project_key: str, payload: dict, request: Request,
     identity = submit_identity(principal, entry_channel(request, principal))
     item = pools.create_work_item(conn, principal.project, principal, payload, source=source,
                                   submitter_account_id=principal.account_id, identity=identity)
-    return _ok(work_item_row(conn, item))
+    image_service.attach_content_attachments(
+        conn, principal.project_id, "work_item", item["item_no"],
+        [str(payload.get("description") or ""), str(payload.get("acceptance") or "")],
+        actor_member_id=principal.member_id,
+        explicit_ids=payload.get("attachment_ids"),
+    )
+    return _ok(work_item_row(conn, get_work_item(conn, principal.project_id, item["item_no"])))
 
 
 @router.get("/api/work-items/{item_no}")
@@ -325,6 +339,12 @@ def update_work_item(item_no: str, payload: dict,
     _assert_can_edit(conn, principal, version_service.TARGET_WORK_ITEM, item)
     item, version_no, changed = version_service.apply_update(
         conn, principal, version_service.TARGET_WORK_ITEM, item, payload)
+    image_service.attach_content_attachments(
+        conn, principal.project_id, "work_item", item["item_no"],
+        [item["description"] or "", item["acceptance"] or ""],
+        actor_member_id=principal.member_id,
+        explicit_ids=payload.get("attachment_ids"),
+    )
     data = work_item_row(conn, item)
     data["version_no"] = version_no
     data["changed_fields"] = changed
@@ -361,6 +381,12 @@ def update_feedback(feedback_no: str, payload: dict,
     _assert_can_edit(conn, principal, version_service.TARGET_FEEDBACK, feedback)
     feedback, version_no, changed = version_service.apply_update(
         conn, principal, version_service.TARGET_FEEDBACK, feedback, payload)
+    image_service.attach_content_attachments(
+        conn, principal.project_id, "feedback", feedback["feedback_no"],
+        [feedback["description"] or ""],
+        actor_member_id=principal.member_id,
+        explicit_ids=payload.get("attachment_ids"),
+    )
     data = feedback_row(conn, feedback)
     data["version_no"] = version_no
     data["changed_fields"] = changed

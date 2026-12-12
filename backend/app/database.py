@@ -98,10 +98,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # Agent 自主转正默认关闭（REQ-itera-0062）：开启后具备转正权限的 Agent 才能把反馈转为需求/BUG。
     if "allow_agent_feedback_promote" not in project_columns:
         conn.execute("ALTER TABLE projects ADD COLUMN allow_agent_feedback_promote INTEGER NOT NULL DEFAULT 0")
+    # Agent 代结案反馈默认关闭：开启后具备结案权限的 Agent 才可代所属自然人结案反馈。
+    if "allow_agent_feedback_close" not in project_columns:
+        conn.execute("ALTER TABLE projects ADD COLUMN allow_agent_feedback_close INTEGER NOT NULL DEFAULT 0")
     # Agent 代修正发布版本号默认关闭（REQ-itera-0076）：仅项目负责人所属 Agent 可代操作。
     if "allow_release_version_fix_proxy" not in project_columns:
         conn.execute(
             "ALTER TABLE projects ADD COLUMN allow_release_version_fix_proxy INTEGER NOT NULL DEFAULT 0"
+        )
+    # 公开反馈页附件上传默认关闭：负责人可在项目设置中开启，后端匿名上传接口按此真实校验。
+    if "allow_public_attachment_upload" not in project_columns:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN allow_public_attachment_upload INTEGER NOT NULL DEFAULT 0"
         )
     feedback_columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedbacks)")}
     if "submitter_account_id" not in feedback_columns:
@@ -226,6 +234,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE iterations ADD COLUMN subject_type TEXT")
     if "subject_owner_member_id" not in iteration_columns:
         conn.execute("ALTER TABLE iterations ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)")
+    # 完成报告提交后移出条目的留痕：人工移出只做软提示，Agent 通道移出会把 needs_resubmit 置 1 强制重交。
+    if "report_removal_log" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN report_removal_log TEXT")
+    if "report_needs_resubmit" not in iteration_columns:
+        conn.execute("ALTER TABLE iterations ADD COLUMN report_needs_resubmit INTEGER NOT NULL DEFAULT 0")
     if responsible_added:
         _backfill_iteration_responsible(conn)
     # 发布动作会同步终结开发阶段；历史已发布迭代遗留的 READY_RELEASE 在此回填清理，避免仍显示“待发布”。
@@ -254,6 +267,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "ALTER TABLE project_memories ADD COLUMN subject_owner_member_id INTEGER REFERENCES members(id)"
         )
 
+    # 附件暂存归属：C20 上传先落 owner_type='draft'，提交时再挂到反馈/条目。
+    # SQLite 不支持修改 CHECK 约束，只能在旧库上重建 images 表并保留数据。
+    _migrate_image_owner_types(conn)
+    _migrate_attachment_columns(conn)
+
     # 编号规则切换（REQ-itera-0063）：存量编号不重编，仅记录一次规则切换点供审计回溯。
     # 该记录只写一次，重复启动不会重复写入，因此迁移幂等、无需回滚数据。
     if not conn.execute(
@@ -269,6 +287,66 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "source": "REQ-itera-0063",
             }), utcnow()),
         )
+
+
+def _migrate_image_owner_types(conn: sqlite3.Connection) -> None:
+    """把 images.owner_type 的 CHECK 约束扩展到 draft。
+
+    1.16.0 引入 C20 附件上传：Agent 先上传到暂存归属，再在 C10/C11/C4 挂到目标对象。
+    旧库的 CHECK 不允许 draft，只能重建表；新库（schema.sql 已含 draft）直接跳过。
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'images'"
+    ).fetchone()
+    if not row or "'draft'" in (row["sql"] or ""):
+        return
+    conn.execute("ALTER TABLE images RENAME TO images_legacy")
+    conn.execute(
+        "CREATE TABLE images ("
+        "  id TEXT PRIMARY KEY,"
+        "  project_id INTEGER NOT NULL REFERENCES projects(id),"
+        "  owner_type TEXT NOT NULL CHECK(owner_type IN ('feedback', 'work_item', 'iteration', 'report', 'draft')),"
+        "  owner_no TEXT NOT NULL,"
+        "  kind TEXT NOT NULL DEFAULT 'image' CHECK(kind IN ('image', 'file')),"
+        "  original_name TEXT NOT NULL DEFAULT '',"
+        "  file_name TEXT NOT NULL,"
+        "  thumb_name TEXT NOT NULL DEFAULT '',"
+        "  mime TEXT NOT NULL,"
+        "  width INTEGER NOT NULL,"
+        "  height INTEGER NOT NULL,"
+        "  size INTEGER NOT NULL,"
+        "  created_by INTEGER REFERENCES members(id),"
+        "  created_at TEXT NOT NULL,"
+        "  deleted_at TEXT"
+        ")"
+    )
+    conn.execute(
+        "INSERT INTO images(id, project_id, owner_type, owner_no, file_name, thumb_name, mime, width, height, "
+        "size, created_by, created_at, deleted_at) "
+        "SELECT id, project_id, owner_type, owner_no, file_name, thumb_name, mime, width, height, "
+        "size, created_by, created_at, deleted_at FROM images_legacy"
+    )
+    conn.execute("DROP TABLE images_legacy")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_images_owner ON images(project_id, owner_type, owner_no, deleted_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_images_project ON images(project_id, deleted_at)"
+    )
+
+
+def _migrate_attachment_columns(conn: sqlite3.Connection) -> None:
+    """把 images 表扩展为通用附件表：新增 kind 与 original_name 两列。
+
+    旧数据全部是图片，按默认值回填 kind='image'；不重建表，避免触碰既有数据与索引。
+    """
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(images)")}
+    if not columns:
+        return
+    if "kind" not in columns:
+        conn.execute("ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
+    if "original_name" not in columns:
+        conn.execute("ALTER TABLE images ADD COLUMN original_name TEXT NOT NULL DEFAULT ''")
 
 
 def _backfill_iteration_responsible(conn: sqlite3.Connection) -> None:

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>问题反馈</title>
+<link rel="stylesheet" href="/assets/vendor/toastui-editor.min.css?v=3.2.2">
 <style>
   :root{
     --bg:#f4f5f2;--surface:#fff;--surface-soft:#fafaf8;--ink:#17211e;--ink-2:#3f4b47;
@@ -88,6 +89,19 @@
   }
   .foot{margin-top:20px;text-align:center;font-size:11.5px;color:var(--muted);}
   .loading{color:var(--muted);font-size:13px;padding:30px 0;text-align:center;}
+  .md-editor{margin-top:2px;}
+  .md-editor .toastui-editor-defaultUI{border-radius:9px;}
+  .md-editor-meta{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--muted);margin-top:6px;}
+  .md-editor-meta .over-limit{color:var(--red);font-weight:600;}
+  .md-attach-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+  .md-attach-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line-strong);
+    border-radius:999px;background:var(--surface-soft);font-size:12px;color:var(--ink-2);max-width:100%;}
+  .md-attach-chip button{border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:14px;line-height:1;padding:0 2px;}
+  .md-attach-chip button:hover{color:var(--red);}
+  .file-thumb{display:flex;align-items:center;justify-content:center;background:#fff;}
+  .file-thumb-link{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px;text-decoration:none;color:var(--ink-2);}
+  .file-ext{font-size:11px;font-weight:700;color:var(--accent-dark);letter-spacing:.04em;}
+  .file-thumb-name{font-size:10px;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   @media (max-width:520px){
     .wrap{padding:20px 14px 48px;}
     .card-body{padding:20px 18px 22px;}
@@ -123,11 +137,12 @@
   <form id="feedback-form" novalidate>
     <div class="field">
       <label for="fb-title">标题<span class="req">*</span></label>
-      <input type="text" id="fb-title" maxlength="120" placeholder="一句话说明问题">
+      <input type="text" id="fb-title" maxlength="200" placeholder="一句话说明问题">
     </div>
     <div class="field">
       <label for="fb-desc">问题描述<span class="req">*</span></label>
-      <textarea id="fb-desc" maxlength="4000" placeholder="操作步骤、实际结果、期望结果"></textarea>
+      <textarea id="fb-desc" maxlength="20000" placeholder="操作步骤、实际结果、期望结果（支持 Markdown，可直接粘贴截图）"></textarea>
+      <div class="hint" id="fb-desc-hint">支持 Markdown；开启上传后可直接粘贴截图。</div>
     </div>
     <div class="row2">
       <div class="field">
@@ -139,12 +154,12 @@
         <input type="text" id="fb-env" maxlength="120" placeholder="如：Chrome 120 / Windows 11">
       </div>
     </div>
-    <div class="field">
-      <label>截图</label>
-      <label class="upload" for="fb-files">＋ 选择截图（最多 6 张，单张不超过 10MB）</label>
-      <input type="file" id="fb-files" accept=".png,.jpg,.jpeg,.gif,.webp" multiple>
+    <div class="field" id="fb-upload-field" hidden>
+      <label>附件</label>
+      <label class="upload" for="fb-files">＋ 选择图片或文件（最多 6 个）</label>
+      <input type="file" id="fb-files" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.log,.md,.csv,.json,.zip,.mp4,.webm" multiple>
       <div class="shots" id="shot-list"></div>
-      <div class="hint">支持 png / jpg / jpeg / gif / webp。</div>
+      <div class="hint" id="fb-upload-hint">图片单张 ≤10MB，文件单个 ≤50MB；可粘贴截图，图片会自动插入正文。</div>
     </div>
     <div class="actions">
       <button type="submit" class="btn primary" id="submit-btn">提交反馈</button>
@@ -167,19 +182,26 @@
   </div>
 </template>
 
+<script src="/assets/vendor/toastui-editor-all.min.js?v=3.2.2"></script>
 <script>
 (function () {
   'use strict';
 
-  const MAX_SHOTS = 6;
-  const MAX_BYTES = 10 * 1024 * 1024;
-  const ALLOWED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  const MAX_ATTACH = 6;
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const MAX_FILE_BYTES = 50 * 1024 * 1024;
+  const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+  const FILE_EXT = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+    'txt', 'log', 'md', 'csv', 'json', 'zip', 'mp4', 'webm'];
   const view = document.getElementById('view');
   const projectKey = decodeURIComponent((location.pathname.split('/').filter(Boolean)[1] || '').trim());
   const tplForm = document.getElementById('tpl-form');
   const tplSuccess = document.getElementById('tpl-success');
 
-  let screenshots = [];
+  let uploads = new Map();
+  let uploadToken = '';
+  let allowUpload = false;
+  let editor = null;
   let submitting = false;
 
   function setError(message) {
@@ -204,24 +226,121 @@
     return new Promise(function (resolve, reject) {
       const reader = new FileReader();
       reader.onload = function () { resolve(String(reader.result || '')); };
-      reader.onerror = function () { reject(new Error('读取图片失败')); };
+      reader.onerror = function () { reject(new Error('读取文件失败')); };
       reader.readAsDataURL(file);
     });
   }
 
-  function renderShots() {
+  function attachmentExt(name) {
+    const text = String(name || '').toLowerCase();
+    const dot = text.lastIndexOf('.');
+    return dot >= 0 ? text.slice(dot + 1) : '';
+  }
+
+  /* 编辑器保存值：签名链接换回稳定占位符，后端据此把附件挂到反馈上。 */
+  function storageMarkdown(markdown) {
+    return String(markdown || '').replace(
+      /(!?)\[([^\]\n]*)\]\(([^)\s]*)\/api\/images\/([A-Za-z0-9_-]+)(?:\/thumb)?(?:\?[^)\s]*)?\)/g,
+      function (all, bang, alt, prefix, imageId) {
+        return bang + '[' + alt + '](itera://' + (bang ? 'image' : 'file') + '/' + imageId + ')';
+      }
+    );
+  }
+
+  function renderChips() {
     const list = document.getElementById('shot-list');
     if (!list) return;
-    list.innerHTML = screenshots.map(function (shot, index) {
-      return '<div class="shot"><img src="' + shot.preview + '" alt="">'
-        + '<button type="button" data-remove="' + index + '" title="移除">×</button></div>';
+    list.innerHTML = Array.from(uploads.values()).map(function (attachment) {
+      const label = (attachment.is_image ? '图片' : '文件') + ' · ' + (attachment.original_name || '附件');
+      return '<span class="md-attach-chip">' + label
+        + '<button type="button" data-remove="' + attachment.id + '" title="移除">×</button></span>';
     }).join('');
-    list.querySelectorAll('[data-remove]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        screenshots.splice(Number(btn.getAttribute('data-remove')), 1);
-        renderShots();
+    list.querySelectorAll('[data-remove]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        uploads.delete(button.getAttribute('data-remove'));
+        renderChips();
       });
     });
+  }
+
+  async function uploadOne(file) {
+    const ext = attachmentExt(file.name);
+    const looksImage = IMAGE_EXT.indexOf(ext) !== -1 || String(file.type || '').indexOf('image/') === 0;
+    if (IMAGE_EXT.indexOf(ext) === -1 && FILE_EXT.indexOf(ext) === -1) {
+      throw new Error('「' + file.name + '」类型不支持');
+    }
+    if (looksImage && file.size > MAX_IMAGE_BYTES) throw new Error('「' + file.name + '」超过 10MB');
+    if (!looksImage && file.size > MAX_FILE_BYTES) throw new Error('「' + file.name + '」超过 50MB');
+    if (uploads.size >= MAX_ATTACH) throw new Error('单条最多 ' + MAX_ATTACH + ' 个附件');
+    const content = await fileToBase64(file);
+    const res = await fetch('/api/public/f/' + encodeURIComponent(projectKey) + '/attachments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upload_token: uploadToken || undefined, filename: file.name, content_base64: content })
+    });
+    if (!res.ok) throw new Error(await readError(res));
+    const body = await res.json();
+    const data = body && body.data ? body.data : {};
+    uploadToken = data.upload_token || uploadToken;
+    if (data.attachment) uploads.set(data.attachment.id, data.attachment);
+    renderChips();
+    return data.attachment;
+  }
+
+  function updateMeta() {
+    const meta = document.querySelector('.md-editor-meta');
+    if (!meta) return;
+    const textarea = document.getElementById('fb-desc');
+    const chars = textarea ? textarea.value.length : 0;
+    const total = uploads.size;
+    meta.innerHTML = '<span class="' + (chars > 20000 ? 'over-limit' : '') + '">' + chars + ' / 20000 字符</span>'
+      + '<span class="' + (total >= MAX_ATTACH ? 'over-limit' : '') + '">附件 ' + total + ' / ' + MAX_ATTACH + '</span>';
+  }
+
+  function initEditor() {
+    const textarea = document.getElementById('fb-desc');
+    if (!textarea) return;
+    if (!allowUpload || !window.toastui || !window.toastui.Editor) return;
+    const container = document.createElement('div');
+    container.className = 'md-editor';
+    textarea.parentNode.insertBefore(container, textarea);
+    textarea.hidden = true;
+    const meta = document.createElement('div');
+    meta.className = 'md-editor-meta';
+    textarea.parentNode.insertBefore(meta, textarea);
+    editor = new window.toastui.Editor({
+      el: container,
+      height: '240px',
+      initialEditType: 'wysiwyg',
+      previewStyle: 'tab',
+      usageStatistics: false,
+      toolbarItems: [
+        ['heading', 'bold', 'italic', 'strike'],
+        ['hr', 'quote'],
+        ['ul', 'ol', 'task'],
+        ['table', 'link'],
+        ['code', 'codeblock'],
+        ['image', { name: 'attachFile', tooltip: '上传文件', command: 'attachFile' }]
+      ],
+      hooks: {
+        addImageBlobHook: async function (blob, callback) {
+          try {
+            const name = blob.name || ('pasted-' + Date.now() + '.png');
+            const attachment = await uploadOne(new File([blob], name, { type: blob.type || 'image/png' }));
+            callback(attachment.signed_url, attachment.original_name || name);
+          } catch (err) { setError(err.message); }
+        }
+      }
+    });
+    editor.addCommand('attachFile', function () {
+      const input = document.getElementById('fb-files');
+      if (input) input.click();
+    });
+    editor.on('change', function () {
+      textarea.value = storageMarkdown(editor.getMarkdown());
+      updateMeta();
+    });
+    updateMeta();
   }
 
   async function onPickFiles(event) {
@@ -230,26 +349,12 @@
     input.value = '';
     setError('');
     for (const file of picked) {
-      if (screenshots.length >= MAX_SHOTS) {
-        setError('截图最多 ' + MAX_SHOTS + ' 张，已忽略多余文件。');
-        break;
-      }
-      if (ALLOWED.indexOf(file.type) === -1) {
-        setError('「' + file.name + '」不是支持的图片格式。');
-        continue;
-      }
-      if (file.size > MAX_BYTES) {
-        setError('「' + file.name + '」超过 10MB。');
-        continue;
-      }
       try {
-        const content = await fileToBase64(file);
-        screenshots.push({ filename: file.name, content_base64: content, preview: content });
+        await uploadOne(file);
       } catch (err) {
         setError(err.message);
       }
     }
-    renderShots();
   }
 
   async function submitForm(event) {
@@ -257,24 +362,26 @@
     if (submitting) return;
     setError('');
     const title = document.getElementById('fb-title').value.trim();
-    const description = document.getElementById('fb-desc').value.trim();
+    const description = (editor ? storageMarkdown(editor.getMarkdown())
+      : document.getElementById('fb-desc').value).trim();
     if (!title) { setError('请填写标题。'); return; }
     if (!description) { setError('请填写问题描述。'); return; }
     const payload = {
       title: title,
       description: description,
       contact: document.getElementById('fb-contact').value.trim(),
-      environment: document.getElementById('fb-env').value.trim(),
-      screenshots: screenshots.map(function (shot) {
-        return { filename: shot.filename, content_base64: shot.content_base64 };
-      })
+      environment: document.getElementById('fb-env').value.trim()
     };
+    if (allowUpload && uploads.size) {
+      payload.upload_token = uploadToken;
+      payload.attachment_ids = Array.from(uploads.keys());
+    }
     const btn = document.getElementById('submit-btn');
     const hint = document.getElementById('submit-hint');
     submitting = true;
     btn.disabled = true;
     btn.textContent = '提交中…';
-    if (hint) hint.textContent = screenshots.length ? '正在上传截图，请稍候…' : '';
+    if (hint) hint.textContent = uploads.size ? '正在提交附件，请稍候…' : '';
     try {
       const res = await fetch('/api/public/feedback/' + encodeURIComponent(projectKey), {
         method: 'POST',
@@ -314,13 +421,22 @@
   let projectName = '';
 
   function renderForm() {
-    screenshots = [];
+    uploads = new Map();
+    uploadToken = '';
+    editor = null;
     view.innerHTML = '';
     view.appendChild(tplForm.content.cloneNode(true));
     document.title = '问题反馈 · ' + (projectName || 'itera');
     document.getElementById('project-name').textContent = projectName || '本项目';
+    const uploadField = document.getElementById('fb-upload-field');
+    if (uploadField) uploadField.hidden = !allowUpload;
+    if (!allowUpload) {
+      const hint = document.getElementById('fb-desc-hint');
+      if (hint) hint.textContent = '支持 Markdown。';
+    }
     document.getElementById('fb-files').addEventListener('change', onPickFiles);
     document.getElementById('feedback-form').addEventListener('submit', submitForm);
+    initEditor();
     document.getElementById('fb-title').focus();
   }
 
@@ -333,7 +449,9 @@
       const res = await fetch('/api/public/projects/' + encodeURIComponent(projectKey));
       if (!res.ok) throw new Error(await readError(res));
       const body = await res.json();
-      projectName = (body && body.data && body.data.name) || '';
+      const data = body && body.data ? body.data : {};
+      projectName = data.name || '';
+      allowUpload = Boolean(data.allow_public_attachment_upload);
       renderForm();
     } catch (err) {
       view.innerHTML = '<h1>反馈入口不可用</h1><p class="lead">' + (err.message || '项目不存在或已停用。') + '</p>';

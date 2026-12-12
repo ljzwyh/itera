@@ -31,7 +31,7 @@ AGENT_DOCS = (
         "id": "usage",
         "filename": "agent-usage.md",
         "title": "使用教程",
-        "subtitle": "C1–C19 命令、完整研发流程与图片取用",
+        "subtitle": "C1–C20 命令、完整研发流程与图片取用",
     },
     {
         "id": "troubleshooting",
@@ -43,7 +43,7 @@ AGENT_DOCS = (
         "id": "commands",
         "filename": "agent-commands.md",
         "title": "命令清单",
-        "subtitle": "C1–C19 命令速查、权限与开关口径",
+        "subtitle": "C1–C20 命令速查、权限与开关口径",
     },
 )
 

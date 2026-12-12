@@ -8,11 +8,13 @@ from typing import Any
 from ..common import ApiError, dump_json, load_json, utcnow
 from ..constants import (
     CLOSE_REASONS,
+    CONTENT_MAX_CHARS,
     FEEDBACK_STATUS_LABELS,
     FEEDBACK_TERMINAL,
     FEEDBACK_TRANSITIONS,
     ITEM_STATUS_LABELS,
     ROLE_REQUIREMENT_ADMIN,
+    TITLE_MAX_CHARS,
 )
 from ..database import next_seq
 from ..store import (
@@ -42,6 +44,17 @@ def _require(payload: dict, *fields: str) -> None:
         raise ApiError("MISSING_FIELDS", "缺少必填字段", 400, {"missing": missing})
 
 
+def _check_lengths(title: str, **bodies: str) -> None:
+    """标题与正文（描述、验收口径）长度上限，创建与修改共用同一口径。"""
+    if len(title) > TITLE_MAX_CHARS:
+        raise ApiError("TITLE_TOO_LONG", f"标题不能超过 {TITLE_MAX_CHARS} 字符", 400,
+                       {"field": "title", "max_chars": TITLE_MAX_CHARS, "actual": len(title)})
+    for field, value in bodies.items():
+        if len(value) > CONTENT_MAX_CHARS:
+            raise ApiError("CONTENT_TOO_LONG", f"正文不能超过 {CONTENT_MAX_CHARS} 字符", 400,
+                           {"field": field, "max_chars": CONTENT_MAX_CHARS, "actual": len(value)})
+
+
 def create_feedback(
     conn: sqlite3.Connection,
     project: sqlite3.Row,
@@ -59,6 +72,7 @@ def create_feedback(
     if not title or not description:
         missing = [name for name, value in (("标题", title), ("描述", description)) if not value]
         raise ApiError("MISSING_FIELDS", "标题与描述必填", 400, {"missing": missing})
+    _check_lengths(title, description=description)
     identity = identity or _default_identity(source)
     seq = next_seq(conn, "feedbacks", project["id"])
     feedback_no = f"FB-{project['project_key']}-{seq:04d}"
@@ -112,11 +126,41 @@ def transition_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.R
     return get_feedback(conn, feedback["project_id"], feedback["feedback_no"])
 
 
-def close_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, reason: str) -> sqlite3.Row:
+def close_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, reason: str,
+                   payload: dict | None = None) -> sqlite3.Row:
+    payload = payload or {}
     if feedback["status"] in FEEDBACK_TERMINAL:
         raise ApiError("FEEDBACK_CLOSED", "反馈已处于终态", 409)
     if reason not in CLOSE_REASONS:
         raise ApiError("INVALID_CLOSE_REASON", "结案原因不合法", 400, {"allowed": CLOSE_REASONS})
+    extra = {"mode": "HUMAN"}
+    if getattr(principal, "is_agent", False):
+        project = conn.execute("SELECT * FROM projects WHERE id = ?",
+                               (feedback["project_id"],)).fetchone()
+        if not project["allow_agent_feedback_close"]:
+            raise ApiError(
+                "AGENT_FEEDBACK_CLOSE_DISABLED",
+                "本项目未允许 Agent 代结案反馈，请由具备结案权限的自然人在页面操作",
+                403,
+                {"setting": "allow_agent_feedback_close"},
+            )
+        if payload.get("owner_confirmed") is not True:
+            raise ApiError(
+                "FEEDBACK_CLOSE_CONFIRMATION_REQUIRED",
+                "须所属自然人在会话中明确表示可以结案后，Agent 才能代为结案",
+                409,
+            )
+        note = str(payload.get("owner_confirmation_note") or "").strip()
+        if not note:
+            raise ApiError("FEEDBACK_CLOSE_CONFIRMATION_REQUIRED",
+                           "代结案须记录所属自然人的明确确认表述", 400)
+        extra = {
+            "mode": "AGENT_PROXY",
+            "agent_member_id": principal.member_id,
+            "owner_member_id": principal.owner_member_id,
+            "owner_confirmation_note": note,
+            "setting": "allow_agent_feedback_close",
+        }
     now = utcnow()
     before = {"status": feedback["status"]}
     conn.execute(
@@ -125,7 +169,7 @@ def close_feedback(conn: sqlite3.Connection, principal, feedback: sqlite3.Row, r
         (reason, principal.member_id, now, now, feedback["id"]),
     )
     audit(conn, feedback["project_id"], principal.member_id, "feedback_close", "feedback",
-          feedback["feedback_no"], before, {"status": "CLOSED", "reason": reason})
+          feedback["feedback_no"], before, {"status": "CLOSED", "reason": reason, **extra})
     return get_feedback(conn, feedback["project_id"], feedback["feedback_no"])
 
 
@@ -166,6 +210,7 @@ def create_work_item(
     acceptance = str(payload.get("acceptance") or "").strip()
     if not title or not description:
         raise ApiError("MISSING_FIELDS", "标题与描述必填", 400)
+    _check_lengths(title, description=description, acceptance=acceptance)
     if source == "FEEDBACK":
         if not domain or not acceptance:
             raise ApiError("MISSING_FIELDS", "转正需确定功能域与验收口径", 400)

@@ -19,9 +19,9 @@ HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
 # 服务版本、Agent 文档版本与对外工具数：C7 身份回显与工具描述共用。
-APP_VERSION = "1.15.0"
-AGENT_DOC_VERSION = "2.0.0"
-AGENT_TOOL_COUNT = 19
+APP_VERSION = "1.16.0"
+AGENT_DOC_VERSION = "2.1.0"
+AGENT_TOOL_COUNT = 20
 
 SESSION_TTL_HOURS = int(os.environ.get("ITERA_SESSION_TTL_HOURS", "12"))
 
@@ -32,15 +32,21 @@ DEFAULT_SUPER_ADMIN_PASSWORD = "admin123"
 # 超管显示名统一为「超管」，不使用具体人名。
 SUPER_ADMIN_DISPLAY_NAME = "超管"
 
-# 图片附件：单条最多 6 张、单张不超过 10MB；仅接受常见位图格式。
+# 附件：单条最多 6 个（图片与文件合计）；图片单张 ≤10MB，非图片单文件默认 ≤50MB。
 MAX_IMAGES_PER_OWNER = int(os.environ.get("ITERA_MAX_IMAGES", "6"))
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_FILE_BYTES = int(os.environ.get("ITERA_MAX_FILE_BYTES", str(50 * 1024 * 1024)))
 IMAGE_SIGN_TTL_SECONDS = 15 * 60
 IMAGE_THUMB_MAX_EDGE = int(os.environ.get("ITERA_IMAGE_THUMB_EDGE", "1600"))
 IMAGE_THUMB_MAX_BYTES = 300 * 1024
 IMAGE_SIGNING_KEY_PATH = Path(
     os.environ.get("ITERA_IMAGE_SIGNING_KEY_PATH", DATA_DIR / ".image-signing-key")
 ).resolve()
+# C20 暂存图片（owner_type=draft）的保留时长与自动清理开关；0 表示不清理。
+IMAGE_DRAFT_TTL_HOURS = int(os.environ.get("ITERA_IMAGE_DRAFT_TTL_HOURS", "24"))
+IMAGE_DRAFT_CLEANUP_ENABLED = os.environ.get("ITERA_IMAGE_DRAFT_CLEANUP", "1").strip().lower() not in {
+    "0", "false", "off", "no",
+}
 PUBLIC_URL_ENV = os.environ.get("ITERA_PUBLIC_URL", "").strip()
 PUBLIC_URL = (PUBLIC_URL_ENV or f"http://{HOST}:{PORT}").rstrip("/")
 

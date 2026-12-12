@@ -556,6 +556,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
         "stale_reason": "",
         "diff_missing": [],
         "diff_summary": None,
+        "scope_removals": [],
+        "scope_removal_warning": False,
+        "resubmit_required": False,
     }
     if with_items or row["status"] in ("IN_EXECUTION", "DEV_DONE"):
         from .services.iterations import report_state
@@ -565,6 +568,9 @@ def iteration_row(conn: sqlite3.Connection, row: sqlite3.Row, with_items: bool =
             "stale_reason": state["stale_reason"],
             "diff_missing": state["missing"],
             "diff_summary": state["summary"],
+            "scope_removals": state.get("scope_removals", []),
+            "scope_removal_warning": state.get("scope_removal_after_report", False),
+            "resubmit_required": state.get("resubmit_required", False),
         })
     # 旧流程（两道门）只能在展示层兼容：历史上 complete 会额外写一条 iteration_complete 审计。
     legacy_completion_flow = bool(conn.execute(
@@ -710,7 +716,9 @@ def project_row(row: sqlite3.Row) -> dict:
         "allow_self_review": bool(row["allow_self_review"]),
         "allow_abort_proxy": bool(row["allow_abort_proxy"]),
         "allow_agent_feedback_promote": bool(row["allow_agent_feedback_promote"]),
+        "allow_agent_feedback_close": bool(row["allow_agent_feedback_close"]),
         "allow_release_version_fix_proxy": bool(row["allow_release_version_fix_proxy"]),
+        "allow_public_attachment_upload": bool(row["allow_public_attachment_upload"]),
         "has_feedback_secret": bool(row["feedback_secret"]),
         "created_at": row["created_at"],
     }

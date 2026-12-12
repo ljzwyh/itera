@@ -82,6 +82,10 @@ ITERATION_STATUS_ORDER = ("DRAFT", "PENDING_REVIEW", "APPROVED", "IN_EXECUTION",
 # 发布版本号仅作为记录字段，不限制格式；只裁剪首尾空白、要求非空并限制最大长度。
 RELEASE_VERSION_MAX_CHARS = 100
 
+# 反馈与需求/BUG 正文（描述、验收口径）与标题的长度上限：数据库为 TEXT，限制在服务端统一执行。
+CONTENT_MAX_CHARS = 20000
+TITLE_MAX_CHARS = 200
+
 STAGE_LABELS = {
     "IN_DEV": "开发中",
     "INTEGRATING": "联调自测",
@@ -168,6 +172,7 @@ COMMAND_NAMES = {
     "C17": "条目生命周期",
     "C18": "移出迭代",
     "C19": "修正发布版本号",
+    "C20": "附件上传",
 }
 
 # C14 设计信息完备度：阻断程度枚举与展示名。

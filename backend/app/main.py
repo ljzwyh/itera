@@ -42,6 +42,15 @@ def _bootstrap_system() -> None:
                             len(report["summary"]["exceptions"]))
     except Exception:  # noqa: BLE001 - 初始化失败不阻断服务，错误留日志排查
         logger.exception("系统初始化失败，请检查数据库与环境变量")
+    try:
+        from .services.images import cleanup_expired_draft_images
+
+        with session() as conn:
+            cleaned = cleanup_expired_draft_images(conn)
+        if cleaned["removed"]:
+            logger.info("启动清理过期暂存图片：%s 张", cleaned["removed"])
+    except Exception:  # noqa: BLE001 - 清理失败不影响服务启动
+        logger.exception("启动清理暂存图片失败，已跳过")
 
 
 _bootstrap_system()
@@ -164,8 +173,8 @@ async def reject_agent_credentials_on_natural_api(request: Request, call_next):
                         status_code=403,
                         content={"ok": False, "error": {
                             "code": "AGENT_CREDENTIAL_NOT_ALLOWED",
-                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C19 命令接口或 MCP",
-                            "details": {"use": ["C1–C19", "/commands/*", "/mcp"]},
+                            "message": "Agent 凭据不能调用自然人接口，请使用 C1–C20 命令接口或 MCP",
+                            "details": {"use": ["C1–C20", "/commands/*", "/mcp"]},
                         }},
                     )
     return await call_next(request)
