@@ -1,6 +1,16 @@
 # 更新记录
 
-按版本倒序记录，当前版本 1.15.0。
+按版本倒序记录，当前版本 1.16.0。
+
+## 1.16.0（2026-12-12）
+
+新增：反馈与需求/BUG 池正文支持 Markdown——反馈详情「问题描述」、条目详情「描述」「验收口径」按 Markdown 渲染，新建/编辑表单改用带工具栏的 Markdown 编辑器（Toast UI Editor 3.2.2，MIT，已 vendored 到 `frontend/assets/vendor/`，离线可用），支持所见即所得与 Markdown 源码双向切换；可直接 Ctrl+V 粘贴截图或拖拽图片，前端自动调用暂存上传并把 `itera://image/<id>` 占位符插入光标位置，人工不再需要先上传拿链接。正文内联图片约定占位符 `![说明](itera://image/<image_id>)`，渲染时替换为该对象当前签名链接，图片删除、非图片附件或不属于当前对象时降级为文字提示，`renderMarkdown` 显式限制 img src 只允许 http(s) 与站内相对路径。附件模型由「仅图片」扩展为通用文件：`images` 表新增 `kind`（image/file）与 `original_name`，保留既有 owner、签名链接、暂存 TTL 与审计口径；允许 jpg/jpeg/png/webp/gif、pdf、doc/docx、xls/xlsx、ppt/pptx、txt/log/md/csv/json、zip、mp4/webm，按扩展名 + MIME + 文件头三重校验，禁止 exe/bat/cmd/sh/ps1/js/html/svg 等可执行与脚本类，文件名清洗防路径穿越，非图片下载一律 `Content-Disposition: attachment` 并保留鉴权，图片单张 ≤10MB、文件单个 ≤50MB（`ITERA_MAX_FILE_BYTES` 可配置）、单条附件上限 6 个（图片与文件合计，`ITERA_MAX_IMAGES`）。服务端为反馈与条目标题增加 200 字符、正文（描述/验收口径）增加 20000 字符上限，创建、修改、转正、公开反馈与版本回退共用同一校验，公开反馈页 maxlength 对齐。提交与更新时后端解析正文引用，把暂存附件挂到正式记录；未被引用的暂存附件由 TTL 清理。反馈详情与条目详情移除独立图片附件区，正文未引用的历史图片与所有文件以只读「历史附件」列表展示，正文内联图与历史附件均可删除；完成报告、更新说明与迭代图片保持原样。Agent 图片通道新增 C20 附件上传（`POST /commands/c20`，先上传到暂存归属拿 `image_id`/`file_id`），C10 增加 `image_ids` 与 `attachment_ids`，C11/C4 增加 `attachment_ids` 并兼容既有 `image_ids` 与 `content_base64`；提交时校验归属并挂到目标对象。MCP 命令保持 20 条（`c20_image_upload` 扩展为任意允许类型），文档版本与适配层保持 2.1.0，旧工具名与旧参数保持兼容。C20 暂存附件新增 TTL 清理：默认保留 24 小时，服务启动扫一次并在每次 C20 上传时顺带清理过期 `draft`，同时删除原图、缩略图与文件；已挂载附件不受影响，TTL 与开关可通过 `ITERA_IMAGE_DRAFT_TTL_HOURS`、`ITERA_IMAGE_DRAFT_CLEANUP` 配置。公开反馈页是否允许上传改为项目级开关「允许公开反馈页上传附件」，默认关闭、前端项目配置可切换、后端匿名上传接口真实校验；关闭时公开页无上传入口且旧 `screenshots` 参数同样拒绝，开启后匿名上传绑定一次性 `upload_token`，只能挂载本会话的暂存附件，内网登录成员入口不受影响。不改造幂等表与审计正文瘦身，不做 HTML 富文本入库。修复：池子写入后页面不刷新的问题——所有 API 请求改为 `cache: no-store`，避免浏览器复用旧 GET 响应；列表与详情请求增加序号，写入后重新拉取时丢弃更早发出的旧响应；关闭或替换弹窗时销毁 Toast UI 实例，避免旧编辑器回填旧值；编辑反馈/条目保存后直接刷新并重开详情，附件增删后同步刷新详情与背后的列表，无需手动刷新页面。写后刷新收敛为唯一入口 `afterWrite`：反馈池与需求/BUG 池原地重新拉取列表，保留筛选、分页与滚动位置，其余页面走路由重渲染；页面重新获得焦点或从后台切回时补拉一次池子列表，覆盖 Agent、其他标签页或后台写入。
+
+调整：迭代已提交完成报告或进入验收阶段后仍允许从迭代移出条目，修复「已交付条目无法关闭、也无法移出」的体验断点。人工与 Agent 两条通道规则不同：迭代详情页「移出」走同一后端服务与权限校验（`/api/iterations/{no}/items/{item_no}/remove`），只写 `report_removal_log`（来源 `HUMAN`），在迭代详情与完成报告区显示「报告提交后条目有变动（移出 WInnn），报告可能已过期」软提示，不强制重交、不阻断确认；C18 属 Agent 通道，移出后置 `report_needs_resubmit=1` 强制重交，重新提交完成报告前确认研发完成返回 `REPORT_OUTDATED`、发布类动作被阻止。两条通道都写入审计动作 `iteration_item_remove`（谁、何时、原因、来源），移出后条目回到待处理；迭代已研发完成/已发布/已中止或条目已完成仍拒绝移出，可操作路径为「由项目负责人或需求管理员在可变更阶段移出，Agent 移出后重新提交报告」。`iterations` 表新增 `report_removal_log` 与 `report_needs_resubmit`（自动迁移），提交完成报告、重置迭代、确认研发完成时清空留痕；迭代详情软提示随重新提交自动消除。
+
+调整：移除「反馈结案必须是非 Agent 身份」的限制。C17 `action=CLOSE` 的 `item_no` 传反馈编号（`FB-…`）时按反馈结案处理，`reason` 必填且限定「非问题 / 无法复现 / 重复 / 提交方撤回」；HTTP `POST /api/feedback/{feedback_no}/close` 与 C17 共用同一服务与判定。权限仍为项目负责人或需求管理员，Agent 按自身角色与所属自然人当前角色的交集判定，无功能角色的 Agent 仍返回 `FORBIDDEN`。新增项目开关 `allow_agent_feedback_close`（「Agent 代结案反馈」，默认关闭）：关闭返回 `AGENT_FEEDBACK_CLOSE_DISABLED`，开启后 Agent 还须传 `owner_confirmed=true` 与 `owner_confirmation_note`（所属自然人原话），缺失返回 `FEEDBACK_CLOSE_CONFIRMATION_REQUIRED`。审计记 `feedback_close`，`mode` 区分 `HUMAN` / `AGENT_PROXY`，代结案记录 Agent、所属自然人、确认原话与开关名。
+
+修复：反馈与需求/BUG 详情打开时，历史附件图片的灯箱被错误地在挂载阶段自动打开并遮住详情（FB-itera-0005）。根因是 `bindAttachmentHistory` 在 `forEach` 内直接调用 `openLightbox`，没有绑定 click 事件；改为点击历史缩略图时才打开灯箱。回归：反馈列表与需求/BUG 列表的行（无附件、文件附件、内联图、历史图片附件）单击均直接打开详情、不再被灯箱打断，详情内点击图片或历史缩略图仍可正常放大；新增静态契约测试锁定该行为。
 
 ## 1.15.0（2026-12-09）
 

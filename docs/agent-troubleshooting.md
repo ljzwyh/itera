@@ -104,7 +104,10 @@
 | `FORBIDDEN` | 缺少该命令所需角色，或操作只限自然人 | Agent 没勾「执行成员」；尝试了仅自然人的操作；无功能角色成员调 `C11`；Agent 或所属自然人任一方无功能角色调 `C11`；非项目负责人的 Agent 调 `C3 RELEASE` 或 `C19` | 看错误 `details.required_role`；在「Agent 成员」核对角色与负责人角色；C10 反馈提交不检查功能角色，C11 需求/BUG 需 Agent 与所属自然人均有功能角色（含提交者）；发布需项目负责人角色及其名下 Agent；发布版本号修正仅项目负责人本人或其所属 Agent（开关开启） |
 | `NOT_ITERATION_OWNER` | 只有本迭代执行主理可以操作 | 换了一个 Agent 顶替，或迭代被别的 Agent 接取 | 用 `C3 LIST` 看 `is_executor`；必须用接取该迭代的同一个 Agent 凭证 |
 | `PROJECT_MISMATCH` | 项目上下文或迭代归属不一致 | 迭代编号属于其他项目；请求项目头与凭证不匹配 | 核对 `iteration_no` 前缀与 `C7` 回显的项目；不要跨项目复用编号 |
-| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C19 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C10/C11/C12 代提交 |
+| `AGENT_CREDENTIAL_NOT_ALLOWED` | Agent 凭据调用了 `/api` 人类接口 | 拿 Agent token 直连网页接口；复用了人类登录态 | 改走 C1–C20 或 MCP（`/commands/*`、`/mcp`）。Agent 不得复用所属自然人的 Cookie/会话令牌；需要以自然人身份登记时应由本人操作或改用 C10/C11/C12 代提交 |
+| `TITLE_TOO_LONG` / `CONTENT_TOO_LONG` | 标题或正文超过长度上限 | 标题 >200 字符，描述/验收口径 >20000 字符 | 按 `details.max_chars` 裁剪后重试；公开反馈页与成员端表单 maxlength 已对齐 |
+| `IMAGE_NOT_ATTACHABLE` | 附件不能挂到目标对象 | image_id/file_id 属于其他对象，或不是当前 Agent 上传的暂存附件 | 用当前 Agent 先走 C20 上传，再在同一 Agent 的 C10/C11/C4 中传 `attachment_ids` |
+| `TOO_MANY_IMAGES` | 单个对象附件超过 6 个 | 暂存附件与已有附件合计超过上限（图片与文件统一计数） | 减少 `attachment_ids`，或先删除不需要的附件再重试 |
 | `EXECUTOR_ROLE_REQUIRED` | 责任主理或实际执行者已失去执行角色，迭代写操作被拒 | 自然人角色被收回、Agent 被停用或角色被收回 | 让本人恢复角色，或由项目负责人在迭代详情「更换主理 / 重置迭代」应急处置 |
 
 ### 状态类
@@ -126,9 +129,12 @@
 | `WORK_ITEM_LOCKED` | 已完成/已关闭条目只读 | 对 DONE/CLOSED 条目调用 PATCH、C12、C1 评估或版本回退 | 历史结果已冻结；确需更正请补充说明或新建条目 |
 | `WORK_ITEM_CLOSED` / `WORK_ITEM_MERGED` / `WORK_ITEM_ALREADY_MERGED` | 条目已关闭或已合并 | 重复关闭、重复合并，或对已合并条目再操作 | 用 C9 查看当前状态与 `merged_into`；已合并条目只保留只读快照 |
 | `ITEM_DELIVERED` | 条目已提交完成报告，进入验收阶段 | 对执行中且已提交报告的条目执行关闭 | 已完成交付的条目不能再关闭；如需变更请走补充说明或新建条目 |
-| `ITEM_LOCKED_FOR_REMOVAL` | 迭代已提交完成报告或进入验收阶段，条目锁定 | 报告提交后仍尝试移出条目 | 先由责任主理撤回/重置迭代（如允许），或等下一轮处理 |
+| `ITEM_LOCKED_FOR_REMOVAL` | 已废弃 | 旧版本在报告提交后拒绝移出 | 现已允许移出：人工移出只做「报告可能已过期」软提示，Agent（C18）移出会置 `report_needs_resubmit` 强制重交；重新提交完成报告即可继续确认/发布 |
 | `REMOVE_REQUEST_REQUIRED` | 执行主理不能单方面移出条目 | 执行主理直接调用 C18 或界面移出 | 由项目负责人或需求管理员执行移出；执行主理可先发起移出请求 |
 | `AGENT_FEEDBACK_PROMOTE_DISABLED` | 本项目未允许 Agent 自主转正 | 项目设置 `allow_agent_feedback_promote` 为关闭（默认） | 由具备转正权限的自然人在页面转正，或由项目负责人确认是否开启该开关 |
+| `AGENT_FEEDBACK_CLOSE_DISABLED` | 本项目未允许 Agent 代结案反馈 | 项目设置 `allow_agent_feedback_close` 为关闭（默认） | 由具备结案权限的自然人在页面结案，或由项目负责人确认是否开启该开关 |
+| `FEEDBACK_CLOSE_CONFIRMATION_REQUIRED` | Agent 代结案缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 请所属自然人在会话中明确表示可以结案，再补上 `owner_confirmed=true` 与确认原话后重试 |
+| `INVALID_CLOSE_REASON` | 反馈结案原因不合法 | `reason` 不在「非问题 / 无法复现 / 重复 / 提交方撤回」内 | 按 `details.allowed` 选择原因后重试 |
 | `FEEDBACK_ALREADY_PROMOTED` / `FEEDBACK_CLOSED` | 反馈已转正或已关闭 | 对已转正/已结案反馈重复转正 | 用 C8 查看反馈状态与 `promoted_to`；不会产生重复条目 |
 | `OWNER_CONFIRMATION_REQUIRED` | Agent 代确认缺少所属自然人的明确确认证据 | 未传 `owner_confirmed=true`，或 `owner_confirmation_note` 为空 | 由所属自然人在会话中明确确认研发验收完成后，补上 `owner_confirmed=true` 与确认表述原文后重试 |
 | `REVIEW_CONFIRMATION_REQUIRED` | Agent 代评审缺少评审人所属自然人的明确确认证据 | 未传 `proxy_confirmed=true`，或 `proxy_confirmation_note` 为空 | 请评审人所属自然人在会话中明确给出评审意见，再补上 `proxy_confirmed=true` 与确认表述原文；不得推断或编造 |
@@ -202,8 +208,10 @@
 
 | 拒绝码 | 含义 | 常见原因 | 怎么自查 |
 | --- | --- | --- | --- |
-| `TOO_MANY_IMAGES` | 单条图片超过 6 张 | 一次 `images` 传了 7 张以上 | 先删掉不需要的图片，分条或分批上传（`C4`/`C11` 同规则） |
+| `TOO_MANY_IMAGES` | 单条附件超过 6 个 | 一次传了 7 个以上附件（图片与文件合计） | 先删掉不需要的附件，分条或分批上传（`C4`/`C11` 同规则） |
 | `IMAGE_TOO_LARGE` | 单张图片超过 10MB | 原图未压缩 | 压缩到 10MB 以内重传 |
+| `FILE_TOO_LARGE` | 单个文件超过 50MB | 日志、录屏或压缩包过大 | 压缩、裁剪或拆分后重传；上限可用 `ITERA_MAX_FILE_BYTES` 调整 |
+| `INVALID_FILE_TYPE` | 文件类型不允许或内容与扩展名不符 | 上传了脚本/可执行/html/svg，或伪装扩展名 | 改用允许的图片、PDF、Office、文本/日志、zip、mp4/webm 类型 |
 | `INVALID_IMAGE_TYPE` | 文件头不是 jpg/jpeg/png/webp/gif | 改了扩展名，或传了 svg、pdf 等 | 用受支持格式重新导出，不能只改后缀 |
 | `INVALID_IMAGE` | 图片内容无法解析 | base64 损坏、内容为空、带错前缀 | 检查 `content_base64` 是否完整；可保留或去掉 `data:image/png;base64,` 前缀 |
 | `IMAGE_NOT_FOUND` / `IMAGE_FILE_MISSING` | 图片不存在或文件缺失 | 图片已删除、链接来自其他项目、存储目录被清理 | 重新调用产生图片的命令；确认读取的是本项目图片 |
@@ -242,4 +250,4 @@ docker exec <容器名> python /app/reset_admin_password.py
 
 ---
 
-文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-08）
+文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-11）

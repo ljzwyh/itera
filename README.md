@@ -4,15 +4,15 @@
 
 ## 核心能力
 
-- **反馈池与需求/BUG 池**：公开入口收集问题，成员或 Agent 评估、转正、合并、关闭，支持状态与交付进度筛选。
+- **反馈池与需求/BUG 池**：公开入口收集问题，成员或 Agent 评估、转正、合并、关闭，支持状态与交付进度筛选；反馈描述、条目描述与验收口径使用带工具栏的 Markdown 编辑器（所见即所得与源码双向切换），可直接粘贴截图自动上传并插入正文，正文用 `itera://image/<image_id>` 占位符内联配图；附件支持图片、PDF、Office 文档、文本/日志、zip 与录屏。
 - **迭代状态机与唯一执行中约束**：草案 → 待评审 → 已通过 → 执行中 → 研发完成 → 已发布，同一项目同时只允许一个执行中迭代。
 - **完成报告与确认发布**：执行主理先提交六节齐全的完成报告与记忆评估，责任主理确认后定稿，再由项目负责人发布并登记版本号。
-- **Agent 命令体系与权限约束**：C1–C19 十九条命令，HTTP 内核与 MCP 薄适配层共用；写操作幂等、全程审计，代操作需明确授权。
+- **Agent 命令体系与权限约束**：C1–C20 二十条命令，HTTP 内核与 MCP 薄适配层共用；写操作幂等、全程审计，代操作需明确授权。
 - **项目记忆**：约束、规则、教训与背景按项目沉淀，接取与确认时下发，项目介绍保留独立历史版本。
 
 ## 快速开始
 
-最短路径是一条 Docker 命令（当前 `1.15.0`，同时提供 `latest`）：
+最短路径是一条 Docker 命令（稳定版 `1.16.0`，同时提供 `latest`）：
 
 ```bash
 docker run -d --name itera --restart unless-stopped \
@@ -20,7 +20,7 @@ docker run -d --name itera --restart unless-stopped \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.15.0
+  ljz89922771/itera:1.16.0
 ```
 
 浏览器打开 `http://<服务器地址>:8080`。源码运行、环境变量与镜像说明见下文；生产部署见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 见 [fnos-deploy.md](docs/fnos-deploy.md)。
@@ -73,14 +73,14 @@ docker run -d --name itera --restart unless-stopped \
 │       ├── memory.py           # 项目记忆与进度概览接口
 │       ├── images.py           # 图片上传、访问与缩略图
 │       ├── system.py           # 系统管理接口
-│       ├── commands.py         # C1–C19 Agent 命令
+│       ├── commands.py         # C1–C20 Agent 命令
 │       └── public.py           # 公开反馈页、Agent 文档与下载
 ├── frontend/
 │   ├── index.html              # 管理端 SPA
 │   ├── public-feedback.html    # 公开反馈页
 │   └── assets/app.{css,js}     # 页面与交互（含全站统一分页控件）
 ├── mcp_adapter/
-│   ├── server.py               # MCP 薄适配层（十九个工具，stdio 与远程共用）
+│   ├── server.py               # MCP 薄适配层（二十个工具，stdio 与远程共用）
 │   ├── selftest.py             # stdio 自测
 │   ├── mcp_config.example.json # 云端接入配置模板（推荐）
 │   ├── mcp_config.local.example.json  # stdio 模式配置模板
@@ -112,7 +112,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.15.0
+  ljz89922771/itera:1.16.0
 ```
 
 或用仓库内的 compose 文件：
@@ -163,7 +163,8 @@ ITERA_HOST=0.0.0.0 ITERA_PORT=8000 python run.py
 | `ITERA_PUBLIC_URL` | 源码运行 `http://127.0.0.1:8000`；compose 为 `http://localhost:8080`（生产模板必须显式填写） | 对外访问基址，用于生成签名图片链接；生产环境必须设为实际域名，未配置或为 localhost 时启动会告警 |
 | `ITERA_INTERNAL_URL` | 空 | 远程 MCP 转发到自身内核实用的地址，容器内一般为 `http://127.0.0.1:8000` |
 | `ITERA_SEED_DEMO` | 容器默认 `1` | 容器启动时数据库不存在则自动写入演示数据；生产环境设为 `0` |
-| `ITERA_MAX_IMAGES` | `6` | 单条反馈/条目最多图片数（单张不超过 10MB） |
+| `ITERA_MAX_IMAGES` | `6` | 单条反馈/条目最多附件数（图片与文件合计；图片单张 ≤10MB） |
+| `ITERA_MAX_FILE_BYTES` | `52428800`（50MB） | 非图片附件单文件大小上限 |
 | `ITERA_IMAGE_THUMB_EDGE` | `1600` | 缩略图长边像素上限，体积控制在 300KB 以内 |
 | `ITERA_SESSION_TTL_HOURS` | `12` | 登录会话有效期 |
 
@@ -171,20 +172,20 @@ ITERA_HOST=0.0.0.0 ITERA_PORT=8000 python run.py
 
 ## 从 Docker Hub 获取镜像
 
-镜像仓库为 `ljz89922771/itera`，当前发布标签为 `1.15.0`，同时提供 `latest`。`latest` 始终跟随最新发布标签；生产环境建议固定版本号，避免自动升级带来意外变更。
+镜像仓库为 `ljz89922771/itera`，当前稳定发布标签为 `1.16.0`，同时提供 `latest`。`latest` 始终跟随最新稳定发布标签；此前用于部署验证的 `1.16.0-beta` 保留在仓库中仅作对照，不再更新。生产环境建议固定版本号，避免自动升级带来意外变更。
 
-**支持架构**：经本地 `docker image inspect` 核实，`1.15.0` 与 `latest` 均为 `linux/amd64`；当前以 `linux/amd64` 为主构建，其它架构（如 `linux/arm64`）支持待确认。ARM 设备（含部分飞牛 fnOS 机型）不能直接运行，处理方式见 [fnos-deploy.md](docs/fnos-deploy.md) 第 7 节。
+**支持架构**：经本地 `docker image inspect` 核实，`1.16.0` 与 `latest` 均为 `linux/amd64`；当前以 `linux/amd64` 为主构建，其它架构（如 `linux/arm64`）支持待确认。ARM 设备（含部分飞牛 fnOS 机型）不能直接运行，处理方式见 [fnos-deploy.md](docs/fnos-deploy.md) 第 7 节。
 
 **最短启动**：
 
 ```bash
-docker pull ljz89922771/itera:1.15.0
+docker pull ljz89922771/itera:1.16.0
 docker run -d --name itera --restart unless-stopped \
   -p 8080:8000 \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.15.0
+  ljz89922771/itera:1.16.0
 ```
 
 端口、数据卷与环境变量与仓库内 [docker-compose.yml](docker-compose.yml) 和 [Dockerfile](Dockerfile) 保持一致：容器内监听 `8000`，数据目录为 `/data`；生产环境请把 `ITERA_SEED_DEMO` 设为 `0`。
@@ -273,13 +274,13 @@ python demo_flow.py
 ## 成员在界面上的主要操作
 
 - **问题反馈池**：筛选、查看详情与截图、写评估、迁移状态、转正、结案（转正与结案均由有权限成员一人拍板并记录操作人）。状态 tab 之外提供「交付进度」筛选（全部 / 未开始 / 进行中 / 已完成 / 已发布 / 已中止），可与状态、关键字叠加；多条目按固定优先级汇总：全部已发布 → 任一进行中 → 部分完成 → 全部未开始 → 至少一条已完成 → 已中止。
-- **需求/BUG 池**：查看象限与优先级、编辑、写评估、标记重复并合并反馈、关闭条目。
+- **需求/BUG 池**：查看象限与优先级、编辑、写评估、标记重复并合并反馈、关闭条目；描述与验收口径使用带工具栏的 Markdown 编辑器，支持粘贴截图自动上传与正文内联图片，图片与文件统一在正文和历史附件中管理。
 - **迭代**：人工创建草案（至少 1 条）、草案与待评审阶段追加池内条目（待评审期间追加会记录范围变更痕迹）、提交评审（不指定评审人，任意具备评审权限的成员可评审）、评审通过/驳回（本人操作，或评审人所属自然人在会话中明确确认后由 Agent 代评审）、Agent 或成员接取、阶段切换、查看任务包、提交完成报告、确认研发完成（唯一状态变更入口）、发布（本人或负责人明确确认后由 Agent 代发布）、中止。
 - **迭代详情**：查看计划内与临时加入条目、逐条实现差异、一句话进展、Markdown 完成报告（渲染 + 下载原文 + 追加修订）、更新说明（一键复制纯文本、版本历史；已发布可由负责人/需求管理员订正）。迭代列表标识是否已附报告。
 - **迭代反馈页**：成员在迭代执行中手动登记条目（独立入口，不经过 C4）。
 - **项目记忆**：三个子 tab——记忆条目（筛选、新建记忆、负责人确认/驳回待确认提案）、项目概览（自动派生快照 + 三项人工字段）、项目介绍（单例背景记忆，含独立历史版本）；侧栏徽标显示待确认数量。
 - **成员管理**（独立侧栏页）：自然人成员与角色、签发/轮换/停用 Agent 凭据、查看名下 Agent 正在执行的迭代、历史成员进出流水。
-- **项目配置**（独立侧栏页）：基础配置（项目信息、访问模式、Agent 代操作与创建者自评审开关）、公开反馈（入口链接与签名密钥）、操作日志、危险操作（归档/恢复）四个子页签。
+- **项目配置**（独立侧栏页）：基础配置（项目信息、访问模式、Agent 代操作与创建者自评审开关、公开反馈页附件上传开关）、公开反馈（入口链接与签名密钥）、操作日志、危险操作（归档/恢复）四个子页签。
 - **系统管理**（系统管理员可见）：账号与组织单位、项目新增与归档恢复、负责人指派、成员派遣与移出、执行主理缺失处置、系统日志；账号删除与归档项目彻底删除仅超级管理员可操作。
 - **操作手册**：侧栏「操作手册」是统一入口，用页签切换「接入教程 / 使用教程 / 命令清单 / 故障排除」四个子 tab；四个子 tab 各自独立成文、各自可下载 Markdown。
 
@@ -336,7 +337,7 @@ python demo_flow.py
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
 - [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范。
-- [命令清单](docs/agent-commands.md)：C1–C19 命令、参数与典型流程，并附「旧编号 → 新编号 / 旧工具名 → 新工具名」对照表（升级排查用）。
+- [命令清单](docs/agent-commands.md)：C1–C20 命令、参数与典型流程，并附「旧编号 → 新编号 / 旧工具名 → 新工具名」对照表（升级排查用）。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c7_usage_guide` 即可验证连通并取回教程与身份环境回显。
@@ -352,7 +353,8 @@ python demo_flow.py
 - `C3 RELEASE` 只在项目负责人在会话中明确表示可以发布后，由其名下 Agent 使用：须传 `owner_confirmed=true` 与非空 `owner_confirmation_note`，否则返回 `RELEASE_CONFIRMATION_REQUIRED`；同时必须传 `release_version`（只作为记录字段，不限格式：仅裁剪首尾空白、非空、上限 100 字符，如 `1.14.0`、`2026.12.08`、`v1.14.0`），为空、超长或同项目内按字符串相等重复分别返回 `RELEASE_VERSION_REQUIRED` / `RELEASE_VERSION_TOO_LONG` / `RELEASE_VERSION_DUPLICATED`，版本号随发布记录保存并按原样展示，发布后普通编辑不可修改；确需修正或补录历史空值由项目负责人走 C19 带审计修正。发布前须有六节齐全的完成报告。迭代记录 `release_mode=AGENT_PROXY`、代发布 Agent、所属自然人、发布时间与版本号、确认表述；负责人本人界面发布仍记为 `HUMAN`。项目关闭 `allow_release_proxy` 时返回 `PROJECT_PROXY_RELEASE_DISABLED`。
 - `C3 ABORT` 只在项目负责人明确授权后，由其名下 Agent 使用：须项目开启 `allow_abort_proxy`（默认关闭），传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`。仅可中止草案、待评审、已通过、执行中、研发完成的迭代；已发布或已中止返回 `ITERATION_CLOSED`。关闭开关返回 `AGENT_ABORT_DISABLED`，缺少原因返回 `ABORT_REASON_REQUIRED`，缺少授权证据返回 `ABORT_CONFIRMATION_REQUIRED`。条目处置沿用人工中止规则；迭代记录 `abort_mode=AGENT_PROXY`、代中止 Agent、所属自然人、授权凭据、开关状态与时间，时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 - `C16` 反馈转正：项目设置开启 `allow_agent_feedback_promote`（默认关闭）后，具备转正权限的 Agent 可把反馈转为需求/BUG，语义与人工转正一致，审计记录 Agent 与所属自然人。
-- `C17` 条目生命周期（`action=CLOSE` 关闭条目 / `action=REOPEN` 重开条目 / `action=MERGE` 合并条目）、`C18` 移出迭代：关闭仅限未交付条目；合并一次完成关闭源条目、写入 `merged_into`、解除迭代关联并迁移图片/评估/反馈关联；移出按迭代状态收敛权限，执行中移出记录范围变更并通知执行主理。详见[命令清单](docs/agent-commands.md)。
+- `C17 CLOSE` 反馈结案：`item_no` 传反馈编号即可按「非问题 / 无法复现 / 重复 / 提交方撤回」结案；项目开启 `allow_agent_feedback_close`（默认关闭）后，具备结案权限（负责人 / 需求管理员，Agent 按角色交集）的 Agent 还须传 `owner_confirmed=true` 与所属自然人原话才能代结案。审计记 `feedback_close`，`mode` 区分 `HUMAN` / `AGENT_PROXY` 并记录 Agent、所属自然人与确认原话。
+- `C17` 条目生命周期（`action=CLOSE` 关闭条目 / `action=REOPEN` 重开条目 / `action=MERGE` 合并条目）、`C18` 移出迭代：关闭仅限未交付条目；合并一次完成关闭源条目、写入 `merged_into`、解除迭代关联并迁移图片/评估/反馈关联；移出按迭代状态收敛权限，执行中移出记录范围变更并通知执行主理。已提交完成报告或进入验收阶段后仍可移出：迭代详情页「移出」为人工通道，只提示「报告可能已过期」、不强制重交；Agent 调用 C18 会置 `report_needs_resubmit` 强制在确认/发布前重新提交完成报告。详见[命令清单](docs/agent-commands.md)。
 - `C19` 修正发布版本号：仅已发布迭代可修正；项目负责人本人可在迭代详情操作，项目开启 `allow_release_version_fix_proxy`（默认关闭）后其所属 Agent 可代修正。须填写原因，版本号校验同发布（仅裁剪首尾空白、非空、上限 100 字符、同项目按字符串相等唯一），允许空值补录但不允许修正为空；审计记录原值、新值、操作者、所属自然人、时间、授权方式与原因，时间线追加修正记录并保留原发布记录。
 - 新建条目编号统一为 `WI-<project_key>-<四位补零序号>`，序号项目内跨类型递增；存量 `REQ-`/`BUG-` 编号不重编，新旧并存，排序与检索按整数序号进行。
 - 权限判定仍以负责人是否为本项目成员为准；「成员管理」页可查看名下 Agent 正在执行的迭代。
@@ -390,8 +392,8 @@ Content-Type: application/json
 | C14 | 迭代条目设计信息完备度检查 | `GET /commands/c14/design-check` | 只读：逐条检查用户/场景/期望、边界条件、验收口径、依赖与影响面，输出缺口、阻断程度与补齐建议 |
 | C15 | 修改迭代目标描述 | `POST /commands/c15/goal` | 与人工侧「修改目标」语义一致；按迭代状态控制权限，写审计、保留历史版本，已通过/执行中通知执行主理；确认研发完成、已发布或已中止后锁定（报告草稿未确认时仍可改） |
 | C16 | 反馈转正 | `POST /commands/c16` | Agent 代所属自然人把反馈转为需求/BUG，需项目开启 `allow_agent_feedback_promote` |
-| C17 | 条目生命周期 | `POST /commands/c17` | 按 `action` 分派：`CLOSE` 关闭未交付条目、`REOPEN` 由需求管理员重开条目、`MERGE` 把源条目合并到目标条目并迁移关联数据 |
-| C18 | 移出迭代 | `POST /commands/c18` | 把条目从迭代移出并回到待处理 |
+| C17 | 条目生命周期 | `POST /commands/c17` | 按 `action` 分派：`CLOSE` 关闭未交付条目或按原因结案反馈（`item_no` 可传 `FB-…`）、`REOPEN` 由需求管理员重开条目、`MERGE` 把源条目合并到目标条目并迁移关联数据 |
+| C18 | 移出迭代 | `POST /commands/c18` | 把条目从迭代移出并回到待处理；报告提交后也允许移出（Agent 通道强制重交，网页移出仅软提示） |
 | C19 | 修正发布版本号 | `POST /commands/c19/release-version` | 修正/补录已发布迭代的发布版本号；仅项目负责人或其所属 Agent（开关开启），须填原因并完整留痕 |
 
 所有写命令都要求 `idempotency_key`；只读命令 `C3 LIST`、`C6 LIST`、`C6 GET_INTRO`、`C7`、`C8`、`C9`、`C13`、`C14` 例外。审计由内核统一记录。
@@ -497,9 +499,9 @@ Content-Type: application/json
 
 ### 方式二：通过 MCP 薄适配层
 
-MCP 层只做协议转换：十九条命令原样映射成十九个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
+MCP 层只做协议转换：二十条命令原样映射成二十个工具，透传凭证到 HTTP 内核；不承载业务规则、不直连数据库、不缓存、不重试、不二次鉴权、不另记审计。远程与本地两种模式共用 `mcp_adapter/server.py` 中的同一套工具定义，业务规则与审计都由内核负责。
 
-Agent 只能使用自己的 `client_id.secret` 调用 C1–C19 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
+Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 命令接口或 MCP，不得复用所属自然人的登录态或会话令牌；`/api` 下的人类写接口会统一拒绝 Agent 凭证并返回 `AGENT_CREDENTIAL_NOT_ALLOWED`（登录、公开入口、健康检查与文档为合理例外）。
 
 #### 云端接入（推荐）
 
@@ -546,7 +548,7 @@ pip install -r mcp_adapter\requirements.txt
 }
 ```
 
-十九个工具：
+二十个工具：
 
 | 工具 | 对应命令 |
 | --- | --- |
@@ -560,15 +562,16 @@ pip install -r mcp_adapter\requirements.txt
 | `c8_feedback_list` | C8 反馈清单查询（只读） |
 | `c9_workitem_list` | C9 需求/BUG 清单查询（只读） |
 | `c10_feedback_submit` | C10 反馈代提交 |
-| `c11_workitem_submit` | C11 需求/BUG 代提交（支持 `images`） |
+| `c11_workitem_submit` | C11 需求/BUG 代提交（支持 `image_ids`，兼容 `images`） |
 | `c12_content_update` | C12 修改需求/BUG/反馈正文与属性（生成版本，可回退） |
 | `c13_notification_list` | C13 查询本人未读通知（返回即标为已读，不影响所属自然人） |
 | `c14_iteration_design_check` | C14 迭代条目设计信息完备度检查（只读） |
 | `c15_iteration_goal_update` | C15 修改迭代目标描述（按状态控制权限，保留历史版本） |
 | `c16_feedback_promote` | C16 反馈转正（需项目开启 `allow_agent_feedback_promote`） |
-| `c17_workitem_lifecycle` | C17 条目生命周期（`action`: `CLOSE` / `REOPEN` / `MERGE`） |
+| `c17_workitem_lifecycle` | C17 条目生命周期（`action`: `CLOSE` / `REOPEN` / `MERGE`；`CLOSE` 支持反馈编号结案，需项目开启 `allow_agent_feedback_close`） |
 | `c18_iteration_item_remove` | C18 从迭代移出条目 |
 | `c19_iteration_release_version_fix` | C19 修正发布版本号（需项目开启 `allow_release_version_fix_proxy`） |
+| `c20_image_upload` | C20 附件上传（图片或文件先拿 `image_id`/`file_id`，再在 C10/C11/C4 用 `attachment_ids` 引用，兼容 `image_ids`；暂存默认 24 小时过期清理） |
 
 自测（需后端已启动）：
 

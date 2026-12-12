@@ -2,33 +2,34 @@
 
 > 本页是给 Agent 和技术同学看的速查表，从《使用教程》中独立出来，只读、可单独下载。正文阅读请回到《使用教程》。
 
-十九条命令与 MCP 工具一一对应。除 `C3 LIST`、`C7`、`C8`、`C9`、`C13`、`C14` 外，写操作都要带 `idempotency_key`。
+二十条命令与 MCP 工具一一对应。除 `C3 LIST`、`C7`、`C8`、`C9`、`C13`、`C14` 外，写操作都要带 `idempotency_key`。
 
 | 编号 | 工具名 | 用途 | 主要入参 | 谁可以用 |
 | --- | --- | --- | --- | --- |
 | C1 | `c1_pool_evaluate` | 池评估：`kind=FEEDBACK` 评估问题反馈池，`kind=WORKITEM` 评估需求/BUG 池 | `kind`、`items`（FEEDBACK 用 `feedback_no`，WORKITEM 用 `item_no`）、`idempotency_key` | 有功能角色（通常由需求管理员执行） |
 | C2 | `c2_iteration_create` | 创建迭代草案 | `goal_period`、`item_nos`、`deferred`、`idempotency_key` | 执行成员 / 需求管理员 / 项目负责人 |
 | C3 | `c3_iteration_execute` | 执行迭代：`LIST` / `SUBMIT_REVIEW` / `ADD_ITEMS` / `TAKE` / `PACK` / `REVIEW` / `SUBMIT_REPORT` / `CONFIRM` / `RELEASE` / `UPDATE_RELEASE_NOTE` / `ABORT`；`SUBMIT_REPORT` 一次提交报告、实现差异与记忆评估；`RELEASE` 发布时须登记 `release_version`，可传 `release_note` 覆盖当前说明；`UPDATE_RELEASE_NOTE` 订正已发布迭代的更新说明；`ABORT` 由项目负责人所属 Agent 代中止非终态迭代 | `iteration_no`、`item_nos`、`decision`、`comment`、`reject_type`、`proxy_confirmed`、`proxy_confirmation_note`、`owner_confirmed`、`owner_confirmation_note`、`release_version`、`release_note`、`expected_version_no`、`reason`、`report_markdown`、`items_diff`、`memory_review`、`images`、`idempotency_key` | `LIST` 任意 Agent；`SUBMIT_REVIEW` 需迭代创建者 / 需求管理员 / 项目负责人；`ADD_ITEMS` 在草案或待评审时需迭代创建者 / 需求管理员 / 项目负责人，在执行中（确认完成前）需本迭代执行主理；`TAKE` 需执行成员；`PACK` / `SUBMIT_REPORT` / `CONFIRM` 仅本迭代执行主理（需执行成员角色）；`REVIEW` 需评审人角色或项目负责人，且是评审人所属自然人的 Agent；`RELEASE` / `ABORT` 需项目负责人角色，且是项目负责人所属 Agent；`UPDATE_RELEASE_NOTE` 需项目负责人或需求管理员，Agent 按自身角色与所属自然人角色交集判定 |
-| C4 | `c4_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`idempotency_key` | 本迭代执行主理 |
+| C4 | `c4_iteration_item_submit` | 迭代条目登记：新建条目，或把池中已有条目加入本轮 | `iteration_no`、`item_no`（池内已有）、`type`、`title`、`description`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | 本迭代执行主理 |
 | C5 | `c5_iteration_progress_update` | 更新一句话进展 | `iteration_no`、`progress`、`expected_updated_at`、`idempotency_key` | 本迭代执行主理 |
 | C6 | `c6_memory_propose` | 项目记忆：`LIST` / `PROPOSE` / `EVALUATE` / `CONFIRM` / `GET_INTRO` / `SET_INTRO`；`GET_INTRO` 读取项目介绍，`SET_INTRO` 编辑项目介绍（负责人或需求管理员）；`EVALUATE` 仅用于历史数据补录或异常路径兜底 | `action`、`kind`、`content`、`note`、`tags`、`supersedes`、`iteration_no`、`decision`、`reason`、`memory_nos`、`memory_no`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | `LIST` / `GET_INTRO` 任意 Agent；其余需有功能角色，`SET_INTRO` 需负责人或需求管理员权限 |
 | C7 | `c7_usage_guide` | 返回本教程与身份环境 | `topic`：接入 / 命令 / 流程 / 排查 | 任意 Agent |
 | C8 | `c8_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`progress`、`page`、`page_size` | 任意 Agent |
 | C9 | `c9_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent |
-| C10 | `c10_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`idempotency_key` | 有效项目成员的 Agent，不检查功能角色 |
-| C11 | `c11_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`idempotency_key` | Agent 自身与所属自然人均需有功能角色（含提交者） |
+| C10 | `c10_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | 有效项目成员的 Agent，不检查功能角色 |
+| C11 | `c11_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | Agent 自身与所属自然人均需有功能角色（含提交者） |
 | C12 | `c12_content_update` | 修改需求/BUG/反馈正文与属性 | `kind`：REQ / BUG / FEEDBACK、`target_no`、`changes`、`idempotency_key` | 创建人本人或其 Agent；需求管理员 / 项目负责人可改全部 |
 | C13 | `c13_notification_list` | 查询本人未读通知 | `before_id`、`limit` | 任意 Agent（仅返回该 Agent 自己的通知） |
 | C14 | `c14_iteration_design_check` | 迭代条目设计信息完备度检查（只读） | `iteration_no`、`detail_level`（DETAIL / SUMMARY） | 任意 Agent |
 | C15 | `c15_iteration_goal_update` | 修改迭代目标描述 | `iteration_no`、`goal_period`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
 | C16 | `c16_feedback_promote` | 反馈转正为需求/BUG | `feedback_no`、`type`、`domain`、`acceptance`、`title`、`description`、`idempotency_key` | 项目开启 `allow_agent_feedback_promote` 时，具备项目负责人或需求管理员权限的 Agent |
-| C17 | `c17_workitem_lifecycle` | 条目生命周期：`action=CLOSE` 关闭条目、`action=REOPEN` 重开条目、`action=MERGE` 合并重复条目到目标条目 | `action`：CLOSE / REOPEN / MERGE、`item_no`、`target_no`（MERGE）、`reason`（CLOSE）、`idempotency_key` | 项目负责人、需求管理员 |
+| C17 | `c17_workitem_lifecycle` | 条目生命周期：`action=CLOSE` 关闭条目或结案反馈、`action=REOPEN` 重开条目、`action=MERGE` 合并重复条目到目标条目 | `action`：CLOSE / REOPEN / MERGE、`item_no`（CLOSE 也可传 `FB-…` 反馈编号）、`target_no`（MERGE）、`reason`（CLOSE；反馈结案必填）、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | 项目负责人、需求管理员；Agent 结案反馈还需项目开启 `allow_agent_feedback_close`（默认关闭）并传 `owner_confirmed=true` 与原话 |
 | C18 | `c18_iteration_item_remove` | 从迭代移出条目 | `iteration_no`、`item_no`、`reason`、`idempotency_key` | 草案/待评审：迭代创建者、项目负责人、需求管理员；已通过/执行中：项目负责人、需求管理员 |
 | C19 | `c19_iteration_release_version_fix` | 修正/补录已发布迭代的发布版本号 | `iteration_no`、`release_version`、`reason`、`owner_confirmed`、`owner_confirmation_note`、`idempotency_key` | 仅项目负责人所属 Agent，且项目开启 `allow_release_version_fix_proxy`（默认关闭） |
+| C20 | `c20_image_upload` | 附件上传：先上传图片或文件拿 `image_id`/`file_id`，再在 C10/C11/C4 用 `attachment_ids`（兼容 `image_ids`）引用 | `filename`、`content_base64`、`idempotency_key` | 有效项目成员的 Agent（暂存归属为当前 Agent，提交时校验归属） |
 
 ## 凭据边界（必须遵守）
 
-- Agent 只能使用自己的 `client_id.secret` 调用 C1–C19 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
+- Agent 只能使用自己的 `client_id.secret` 调用 C1–C20 或 MCP；**不得复用所属自然人的登录态、Cookie 或会话令牌**。
 - `/api` 下的人类写接口会统一拒绝 Agent 凭证，返回 `AGENT_CREDENTIAL_NOT_ALLOWED`；命令接口、MCP、登录、公开入口与健康检查是合理例外。
 - 需要以自然人身份登记时，应由自然人自己操作，或由 Agent 通过 C10/C11/C12 等命令代提交并在审计中留痕，不得冒用自然人会话。
 
@@ -58,11 +59,20 @@
 - 开关开启时，具备项目负责人或需求管理员权限的 Agent 可把 `feedback_no` 转为 `REQ` 或 `BUG`；语义与人工转正一致：生成条目、建立与源反馈关联、反馈置为已转正并记录目标编号，审计同时记录 Agent 与其所属自然人。
 - 已转正返回 `FEEDBACK_ALREADY_PROMOTED`，已关闭返回 `FEEDBACK_CLOSED`，均不会产生重复条目；相同 `idempotency_key` 重放返回首次结果。
 
+## 反馈结案（C17 CLOSE）
+
+- `C17 action=CLOSE` 的 `item_no` 传反馈编号（`FB-…`）时按反馈结案处理，`reason` 必填且只能是「非问题 / 无法复现 / 重复 / 提交方撤回」；`REOPEN` 与 `MERGE` 仍只接受需求/BUG 条目编号。
+- 角色口径与人工结案一致：项目负责人或需求管理员，Agent 按自身角色与所属自然人当前角色的交集判定；无功能角色的 Agent 返回 `FORBIDDEN`。
+- 项目设置新增开关 `allow_agent_feedback_close`（「Agent 代结案反馈」，默认关闭）。关闭时返回 `AGENT_FEEDBACK_CLOSE_DISABLED`；开启后还须传 `owner_confirmed=true` 与 `owner_confirmation_note`（所属自然人原话），缺失分别返回 `FEEDBACK_CLOSE_CONFIRMATION_REQUIRED`（409 / 400）。
+- 审计记 `feedback_close`，`mode` 为 `HUMAN`（自然人在页面结案）或 `AGENT_PROXY`（Agent 代结案），代结案同时记录 `agent_member_id`、`owner_member_id`、确认原话与开关名。
+- 直接调用 HTTP 接口 `POST /api/feedback/{feedback_no}/close` 时参数与判定同上（`reason`、`owner_confirmed`、`owner_confirmation_note`）；自然人参数不变。
+
 ## 条目生命周期与移出迭代（C17–C18）
 
 - **C17 关闭/重开条目**：`action=CLOSE`（默认）仅未交付条目可关闭（待处理、已排期、执行中未提交报告）；已完成、已合并、已进入验收阶段的条目会被拒绝。关闭后条目回到只读历史。`action=REOPEN` 仅需求管理员/项目负责人可用，必须写审计；非授权角色返回 `FORBIDDEN` 并写审计。
 - **C17 合并条目**：`action=MERGE` 不强制同类型，一次调用完成关闭源条目、写入 `merged_into`、解除源条目迭代关联，并迁移图片、评估意见与反馈关联；源条目保留只读快照且不可再编辑。重复合并返回明确错误，不产生重复数据。
-- **C18 移出迭代**：已研发完成/已发布/已中止的迭代禁止移出；条目已提交完成报告或进入验收阶段后锁定（`ITEM_LOCKED_FOR_REMOVAL`）。草案/待评审可由迭代创建者、项目负责人、需求管理员移出；已通过/执行中仅项目负责人、需求管理员可移出，并记录范围变更、通知执行主理。执行主理只能发起移出请求，直接调用返回 `REMOVE_REQUEST_REQUIRED`。移出后条目状态回到待处理。
+- **C18 移出迭代**：已研发完成/已发布/已中止的迭代禁止移出；条目已完成不可移出。**已提交完成报告或进入验收阶段仍允许移出**，且 C18 属 Agent 通道，移出后会把 `report_needs_resubmit` 置 1 强制重交——在重新提交完成报告前，确认研发完成会返回 `REPORT_OUTDATED`、发布类动作会被阻止；`iteration[].report_removal_log` 记录移出时间、条目编号与来源 `AGENT`。草案/待评审可由迭代创建者、项目负责人、需求管理员移出；已通过/执行中仅项目负责人、需求管理员可移出，并记录范围变更、通知执行主理。执行主理只能发起移出请求，直接调用返回 `REMOVE_REQUEST_REQUIRED`。移出后条目状态回到待处理，并写入审计动作 `iteration_item_remove`（谁、何时、原因、来源人工还是 Agent）。
+- **人工入口与 C18 的差异**：迭代详情页「移出」走同一服务与校验（`/api/iterations/{no}/items/{item_no}/remove`），但属人工通道，**不强制重交报告**：仅写入 `report_removal_log`（来源 `HUMAN`）并在迭代详情与完成报告区显示「报告提交后条目有变动（移出 WInnn），报告可能已过期」软提示，该提示在重新提交完成报告后自动消除；确认研发完成只做提示、不阻断。两条规则的实现分别落在 `services/iterations.py` 的 `remove_iteration_item`（按 `principal.is_agent` 区分来源）与 `report_state`，改动时需同步本节。
 - 以上写操作都支持 `idempotency_key`，相同 key 重放返回首次结果。
 
 ## 修正发布版本号（C19）
@@ -100,9 +110,21 @@
 
 - 三要素 `user_role`（用户是谁）、`scenario`（什么场景）、`expectation`（要解决什么）为必填；服务端会把它们整理成「【补齐信息】」块附在描述后。缺项返回 `MISSING_FIELDS`，`details.missing` 是中文清单。
 - 来源统一记为 `AGENT`（展示为「Agent 代提交」），审计同时记录 Agent 名称与所属自然人。
-- `C11` 的 `images` 与 `C4` 规则一致：`[{filename, content_base64}]`，单条最多 6 张、单张 ≤10MB，仅支持 jpg / jpeg / png / webp / gif。
+- 附件优先走 C20：先 `c20_image_upload` 上传拿 `image_id`/`file_id`，再在 C10 / C11 / C4 传 `attachment_ids: ["..."]`（兼容 `image_ids`）；旧 `images: [{filename, content_base64}]` 仍兼容，两种可同时使用。单条最多 6 个附件（图片与文件合计）：图片单张 ≤10MB，文件单个 ≤50MB（`ITERA_MAX_FILE_BYTES` 可配置）。
+- 允许类型：jpg/jpeg/png/webp/gif、pdf、doc/docx、xls/xlsx、ppt/pptx、txt/log/md/csv/json、zip、mp4/webm。上传按扩展名 + MIME + 文件头三重校验；exe/bat/cmd/sh/ps1/js/html/svg 等可执行与脚本类一律拒绝；非图片下载强制 `Content-Disposition: attachment`。
+- **不要把 base64 放进正文**。正文内联图片用 `![说明](itera://image/<image_id>)`，渲染时按该对象当前图片替换为签名链接；图片删除或不属于该对象时降级为文字提示。
 - `C12` 按白名单字段修改正文与属性（类型、功能域、影响面、严重度、重要/紧急度可一起调整）并生成新版本；非管理角色只能改自己创建（含自己 Agent 代提）的内容，需求管理员与项目负责人可改全部，改不了会返回 `FORBIDDEN`。
+- 标题上限 200 字符，描述与验收口径上限 20000 字符；超限分别返回 `TITLE_TOO_LONG` / `CONTENT_TOO_LONG`，`details.max_chars` 为上限。
 - 图片返回带 `signed_url` / `signed_thumb_url`，签名 15 分钟内有效；换链接请重新查询或重新登记。
+
+## 正文 Markdown 与配图（1.16.0）
+
+- 反馈描述、条目描述与验收口径按 Markdown 存储和渲染；Agent 直接传 Markdown 文本即可，不要传 HTML 富文本。
+- 正文只存稳定占位符，不存签名链接：`![说明](itera://image/<image_id>)`。签名链接 15 分钟过期，由前端渲染时重新取当前图片链接。
+- 推荐链路：`C20` 上传 → 拿到 `image_id`/`file_id` → `C10/C11/C4` 同时传 `attachment_ids` 与该占位符正文。例：图片 `![登录报错](itera://image/img_xxx)`，文件 `[debug.log](itera://file/img_xxx)`。
+- C20 的暂存归属是当前 Agent；提交时只允许挂载本 Agent 上传的暂存附件或已属于目标对象的附件，跨项目、他人未授权与超过 6 个都会被拒绝。
+- 暂存附件默认保留 24 小时：服务启动扫一次，并在每次 C20 上传时顺带清理过期 `draft`；清理同时删除原图、缩略图与文件，已挂到反馈/条目/迭代/报告的附件不会被清理。TTL 用 `ITERA_IMAGE_DRAFT_TTL_HOURS` 调整，`ITERA_IMAGE_DRAFT_CLEANUP=0` 可关闭。
+- C3 `SUBMIT_REPORT` 的完成报告图片仍沿用 `images: [{filename, content_base64}]`；报告正文同样支持 Markdown。
 
 ## 提交评审、草案追加条目与执行名额
 
@@ -122,6 +144,7 @@
 - 代中止由项目负责人所属 Agent 调用 `C3 ABORT`：必须传 `reason`、`owner_confirmed=true` 与非空 `owner_confirmation_note`；仅可中止草案、待评审、已通过、执行中、研发完成的迭代，已发布或已中止返回 `ITERATION_CLOSED`。中止沿用人工中止的条目处置规则，审计与时间线展示为「Agent 代 <自然人> 中止」，被拒绝的调用另记 `iteration_abort_denied`。
 - 项目级有五个独立的 Agent 代操作开关：`allow_iteration_review_proxy`（代评审，默认允许）、`allow_completion_confirm_proxy`（代确认，默认允许）、`allow_release_proxy`（代发布，默认允许）、`allow_abort_proxy`（代中止，**默认关闭**）、`allow_release_version_fix_proxy`（代修正发布版本，**默认关闭**）。关闭后 Agent 即使有对应角色也会被拒绝，分别返回 `PROJECT_PROXY_REVIEW_DISABLED` / `PROJECT_PROXY_CONFIRM_DISABLED` / `PROJECT_PROXY_RELEASE_DISABLED` / `AGENT_ABORT_DISABLED` / `PROJECT_PROXY_RELEASE_VERSION_FIX_DISABLED`；自然人本人操作不受影响。
 - 另有 `allow_agent_feedback_promote`（Agent 自主转正，**默认关闭**）：关闭时 C16 返回 `AGENT_FEEDBACK_PROMOTE_DISABLED`；开启后具备转正权限的 Agent 可代所属自然人转正反馈。该开关只影响 Agent 通道，自然人页面转正不受影响。
+- 另有 `allow_agent_feedback_close`（Agent 代结案反馈，**默认关闭**）：关闭时 C17 结案反馈返回 `AGENT_FEEDBACK_CLOSE_DISABLED`；开启后具备结案权限的 Agent 还须传 `owner_confirmed=true` 与 `owner_confirmation_note` 才能代结案。该开关只影响 Agent 通道，自然人页面结案不受影响。
 - 发布版本号修正仅项目负责人本人可在界面操作；代修正开关开启后也仅项目负责人所属 Agent 可用（C19），其他角色及其 Agent 一律返回 `FORBIDDEN`。
 - 另有 `allow_self_review`（创建者自评审，默认关闭）：开启后，创建迭代的人可以评审通过自己创建的迭代，迭代详情的 `review.self_review` 为 `true` 并标注「创建人本人评审」；关闭时创建者提交 `APPROVE` 会被拒绝，返回 `SELF_REVIEW_DISABLED`（`details.setting` 为 `allow_self_review`）。创建者提交 `REJECT` 不受此限。自评审仍按 `HUMAN`（本人点击）或 `AGENT_PROXY`（本人 Agent 代评）记录，仅用 `self_review` 标识同一人。
 - 审计与迭代详情区分 `HUMAN`（本人点击）与 `AGENT_PROXY`（Agent 代提交），并记录评审人（`reviewed_by_member_id`）、Agent、所属自然人、时间与确认表述；发布同样记录 `release_mode`、代发布 Agent、所属自然人与确认表述；中止记录 `abort_mode`、代中止 Agent、所属自然人、授权凭据、开关状态与时间。
