@@ -942,7 +942,7 @@ class ReleaseVersionFlexibleTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["items"][0]["release_version"], "1.12.0")
 
-    def test_c21_accepts_open_format_and_help_example_fixed(self):
+    def test_c19_accepts_open_format_and_help_example_fixed(self):
         conn = self._db()
         try:
             conn.execute("UPDATE projects SET allow_release_version_fix_proxy=1 WHERE project_key='itera-test'")
@@ -950,19 +950,19 @@ class ReleaseVersionFlexibleTest(unittest.TestCase):
         finally:
             conn.close()
         self._seed_dev_done()
-        self.assertEqual(self._release("1.13.1", "rel-c21-seed").status_code, 200)
+        self.assertEqual(self._release("1.13.1", "rel-c19-seed").status_code, 200)
         response = self.client.post("/commands/c19/release-version", json={
             "iteration_no": ITERATION_NO, "release_version": " v2.0-rc ",
             "reason": "按项目约定修正", "owner_confirmed": True,
-            "owner_confirmation_note": "负责人确认修正", "idempotency_key": "c21-flex",
+            "owner_confirmation_note": "负责人确认修正", "idempotency_key": "c19-flex",
         }, headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self._released_version(ITERATION_NO), "v2.0-rc")
 
         help_resp = self.client.get("/commands", headers=self.headers)
         self.assertEqual(help_resp.status_code, 200, help_resp.text)
-        c21 = help_resp.json()["data"]["C19"]
-        dumped = json.dumps(c21, ensure_ascii=False)
+        c19 = help_resp.json()["data"]["C19"]
+        dumped = json.dumps(c19, ensure_ascii=False)
         self.assertNotIn("MAJOR.MINOR.PATCH", dumped)
         self.assertNotIn("INVALID_RELEASE_VERSION", dumped)
 
