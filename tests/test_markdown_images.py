@@ -1,4 +1,4 @@
-"""1.16.0 池子正文 Markdown、长度校验与 C20 → image_ids 链路契约测试。
+"""池子正文 Markdown、长度校验与 C20 → image_ids 链路契约测试。
 
 运行：python tests/test_markdown_images.py
 使用临时数据库与临时上传目录，不触碰 storage/ 下的真实数据。
@@ -145,11 +145,11 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_health_and_tool_count_version(self):
         health = self.client.get("/api/health")
         self.assertEqual(health.status_code, 200, health.text)
-        self.assertEqual(health.json()["data"]["version"], "1.16.0")
+        self.assertEqual(health.json()["data"]["version"], "1.16.1")
         guide = self.client.get("/commands/c7", headers={"Authorization": f"Bearer {AGENT_TOKEN}"})
         self.assertEqual(guide.status_code, 200, guide.text)
         environment = guide.json()["data"]["environment"]
-        self.assertEqual(environment["server_version"], "1.16.0")
+        self.assertEqual(environment["server_version"], "1.16.1")
         self.assertEqual(environment["available_tools"], 20)
 
     # ---- 长度校验 ----
@@ -157,6 +157,7 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_c11_title_over_limit(self):
         response = self._post("/commands/c11/workitems", {
             "type": "REQ", "title": "标" * 201, "description": "描述",
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "测试", "expectation": "测试",
             "idempotency_key": "len-title",
         })
@@ -166,6 +167,7 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_c11_description_over_limit(self):
         response = self._post("/commands/c11/workitems", {
             "type": "REQ", "title": "长度校验", "description": "正" * 20001,
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "测试", "expectation": "测试",
             "idempotency_key": "len-desc",
         })
@@ -176,6 +178,7 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_c11_acceptance_over_limit(self):
         response = self._post("/commands/c11/workitems", {
             "type": "REQ", "title": "长度校验", "description": "描述", "acceptance": "验" * 20001,
+            "domain": "测试域",
             "user_role": "测试", "scenario": "测试", "expectation": "测试",
             "idempotency_key": "len-acceptance",
         })
@@ -186,6 +189,7 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_c12_boundary_and_over_limit(self):
         created = self._post("/commands/c11/workitems", {
             "type": "REQ", "title": "长度校验", "description": "描述",
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "测试", "expectation": "测试",
             "idempotency_key": "len-create",
         })
@@ -237,6 +241,7 @@ class MarkdownAndImageTest(unittest.TestCase):
         image_id = self._upload(key="c11-upload")
         response = self._post("/commands/c11/workitems", {
             "type": "BUG", "title": "兼容两种图片参数", "description": "描述",
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "提交", "expectation": "成功",
             "image_ids": [image_id],
             "images": [{"filename": "legacy.png", "content_base64": PNG_BASE64}],
@@ -345,6 +350,7 @@ class MarkdownAndImageTest(unittest.TestCase):
         image_id = self._upload(key="cleanup-attached")
         response = self._post("/commands/c11/workitems", {
             "type": "REQ", "title": "清理保护", "description": "描述",
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "测试", "expectation": "测试",
             "image_ids": [image_id], "idempotency_key": "cleanup-attach",
         })
@@ -506,6 +512,7 @@ class AttachmentUpgradeTest(unittest.TestCase):
         self.assertEqual(data["file_id"], data["image_id"])
         item = self._post("/commands/c11/workitems", {
             "type": "BUG", "title": "带日志附件", "description": "见附件",
+            "domain": "测试域", "acceptance": "验收",
             "user_role": "测试", "scenario": "提交", "expectation": "成功",
             "attachment_ids": [data["file_id"]], "idempotency_key": "c11-attachment-ids",
         })

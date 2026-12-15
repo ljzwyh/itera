@@ -16,7 +16,7 @@
 | C8 | `c8_feedback_list` | 反馈清单 / 单条详情 | `feedback_no`、`status`、`q`、`progress`、`page`、`page_size` | 任意 Agent |
 | C9 | `c9_workitem_list` | 需求/BUG 清单 / 单条详情 | `item_no`、`type`、`status`、`q`、`iteration_no`、`page`、`page_size` | 任意 Agent |
 | C10 | `c10_feedback_submit` | 成员经 Agent 提反馈 | `title`、`description`、`user_role`、`scenario`、`expectation`、`contact`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | 有效项目成员的 Agent，不检查功能角色 |
-| C11 | `c11_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`、`acceptance`、`impact`、`severity`、`importance`、`urgency`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | Agent 自身与所属自然人均需有功能角色（含提交者） |
+| C11 | `c11_workitem_submit` | 成员经 Agent 提需求/BUG | `type`、`title`、`description`、三要素、`domain`（Agent 通道必填）、`acceptance`（Agent 通道必填）、`impact`、`severity`、`importance`、`urgency`、`images`、`image_ids`、`attachment_ids`、`idempotency_key` | Agent 自身与所属自然人均需有功能角色（含提交者） |
 | C12 | `c12_content_update` | 修改需求/BUG/反馈正文与属性 | `kind`：REQ / BUG / FEEDBACK、`target_no`、`changes`、`idempotency_key` | 创建人本人或其 Agent；需求管理员 / 项目负责人可改全部 |
 | C13 | `c13_notification_list` | 查询本人未读通知 | `before_id`、`limit` | 任意 Agent（仅返回该 Agent 自己的通知） |
 | C14 | `c14_iteration_design_check` | 迭代条目设计信息完备度检查（只读） | `iteration_no`、`detail_level`（DETAIL / SUMMARY） | 任意 Agent |

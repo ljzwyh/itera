@@ -33,7 +33,7 @@ EDITABLE_FIELDS: dict[str, list[str]] = {
 }
 
 _NON_EMPTY_FIELDS = {
-    TARGET_WORK_ITEM: {"title", "description", "type", "domain", "impact", "severity"},
+    TARGET_WORK_ITEM: {"title", "description", "type", "impact", "severity"},
     TARGET_FEEDBACK: {"title", "description"},
 }
 

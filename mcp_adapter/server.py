@@ -516,7 +516,8 @@ def build_server(request: RequestFn, thumb_loader: ThumbLoader | None = None) ->
         description=(
             "C11 需求/BUG 代提交：成员经 Agent 直接新增需求或 BUG 到池子，状态待处理，"
             "来源记为 Agent 与其所属自然人。需 Agent 自身与所属自然人均具备功能角色（含提交者）。"
-            "提交前必须补齐三要素：user_role、scenario、expectation。"
+            "提交前必须补齐三要素：user_role、scenario、expectation；功能域 domain 与验收口径 acceptance "
+            "为 Agent 通道必填，缺失返回字段级校验错误（人工页面这两项非必填）。"
             "附件先用 C20 上传拿 image_id/file_id，再传 attachment_ids（兼容 image_ids），规则与 C4 一致。"
             "不要把 base64 放进正文。"
         ),

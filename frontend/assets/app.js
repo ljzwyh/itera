@@ -2622,7 +2622,7 @@ function openCreateItem() {
       <form class="form" id="item-create-form">
         <div class="form-row two">
           <div class="form-row"><label>类型<span class="req">*</span></label><select id="ci-type"><option value="REQ">需求</option><option value="BUG">缺陷</option></select></div>
-          <div class="form-row"><label>功能域<span class="req">*</span></label><input type="text" id="ci-domain"></div>
+          <div class="form-row"><label>功能域</label><input type="text" id="ci-domain"></div>
         </div>
         <div class="form-row"><label>标题<span class="req">*</span></label><input type="text" id="ci-title" maxlength="200"></div>
         <div class="form-row"><label>描述<span class="req">*</span></label><textarea id="ci-description" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
@@ -2631,7 +2631,7 @@ function openCreateItem() {
           <div class="form-row"><label>严重度</label><select id="ci-severity"><option value="MEDIUM">一般</option><option value="HIGH">严重</option><option value="BLOCKER">阻断</option><option value="LOW">轻微</option></select></div>
           <div class="form-row"><label>标签</label><div style="display:flex;gap:12px;padding-top:7px"><label class="check"><input type="checkbox" id="ci-important">重要</label><label class="check"><input type="checkbox" id="ci-urgent">紧急</label></div></div>
         </div>
-        <div class="form-row"><label>验收口径<span class="req">*</span></label><textarea id="ci-acceptance" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
+        <div class="form-row"><label>验收口径</label><textarea id="ci-acceptance" maxlength="20000" data-md-editor></textarea><div class="hint">${MARKDOWN_FIELD_HINT}</div></div>
         <div class="form-row"><label>前置说明</label><input type="text" id="ci-prereq"></div>
       </form>`,
     footer: '<button class="btn ghost" data-close>取消</button><button class="btn primary" id="ci-save">保存</button>',
@@ -2656,7 +2656,7 @@ function openCreateItem() {
             ...editorAttachmentIds(root, '#ci-acceptance'),
           ])],
         };
-        if (!body.title || !body.description || !body.domain || !body.acceptance) return toast('类型、标题、描述、功能域与验收口径必填', 'error');
+        if (!body.title || !body.description) return toast('标题与描述必填', 'error');
         try {
           const item = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/work-items`, { method: 'POST', body });
           closeModal();

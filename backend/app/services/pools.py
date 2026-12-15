@@ -458,6 +458,22 @@ def evaluate(conn: sqlite3.Connection, principal, target_type: str, target_no: s
 
 INTAKE_FIELDS = (("user_role", "用户是谁"), ("scenario", "什么场景"), ("expectation", "要解决什么"))
 
+# 人工页面保持非必填，Agent 经命令通道提交需求/BUG 时这两项必填。
+AGENT_WORK_ITEM_FIELDS = (("domain", "功能域"), ("acceptance", "验收口径"))
+
+
+def _agent_work_item_required_error(missing: list[tuple[str, str]]) -> ApiError:
+    labels = "、".join(label for _, label in missing)
+    return ApiError(
+        "MISSING_FIELDS",
+        f"{labels}为 Agent 通道必填",
+        400,
+        {
+            "missing": [key for key, _ in missing],
+            "fields": [{"field": key, "label": label, "required_for": "AGENT"} for key, label in missing],
+        },
+    )
+
 
 def _intake_missing(payload: dict) -> list[str]:
     labels = [("title", "标题"), ("description", "描述"), *INTAKE_FIELDS]
@@ -519,6 +535,12 @@ def agent_submit_work_item(conn: sqlite3.Connection, project: sqlite3.Row, princ
     """成员经 Agent 提交需求/BUG：状态待处理，三要素写入描述与 agent_summary。"""
     if not str(payload.get("type") or "").strip():
         raise _intake_required_error(["类型"])
+    missing_item_fields = [
+        (key, label) for key, label in AGENT_WORK_ITEM_FIELDS
+        if not str(payload.get(key) or "").strip()
+    ]
+    if missing_item_fields:
+        raise _agent_work_item_required_error(missing_item_fields)
     missing = _intake_missing(payload)
     if missing:
         raise _intake_required_error(missing)

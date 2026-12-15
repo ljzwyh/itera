@@ -1527,14 +1527,16 @@ def command_help(principal: Principal = Depends(current_principal)):
                                  "兼容旧 content_base64；不要把 base64 放进正文。")}},
         "C11": {"name": "需求/BUG 代提交", "method": "POST", "path": "/commands/c11/workitems",
                 "body": {"type": "REQ|BUG", "title": "...", "description": "...", "user_role": "...",
-                         "scenario": "...", "expectation": "...", "domain": "可选", "acceptance": "可选",
+                         "scenario": "...", "expectation": "...", "domain": "必填（Agent 通道）",
+                         "acceptance": "必填（Agent 通道）",
                          "impact": "SINGLE|SOME|MOST|ALL", "severity": "LOW|MEDIUM|HIGH|BLOCKER",
                          "importance": False, "urgency": False,
                          "images": [{"filename": "x.png", "content_base64": "..."}],
                          "image_ids": ["C20 返回的 image_id"],
                          "idempotency_key": "..."},
-                "说明": ("需 Agent 自身与所属自然人均具备功能角色（含提交者）；图片优先用 C20 上传后的 "
-                         "image_ids，兼容旧 content_base64；不要把 base64 放进正文。")},
+                "说明": ("需 Agent 自身与所属自然人均具备功能角色（含提交者）；功能域与验收口径为 Agent 通道必填，"
+                         "缺失返回 MISSING_FIELDS 并定位字段；人工页面新建/编辑则为非必填。"
+                         "图片优先用 C20 上传后的 image_ids，兼容旧 content_base64；不要把 base64 放进正文。")},
         "C12": {"name": "修改条目内容", "method": "POST", "path": "/commands/c12",
                 "body": {"kind": "REQ|BUG|FEEDBACK", "target_no": "REQ-XXX-0001",
                          "changes": {"title": "可选", "description": "可选", "acceptance": "可选",
