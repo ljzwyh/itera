@@ -19,7 +19,7 @@ HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
 # 服务版本、Agent 文档版本与对外工具数：C7 身份回显与工具描述共用。
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.16.1"
 AGENT_DOC_VERSION = "2.1.0"
 AGENT_TOOL_COUNT = 20
 

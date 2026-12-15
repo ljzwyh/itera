@@ -1,10 +1,10 @@
-# itera Docker 部署说明（正式版 1.16.0 / NAS 通用，2026-12-12）
+# itera Docker 部署说明（正式版 1.16.1 / NAS 通用，2026-12-15）
 
 单容器镜像，内含三部分：FastAPI 后端、原生前端静态资源、远程 MCP 端点 `/mcp`。
 宿主机端口 **8080**，容器内监听 8000，数据挂载到宿主机目录 `./data`。
-镜像来自 Docker Hub：`ljz89922771/itera:1.16.0`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
+镜像来自 Docker Hub：`ljz89922771/itera:1.16.1`（1.4.0 是首个公开发布版本）；飞牛 fnOS 的完整部署步骤见 [fnos-deploy.md](fnos-deploy.md)，本文只保留通用说明，两边不重复展开。
 
-> **1.16.0 已正式发布**：`ljz89922771/itera:1.16.0` 与 `latest` 指向同一镜像（`linux/amd64`）。该版本在 1.15.0 基础上新增带工具栏的 Markdown 编辑器（粘贴截图自动上传）、通用文件附件（图片/PDF/Office/日志/zip/录屏，单条 6 个、文件 ≤50MB）、反馈与条目详情附件区合并，以及项目级「允许公开反馈页上传附件」开关（默认关闭）；C20 附件上传支持任意允许类型。MCP 工具数为 20，属兼容升级，无需改客户端配置。此前用于部署验证的 `1.16.0-beta` 保留在仓库中仅作对照，不再更新。
+> **1.16.1 已正式发布**：`ljz89922771/itera:1.16.1` 与 `latest` 指向同一镜像（`linux/amd64`）。功能域与验收口径改为按提交通道区分必填（人工页面非必填，Agent 经 C11 提交必填），其余为文档清理与死代码清理，无功能变化；MCP 工具数仍为 20，属兼容升级，无需改客户端配置。此前用于部署验证的 `1.16.0-beta` 保留在仓库中仅作对照，不再更新。
 
 ## 1. 文件清单
 
@@ -21,7 +21,7 @@
 从 Docker Hub 拉取并启动：
 
 ```bash
-docker pull ljz89922771/itera:1.16.0
+docker pull ljz89922771/itera:1.16.1
 docker compose up -d
 docker compose logs -f --tail 50   # Ctrl+C 退出日志
 ```
@@ -34,7 +34,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.16.0
+  ljz89922771/itera:1.16.1
 ```
 
 确认状态为 `healthy`：
@@ -42,10 +42,10 @@ docker run -d --name itera \
 ```bash
 docker compose ps
 # NAME   IMAGE                         STATUS
-# itera  ljz89922771/itera:1.16.0     Up (healthy)   0.0.0.0:8080->8000/tcp
+# itera  ljz89922771/itera:1.16.1     Up (healthy)   0.0.0.0:8080->8000/tcp
 ```
 
-镜像默认标签为 `ljz89922771/itera:1.16.0`；需要自行构建时在仓库根目录执行 `docker compose build`。
+镜像默认标签为 `ljz89922771/itera:1.16.1`；需要自行构建时在仓库根目录执行 `docker compose build`。
 
 访问地址（把 `<服务器地址>` 换成实际地址）：
 
@@ -174,7 +174,7 @@ cp data/itera-backup.db itera-backup-$(date +%Y%m%d-%H%M).db
 
 ## 7. 升级镜像
 
-1.16.0 为当前版本，1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
+1.16.1 为当前版本，1.4.0 是项目的首个公开发布版本。后续升级按新版本标签拉取即可，数据卷保持不动：
 
 ```bash
 # 1. 升级前先做一次第 6 节的备份
@@ -188,7 +188,7 @@ docker compose ps
 ```
 
 - 启动迁移只做 `ALTER TABLE ADD COLUMN`、建缺失表与索引补齐，不删列、不改列类型；迁移可重复执行，历史数据不受影响。
-- **1.16.0 为兼容升级**：MCP 工具数为 20（新增 `c20_image_upload` 附件上传），Agent 文档版本 2.1.0；重连并重新拉取 `tools/list` 即可看到当前工具清单。
+- **1.16.1 为兼容升级**：功能域与验收口径改为按提交通道区分必填（人工页面非必填，Agent 经 C11 提交必填），其余为文档清理与死代码清理，无功能变化；MCP 工具数仍为 20，Agent 文档版本 2.1.0。
 - 升级后打开管理端确认版本号，调用一次 `c7_usage_guide` 确认教程版本与工具数（当前版本为 20 个工具）。
 - 回滚：把 `docker-compose.yml` 的 `image` 改回上一个版本标签后重建容器；新增列与新表对旧版本无影响。若新版本改过数据结构，回滚时需同时用升级前的数据目录备份恢复。
 
