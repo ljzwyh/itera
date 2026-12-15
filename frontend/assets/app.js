@@ -1414,7 +1414,7 @@ async function route() {
     location.replace(`#/manual/commands${anchor ? `/${encodeURIComponent(anchor)}` : ''}`);
     return;
   }
-  const commandHints = ['命令清单', '凭据边界', 'c14', 'c15', 'c16', 'c17', 'c18', 'c19', 'c20', 'c21',
+  const commandHints = ['命令清单', '凭据边界', 'c14', 'c15', 'c16', 'c17', 'c18', 'c19', 'c20',
     '编号规则', '查询类要点', '提交与修改要点', '提交评审', '代评审', '完成报告', '项目介绍'];
   const commandHint = commandHints.find((hint) => hashText.toLowerCase().includes(hint.toLowerCase()));
   if (commandHint && !hashText.startsWith('#/manual')) {
