@@ -1,6 +1,6 @@
 # itera · 智能迭代系统
 
-部署在服务器上的迭代管理工具：把问题反馈、需求与 BUG 归拢成池，经评估转正、组成迭代、评审后交给 Agent 接取执行，最终提交完成报告、确认研发完成并发布闭环。系统不关联代码仓库，客户无需登录，只通过公开反馈入口提交问题。
+面向任意项目的迭代协作与研发管理系统，部署在服务器上：把问题反馈、需求与 BUG 归拢成池，经评估转正、组成迭代、评审后交给 Agent 接取执行，最终提交完成报告、确认研发完成并发布闭环。系统不关联代码仓库，客户无需登录，只通过公开反馈入口提交问题。
 
 ## 核心能力
 
@@ -91,7 +91,7 @@ docker run -d --name itera --restart unless-stopped \
 │   ├── iteration-completion-report-example.md  # 六节骨架示例报告
 │   ├── agent-onboarding.md                     # 接入教程（页面同源可下载）
 │   ├── agent-usage.md                          # 使用教程（按场景组织）
-│   ├── agent-commands.md                       # 命令清单与旧→新编号 / 工具名对照
+│   ├── agent-commands.md                       # 命令清单与权限、开关口径
 │   └── agent-troubleshooting.md                # 故障排查（拒绝码按场景归类）
 ├── tests/                      # pytest 回归测试
 └── storage/                    # 运行时生成：itera.db、uploads/、凭据与图片签名密钥
@@ -199,7 +199,7 @@ docker compose -f docker-compose.prod.yml up -d
 
 生产模板见 [docker-compose.prod.yml](docker-compose.prod.yml)，首次使用前按文件内注释修改 `CHANGE_ME` 与数据卷路径。
 
-镜像内已包含 `LICENSE`（Apache-2.0）。从 1.14.x 升级到 1.15.0 是命令编号的破坏性变更：MCP 命令由 21 条收敛为 19 条，旧工具名全部失效，升级后必须重连 MCP 客户端并重新拉取工具清单。旧编号 → 新编号、旧工具名 → 新工具名的对照见 [agent-commands.md 对照表](docs/agent-commands.md#旧编号--新编号对照)。
+镜像内已包含 `LICENSE`（Apache-2.0）。当前 MCP 客户端使用 C1–C20 共二十个工具；升级后请重连客户端并重新拉取工具清单，命令、参数与权限见 [agent-commands.md](docs/agent-commands.md)。
 
 ## 初始账号与演示数据
 
@@ -337,7 +337,7 @@ python demo_flow.py
 
 - [接入教程](docs/agent-onboarding.md)：凭证获取、云端/本地两种接入方式（云端推荐、本地可选）、连通性验证与下载校验。
 - [使用教程](docs/agent-usage.md)：按「我要做什么」组织的场景教程与对话示范。
-- [命令清单](docs/agent-commands.md)：C1–C20 命令、参数与典型流程，并附「旧编号 → 新编号 / 旧工具名 → 新工具名」对照表（升级排查用）。
+- [命令清单](docs/agent-commands.md)：C1–C20 命令、参数与典型流程。
 - [故障排查](docs/agent-troubleshooting.md)：接入失败自查与拒绝码按权限/状态/参数/归档/图片分类。
 
 页面与文档中的地址、凭证均为占位符。接上后调用 `c7_usage_guide` 即可验证连通并取回教程与身份环境回显。

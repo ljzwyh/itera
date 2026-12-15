@@ -188,8 +188,7 @@ docker compose ps
 ```
 
 - 启动迁移只做 `ALTER TABLE ADD COLUMN`、建缺失表与索引补齐，不删列、不改列类型；迁移可重复执行，历史数据不受影响。
-- **1.15.0 为破坏性变更**：MCP 适配层为 2.0.0、工具数收敛为 19（C1 合并原反馈池与需求池评估，C17 合并原关闭与合并条目），旧 MCP 工具名全部失效；升级后必须重连 MCP 客户端并重新拉取 `tools/list`。
-- **1.16.0 为兼容升级**：MCP 工具数为 20（新增 `c20_image_upload` 附件上传），Agent 文档版本 2.1.0，旧工具名与旧参数仍可用；重连并重新拉取 `tools/list` 即可看到新工具。
+- **1.16.0 为兼容升级**：MCP 工具数为 20（新增 `c20_image_upload` 附件上传），Agent 文档版本 2.1.0；重连并重新拉取 `tools/list` 即可看到当前工具清单。
 - 升级后打开管理端确认版本号，调用一次 `c7_usage_guide` 确认教程版本与工具数（当前版本为 20 个工具）。
 - 回滚：把 `docker-compose.yml` 的 `image` 改回上一个版本标签后重建容器；新增列与新表对旧版本无影响。若新版本改过数据结构，回滚时需同时用升级前的数据目录备份恢复。
 
@@ -250,7 +249,7 @@ curl http://localhost:8080/api/health
 | 公开项目接口 | `GET /api/public/projects/DEMO` | `ok=true`，项目名「演示项目 · 客户服务平台」 |
 | MCP 未授权 | `POST /mcp` 无 Bearer | HTTP 401 |
 | MCP 初始化 | `POST /mcp` + Bearer，`initialize` | HTTP 200，返回协议能力与工具说明 |
-| MCP 工具列表 | `tools/list` | c1–c19 十九个工具齐全 |
+| MCP 工具列表 | `tools/list` | c1–c20 二十个工具齐全 |
 | 数据持久化 | `docker compose down` 后 `up -d` | 数据库哈希不变，原账号仍可登录 |
 
 ## 10. 故障排查

@@ -422,37 +422,4 @@ C10 提反馈 → C1 评估（kind=FEEDBACK）→ 转正（自然人在页面，
 
 ---
 
-## 旧编号 → 新编号对照
-
-本版 APP_VERSION 为 1.16.0、文档版本 2.1.0、MCP 适配层 2.1.0：在 1.15.0 的 19 条命令基础上新增 C20 附件上传，C1–C19 的编号与工具名保持不变（C1、C2 合并与 C18、C19 合并发生在 1.15.0）。**1.15.0 起的旧 MCP 工具名已失效，升级后必须重连 MCP 客户端**。除本节外，正文一律使用新编号。C20 暂存的 `draft` 图片默认保留 24 小时，服务启动与每次 C20 上传时顺带清理过期项；已挂载图片不会被清理，TTL 与开关见部署文档。
-
-| 旧编号 | 新编号 | 新工具名 |
-| --- | --- | --- |
-| 旧 C1、C2 | 新 C1 池评估 | `c1_pool_evaluate` |
-| 旧 C3 | 新 C2 创建迭代 | `c2_iteration_create` |
-| 旧 C4 | 新 C3 执行迭代 | `c3_iteration_execute` |
-| 旧 C5 | 新 C4 迭代条目登记 | `c4_iteration_item_submit` |
-| 旧 C6 | 新 C5 更新进展说明 | `c5_iteration_progress_update` |
-| 旧 C7 | 新 C6 项目记忆 | `c6_memory_propose` |
-| 旧 C8 | 新 C7 使用教程 | `c7_usage_guide` |
-| 旧 C9 | 新 C8 反馈清单查询 | `c8_feedback_list` |
-| 旧 C10 | 新 C9 需求/BUG 清单查询 | `c9_workitem_list` |
-| 旧 C11 | 新 C10 反馈代提交 | `c10_feedback_submit` |
-| 旧 C12 | 新 C11 需求/BUG 代提交 | `c11_workitem_submit` |
-| 旧 C13 | 新 C12 修改条目内容 | `c12_content_update` |
-| 旧 C14 | 新 C13 通知查询 | `c13_notification_list` |
-| 旧 C15 | 新 C14 迭代条目设计信息完备度检查 | `c14_iteration_design_check` |
-| 旧 C16 | 新 C15 修改迭代目标描述 | `c15_iteration_goal_update` |
-| 旧 C17 | 新 C16 反馈转正 | `c16_feedback_promote` |
-| 旧 C18、C19 | 新 C17 条目生命周期 | `c17_workitem_lifecycle` |
-| 旧 C20 | 新 C18 移出迭代 | `c18_iteration_item_remove` |
-| 旧 C21 | 新 C19 修正发布版本号 | `c19_iteration_release_version_fix` |
-
-两组合并口径：
-
-- 旧 C1、C2 合并为新 C1 池评估：`kind=FEEDBACK` 评估反馈池（`items` 用 feedback_no），`kind=WORKITEM` 评估需求/BUG 池（`items` 用 item_no），权限同为 Agent + 非只读。
-- 旧 C18（关闭/重开）与旧 C19（合并）合并为新 C17 条目生命周期：`action=CLOSE / REOPEN / MERGE`，权限需项目管理员或项目负责人，审计动作名仍为 `work_item_close` / `work_item_reopen` / `work_item_mark_duplicate`。
-
----
-
 文档版本：`{{AGENT_DOC_VERSION}}`（更新日期：2026-12-11）
