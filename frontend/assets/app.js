@@ -981,6 +981,50 @@ function errorToast(err) {
   toast(message, 'error');
 }
 
+// 全站统一复制入口：安全上下文且 Clipboard API 可用时写剪贴板，否则选中目标文本让用户手动复制。
+// 返回 true 表示已写入剪贴板，false 表示已降级；两条路径都会给出明确提示，不允许点击无反应。
+function copyText(text, label, target = null) {
+  const value = text == null ? '' : String(text);
+  const manual = () => {
+    let holder = target;
+    let temp = null;
+    if (!holder) {
+      temp = document.createElement('textarea');
+      temp.value = value;
+      temp.setAttribute('readonly', 'readonly');
+      temp.style.position = 'fixed';
+      temp.style.top = '-1000px';
+      document.body.appendChild(temp);
+      holder = temp;
+    }
+    try {
+      if (typeof holder.select === 'function') {
+        holder.focus();
+        holder.select();
+      } else {
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        const range = document.createRange();
+        range.selectNodeContents(holder);
+        selection.addRange(range);
+      }
+      document.execCommand('copy');
+    } catch (err) {
+      // 选中或复制失败时仍要提示，避免出现「点了没反应」。
+    }
+    // 临时节点保留一段时间，用户仍可对已选中的内容按 Ctrl+C。
+    if (temp) setTimeout(() => temp.remove(), 60000);
+    toast(`已选中${label}，请按 Ctrl+C 手动复制`);
+    return false;
+  };
+  const canUseClipboard = Boolean(window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText);
+  if (!canUseClipboard) return Promise.resolve(manual());
+  return navigator.clipboard.writeText(value).then(() => {
+    toast(`${label}已复制`, 'success');
+    return true;
+  }).catch(() => manual());
+}
+
 async function api(path, options = {}) {
   const { method = 'GET', body = null } = options;
   const headers = {};
@@ -3258,9 +3302,7 @@ async function viewIterationDetail(iterationNo, tab = 'overview') {
   const resetBtn = $('[data-reset]');
   if (resetBtn) resetBtn.addEventListener('click', () => openReset(it));
   const copyBtn = $('#copy-release');
-  if (copyBtn) copyBtn.addEventListener('click', () => {
-    navigator.clipboard.writeText(releaseNote.text || '').then(() => toast('更新说明已复制', 'success')).catch(() => toast('复制失败，请手动选择', 'error'));
-  });
+  if (copyBtn) copyBtn.addEventListener('click', () => copyText(releaseNote.text || '', '更新说明'));
   const downloadBtn = $('[data-report-download]');
   if (downloadBtn) downloadBtn.addEventListener('click', () => downloadReport(it.iteration_no));
   const reviseBtn = $('[data-report-revise]');
@@ -4540,9 +4582,7 @@ async function viewManual(tab = 'usage', anchor = '') {
     }
   }
   $('#manual-copy').addEventListener('click', () => {
-    navigator.clipboard.writeText(current.markdown || '')
-      .then(() => toast(`${pageTitle} Markdown 已复制，可直接发给 Agent`, 'success'))
-      .catch(() => toast('复制失败', 'error'));
+    copyText(current.markdown || '', `${pageTitle} Markdown`);
   });
 }
 
@@ -4614,9 +4654,7 @@ function showProjectCreated(result) {
     footer: '<button class="btn ghost" data-close>关闭</button><button class="btn primary" id="np-next">查看项目</button>',
     onMount: (root) => {
       $('#np-copy', root).addEventListener('click', () => {
-        navigator.clipboard.writeText(result.feedback_url)
-          .then(() => toast('反馈地址已复制', 'success'))
-          .catch(() => toast('复制失败', 'error'));
+        copyText(result.feedback_url, '反馈地址', $('#np-url', root));
       });
       $('#np-next', root).addEventListener('click', () => {
         closeModal();
@@ -4883,7 +4921,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
           <td>${(m.roles || []).map((r, i) => roleBadge(r, (m.role_labels || [])[i] || ROLE_LABELS[r] || r, 'gray')).join(' ')}</td>
           <td class="mono">${esc(m.client_id || '')}</td>
           <td>${m.active ? badge('启用', 'green') : badge('停用', 'gray')}</td>
-          <td class="nowrap">${m.owner_member_id && state.me && m.owner_member_id === state.me.member_id && !isArchived() ? `<button class="btn sm ghost" data-rotate="${m.member_id}">轮换密钥</button><button class="btn sm ghost" data-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button><button class="btn sm ghost" data-agent-grant="${m.member_id}">授权</button>` : '<span class="hint">仅所属自然人可管理</span>'}</td>
+          <td class="nowrap">${m.owner_member_id && state.me && m.owner_member_id === state.me.member_id && !isArchived() ? `<button class="btn sm ghost" data-credential="${m.member_id}">查看凭据</button><button class="btn sm ghost" data-rotate="${m.member_id}">轮换密钥</button><button class="btn sm ghost" data-toggle="${m.member_id}">${m.active ? '停用' : '启用'}</button><button class="btn sm ghost" data-agent-grant="${m.member_id}">授权</button>` : '<span class="hint">仅所属自然人可管理</span>'}</td>
         </tr>`).join('') : `<tr><td colspan="6">${empty('还没有 Agent 成员', '签发后把 token 填入 MCP 客户端配置。')}</td></tr>`}</tbody>
       </table></div>
       ${activeMemberTab === 'agent' ? pagerHtml('settings-members', memberData) : ''}
@@ -4975,7 +5013,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
     viewSettings(section, activeMemberTab).catch(errorToast);
   });
   $('#copy-feedback-url').addEventListener('click', () => {
-    navigator.clipboard.writeText(feedbackUrl).then(() => toast('反馈入口已复制', 'success')).catch(() => toast('复制失败', 'error'));
+    copyText(feedbackUrl, '反馈入口', $('#feedback-url'));
   });
   const settingsForm = $('#settings-form');
   if (settingsForm) settingsForm.addEventListener('submit', async (event) => {
@@ -5078,6 +5116,7 @@ async function viewSettings(section = 'config', memberTab = 'natural') {
   const addAgent = $('#add-agent');
   if (addAgent) addAgent.addEventListener('click', openAddAgent);
   $$('[data-rotate]').forEach((el) => el.addEventListener('click', () => rotateAgent(Number(el.dataset.rotate))));
+  $$('[data-credential]').forEach((el) => el.addEventListener('click', () => viewAgentCredential(Number(el.dataset.credential))));
   $$('[data-toggle]').forEach((el) => el.addEventListener('click', () => toggleAgent(Number(el.dataset.toggle))));
   $$('[data-agent-grant]').forEach((el) => el.addEventListener('click', () => {
     const member = state.members.find((m) => m.member_id === Number(el.dataset.agentGrant));
@@ -5178,7 +5217,7 @@ function openAddAgent() {
   const owned = roles().filter((r) => r !== 'agent_member');
   openModal({
     title: '签发 Agent 凭据',
-    sub: `Agent 归属于你本人（${esc(state.me.name)}），token 只展示一次`,
+    sub: `Agent 归属于你本人（${esc(state.me.name)}），签发后可随时在操作栏点「查看凭据」再次查看`,
     body: `<form class="form" id="ag-form">
       <div class="form-row"><label>Agent 名称<span class="req">*</span></label><input type="text" id="ag-name" placeholder="例如：研发 Agent"></div>
       <div class="form-row"><label>项目角色</label><div class="role-option-list">${
@@ -5227,14 +5266,12 @@ function showCredential(member) {
   const baseHint = member.public_base_url
     ? `地址来源：${member.public_base_url_source === 'env' ? 'ITERA_PUBLIC_URL' : '当前请求的 scheme + host'} · ${member.public_base_url}`
     : '';
-  const copy = (text, message) => navigator.clipboard.writeText(text)
-    .then(() => toast(message, 'success')).catch(() => toast('复制失败', 'error'));
   openModal({
-    title: member.rotated ? 'Agent 凭据已轮换' : 'Agent 凭据已签发',
-    sub: `${member.name || 'Agent'} · ${member.notice || '请立即保存'}`,
+    title: member.viewed ? 'Agent 凭据' : (member.rotated ? 'Agent 凭据已轮换' : 'Agent 凭据已签发'),
+    sub: `${member.name || 'Agent'} · ${member.notice || '凭据可随时在操作栏点「查看凭据」再次查看'}`,
     wide: true,
     body: `<div class="form">
-      <div class="form-row"><label>client_id</label><input class="mono" readonly value="${esc(member.client_id || '')}"></div>
+      <div class="form-row"><label>client_id</label><input class="mono" id="cred-client-id" readonly value="${esc(member.client_id || '')}"></div>
       <div class="form-row"><label>Agent token（填入 MCP 客户端 ITERA_AGENT_TOKEN）</label><div class="copy-box"><pre class="report" id="cred-text">${esc(member.credential || '')}</pre><button class="btn sm" id="cred-copy">复制</button></div></div>
       ${remoteText ? `<div class="form-row">
         <label>云端接入配置（Streamable HTTP，可直接粘贴到 MCP 客户端）</label>
@@ -5252,15 +5289,15 @@ function showCredential(member) {
         <div class="hint" style="margin-top:6px">使用时把 &lt;ITERA_ROOT&gt; 换成本机适配器目录，command 换成本机 Python 路径。</div>
       </details>` : ''}
       ${member.public_url_warning ? `<div class="notice warn">${esc(member.public_url_warning)}</div>` : ''}
-      <div class="notice warn">关闭弹窗后不再展示明文 token 与这份配置；如遗失只能轮换密钥重新生成。</div>
+      <div class="notice">凭据与接入配置可随时在「Agent 成员」操作栏点「查看凭据」再次查看与复制；轮换密钥后旧 token 立即失效。</div>
     </div>`,
-    footer: '<button class="btn primary" data-close>我已保存</button>',
+    footer: '<button class="btn primary" data-close>关闭</button>',
     onMount: (root) => {
-      $('#cred-copy', root).addEventListener('click', () => copy(member.credential || '', 'token 已复制'));
+      $('#cred-copy', root).addEventListener('click', () => copyText(member.credential || '', 'token', $('#cred-text', root)));
       const mcpCopy = $('#mcp-copy', root);
-      if (mcpCopy) mcpCopy.addEventListener('click', () => copy(remoteText, '云端接入配置已复制'));
+      if (mcpCopy) mcpCopy.addEventListener('click', () => copyText(remoteText, '云端接入配置', $('#mcp-remote-text', root)));
       const localCopy = $('#mcp-local-copy', root);
-      if (localCopy) localCopy.addEventListener('click', () => copy(localText, '本地配置已复制'));
+      if (localCopy) localCopy.addEventListener('click', () => copyText(localText, '本地配置', $('#mcp-local-text', root)));
       const mcpBtn = $('#cred-mcp', root);
       if (mcpBtn) mcpBtn.addEventListener('click', () => {
         downloadJson(member.mcp_config_filename || 'mcp-config.json', member.mcp_config);
@@ -5275,6 +5312,13 @@ async function rotateAgent(memberId) {
   try {
     const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${memberId}/rotate-secret`, { method: 'POST', body: {} });
     showCredential(Object.assign({ rotated: true }, data));
+  } catch (err) { errorToast(err); }
+}
+
+async function viewAgentCredential(memberId) {
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(state.projectKey)}/members/${memberId}/credential`);
+    showCredential(Object.assign({ viewed: true }, data));
   } catch (err) { errorToast(err); }
 }
 
