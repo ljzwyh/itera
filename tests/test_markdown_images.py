@@ -145,11 +145,11 @@ class MarkdownAndImageTest(unittest.TestCase):
     def test_health_and_tool_count_version(self):
         health = self.client.get("/api/health")
         self.assertEqual(health.status_code, 200, health.text)
-        self.assertEqual(health.json()["data"]["version"], "1.16.1")
+        self.assertEqual(health.json()["data"]["version"], "1.16.2")
         guide = self.client.get("/commands/c7", headers={"Authorization": f"Bearer {AGENT_TOKEN}"})
         self.assertEqual(guide.status_code, 200, guide.text)
         environment = guide.json()["data"]["environment"]
-        self.assertEqual(environment["server_version"], "1.16.1")
+        self.assertEqual(environment["server_version"], "1.16.2")
         self.assertEqual(environment["available_tools"], 20)
 
     # ---- 长度校验 ----
