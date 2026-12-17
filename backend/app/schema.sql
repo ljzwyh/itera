@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS members (
   owner_member_id INTEGER REFERENCES members(id),
   client_id TEXT UNIQUE,
   secret_hash TEXT,
+  secret_encrypted TEXT,
   roles TEXT NOT NULL DEFAULT '[]',
   active INTEGER NOT NULL DEFAULT 1,
   removed_at TEXT,

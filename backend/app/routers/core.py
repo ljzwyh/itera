@@ -46,6 +46,7 @@ from ..constants import (
     ROLE_REQUIREMENT_ADMIN,
     ROLE_REVIEWER,
 )
+from ..credential_store import decrypt_secret, encrypt_secret
 from ..database import get_db
 from ..presenters import iteration_row, member_row, project_row, work_item_row, feedback_row
 from ..store import (
@@ -617,10 +618,10 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
     secret = secrets.token_urlsafe(24)
     now = utcnow()
     cur = conn.execute(
-        "INSERT INTO members(project_id, kind, name, owner_member_id, client_id, secret_hash, roles, active, created_at) "
-        "VALUES(?,?,?,?,?,?,?,1,?)",
+        "INSERT INTO members(project_id, kind, name, owner_member_id, client_id, secret_hash, secret_encrypted, "
+        "roles, active, created_at) VALUES(?,?,?,?,?,?,?,?,1,?)",
         (principal.project_id, "agent", name, principal.member_id, client_id, hash_secret(secret),
-         dump_json(roles), now),
+         encrypt_secret(secret), dump_json(roles), now),
     )
     audit_create(conn, principal.project_id, principal.member_id, "agent_credential_issue", "member",
                  str(cur.lastrowid),
@@ -631,7 +632,7 @@ def add_agent_member(project_key: str, payload: dict, request: Request,
     credential = f"{client_id}.{secret}"
     data["credential"] = credential
     _attach_credential_config(data, request, credential, client_id)
-    data["notice"] = "密钥与专属配置只在此刻展示一次，请立即保存"
+    data["notice"] = "凭据已生效，可随时在操作栏点「查看凭据」再次查看与复制"
     # 响应返回即代表凭据已生效：在依赖收尾提交之前显式提交，避免紧随其后的请求读到旧状态。
     conn.commit()
     return _ok(data)
@@ -648,15 +649,40 @@ def rotate_secret(project_key: str, member_id: int, request: Request,
     if principal.is_agent or member["owner_member_id"] != principal.member_id:
         raise ApiError("NOT_AGENT_OWNER", "只能轮换自己名下 Agent 的密钥", 403)
     secret = secrets.token_urlsafe(24)
-    conn.execute("UPDATE members SET secret_hash = ? WHERE id = ?", (hash_secret(secret), member_id))
+    conn.execute("UPDATE members SET secret_hash = ?, secret_encrypted = ? WHERE id = ?",
+                 (hash_secret(secret), encrypt_secret(secret), member_id))
     audit(conn, principal.project_id, principal.member_id, "agent_credential_rotate", "member",
           str(member_id), None, {"client_id": member["client_id"]})
     data = {"name": member["name"], "client_id": member["client_id"],
             "credential": f"{member['client_id']}.{secret}",
-            "notice": "新密钥与专属配置只在此刻展示一次"}
+            "notice": "新密钥已生效，旧 token 立即失效；可随时在操作栏点「查看凭据」再次查看"}
     _attach_credential_config(data, request, data["credential"], member["client_id"])
     # 轮换响应一旦返回，新凭据必须立即可用、旧凭据必须立即失效。
     conn.commit()
+    return _ok(data)
+
+
+@router.get("/api/projects/{project_key}/members/{member_id}/credential")
+def view_agent_credential(project_key: str, member_id: int, request: Request,
+                          principal: Principal = Depends(current_principal),
+                          conn: sqlite3.Connection = Depends(get_db)):
+    """所属自然人再次查看名下 Agent 的当前生效凭据；只返回明文给本人，不向负责人或其他人开放。"""
+    require_project(principal, project_key)
+    member = get_member(conn, member_id)
+    if member["project_id"] != principal.project_id or member["kind"] != "agent" or member["removed_at"]:
+        raise ApiError("MEMBER_NOT_FOUND", "Agent 成员不存在", 404)
+    if principal.is_agent or member["owner_member_id"] != principal.member_id:
+        raise ApiError("NOT_AGENT_OWNER", "只能查看自己名下 Agent 的凭据", 403)
+    secret = decrypt_secret(member["secret_encrypted"])
+    if not secret:
+        raise ApiError("CREDENTIAL_NOT_RECOVERABLE",
+                       "该 Agent 的旧凭据只保存了哈希，无法回读；请轮换密钥后查看新凭据", 409)
+    data = {"name": member["name"], "client_id": member["client_id"],
+            "credential": f"{member['client_id']}.{secret}",
+            "notice": "当前生效凭据；轮换密钥后旧 token 立即失效"}
+    _attach_credential_config(data, request, data["credential"], member["client_id"])
+    audit(conn, principal.project_id, principal.member_id, "agent_credential_view", "member",
+          str(member_id), None, {"client_id": member["client_id"]})
     return _ok(data)
 
 

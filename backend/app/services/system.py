@@ -251,8 +251,8 @@ def delete_account(conn: sqlite3.Connection, actor_account_id: int, account_id: 
     # 名下 Agent 一并删除：凭据立即失效、从列表隐藏，成员记录保留用于历史追溯，不转交他人。
     for agent in agents:
         conn.execute(
-            "UPDATE members SET client_id = NULL, secret_hash = NULL, active = 0, roles = '[]', "
-            "removed_at = ?, deleted_at = ? WHERE id = ?",
+            "UPDATE members SET client_id = NULL, secret_hash = NULL, secret_encrypted = NULL, active = 0, "
+            "roles = '[]', removed_at = ?, deleted_at = ? WHERE id = ?",
             (now, now, agent["id"]),
         )
     # 正在执行的迭代不改变状态，只打上「执行主理已缺失」标记，等待超管指派或中止。

@@ -53,6 +53,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
 
     member_columns = {row["name"] for row in conn.execute("PRAGMA table_info(members)")}
+    # 凭据可回读：签发/轮换时另存密文，历史记录只有哈希时需轮换后才能再次查看。
+    if "secret_encrypted" not in member_columns:
+        conn.execute("ALTER TABLE members ADD COLUMN secret_encrypted TEXT")
     # 移出项目与停用是两种状态：移出后置为已移除并从成员列表隐藏，停用仍保留在列表中。
     if "removed_at" not in member_columns:
         conn.execute("ALTER TABLE members ADD COLUMN removed_at TEXT")

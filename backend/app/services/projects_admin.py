@@ -254,7 +254,7 @@ def remove_member(conn: sqlite3.Connection, actor_account_id: int, project: sqli
         (dump_json([]), removed_at, member_id),
     )
     conn.execute(
-        "UPDATE members SET active = 0, secret_hash = NULL, removed_at = ? "
+        "UPDATE members SET active = 0, secret_hash = NULL, secret_encrypted = NULL, removed_at = ? "
         "WHERE project_id = ? AND kind = 'agent' AND owner_member_id = ? AND removed_at IS NULL",
         (removed_at, project["id"], member_id),
     )
