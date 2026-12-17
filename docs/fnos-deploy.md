@@ -1,4 +1,4 @@
-# 飞牛 fnOS 部署说明（itera 1.16.1，2026-12-15）
+# 飞牛 fnOS 部署说明（itera 1.16.2，2026-12-17）
 
 本文只写飞牛 fnOS 特有的部分：镜像拉取、数据目录、Compose / `docker run` 示例、反代与首次启动注意事项。
 通用环境变量、健康检查、数据表结构与排查项见 [deployment-docker.md](deployment-docker.md)，两文不重复。
@@ -6,8 +6,8 @@
 ## 1. 前置确认
 
 - 镜像为 `linux/amd64`，适用 x86_64 的飞牛设备；ARM 机型不能直接运行（见第 7 节）。
-- 镜像来自 Docker Hub：`ljz89922771/itera:1.16.1`（1.4.0 是首个公开发布版本）。
-- **1.16.1 已正式发布**：`ljz89922771/itera:1.16.1` 与 `latest` 指向同一镜像；此前用于部署验证的 `1.16.0-beta` 保留在仓库中仅作对照，不再更新。
+- 镜像来自 Docker Hub：`ljz89922771/itera:1.16.2`（1.4.0 是首个公开发布版本）。
+- **1.16.2 已正式发布**：`ljz89922771/itera:1.16.2` 与 `latest` 指向同一镜像（`linux/amd64`）。`1.16.0`、`1.16.1` 为历史稳定标签；`1.16.0-beta` 是 1.16.0 时期的联调预览标签（与 `1.16.0` 同一镜像），保留在仓库中仅作对照，不再更新。
 - 需要 fnOS 已安装「Docker」应用；终端操作用 SSH 登录后 `sudo -i`。
 
 ## 2. 数据目录放哪
@@ -27,15 +27,15 @@ mkdir -p /vol1/docker/itera/data
 ### 方式 A：Docker 应用图形界面
 
 1. 打开 fnOS「Docker」应用 → 「镜像」。
-2. 选择「拉取」/「添加镜像」，填入 `ljz89922771/itera:1.16.1`，等待拉取完成。
-3. 镜像列表出现 `ljz89922771/itera`，标签 `1.16.1`。
+2. 选择「拉取」/「添加镜像」，填入 `ljz89922771/itera:1.16.2`，等待拉取完成。
+3. 镜像列表出现 `ljz89922771/itera`，标签 `1.16.2`。
 
 ### 方式 B：SSH 终端
 
 ```bash
-docker pull ljz89922771/itera:1.16.1
+docker pull ljz89922771/itera:1.16.2
 docker images | grep itera
-# ljz89922771/itera   1.16.1   ...   约 308MB
+# ljz89922771/itera   1.16.2   ...   约 308MB
 ```
 
 ## 4. 启动容器
@@ -49,7 +49,7 @@ name: itera
 
 services:
   itera:
-    image: ljz89922771/itera:1.16.1
+    image: ljz89922771/itera:1.16.2
     container_name: itera
     restart: unless-stopped
     ports:
@@ -92,7 +92,7 @@ docker run -d --name itera --restart unless-stopped \
   -v /vol1/docker/itera/data:/data \
   -e ITERA_PUBLIC_URL=http://192.168.1.10:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.16.1
+  ljz89922771/itera:1.16.2
 ```
 
 `docker run` 方式下其余变量使用镜像内默认值；需要覆盖时继续追加 `-e`。完整变量表见 [deployment-docker.md](deployment-docker.md) 第 4 节。
@@ -144,10 +144,10 @@ docker exec itera python /app/reset_admin_password.py
 
 ## 7. 架构不匹配（ARM 机型）
 
-`ljz89922771/itera:1.16.1` 是 `linux/amd64` 镜像，ARM 架构的飞牛设备启动会报 `exec format error`。此时需改用多架构构建：
+`ljz89922771/itera:1.16.2` 是 `linux/amd64` 镜像，ARM 架构的飞牛设备启动会报 `exec format error`。此时需改用多架构构建：
 
 ```bash
-docker buildx build --platform linux/arm64 --output type=docker -t ljz89922771/itera:1.16.1 .
+docker buildx build --platform linux/arm64 --output type=docker -t ljz89922771/itera:1.16.2 .
 ```
 
 在有 buildx 的 x86 环境构建（需 QEMU 模拟）或直接在 ARM 设备上构建，再在目标设备上运行。基础镜像 `python:3.12-slim` 有 arm64 版本，源码无需改动。
@@ -167,7 +167,7 @@ docker compose start
 
 **升级到新版本**：
 
-1.16.1 为当前版本，1.4.0 是首个公开发布版本。后续升级直接拉取新标签，数据目录保持不动：
+1.16.2 为当前版本，1.4.0 是首个公开发布版本。后续升级直接拉取新标签，数据目录保持不动：
 
 ```bash
 # 升级前先做上面的备份

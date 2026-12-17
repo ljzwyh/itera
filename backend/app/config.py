@@ -19,7 +19,7 @@ HOST = os.environ.get("ITERA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ITERA_PORT", "8000"))
 
 # 服务版本、Agent 文档版本与对外工具数：C7 身份回显与工具描述共用。
-APP_VERSION = "1.16.1"
+APP_VERSION = "1.16.2"
 AGENT_DOC_VERSION = "2.1.0"
 AGENT_TOOL_COUNT = 20
 
@@ -41,6 +41,10 @@ IMAGE_THUMB_MAX_EDGE = int(os.environ.get("ITERA_IMAGE_THUMB_EDGE", "1600"))
 IMAGE_THUMB_MAX_BYTES = 300 * 1024
 IMAGE_SIGNING_KEY_PATH = Path(
     os.environ.get("ITERA_IMAGE_SIGNING_KEY_PATH", DATA_DIR / ".image-signing-key")
+).resolve()
+# Agent 凭据密文密钥：未配置 ITERA_CREDENTIAL_KEY 时落到数据目录，随数据目录备份。
+CREDENTIAL_KEY_PATH = Path(
+    os.environ.get("ITERA_CREDENTIAL_KEY_PATH", DATA_DIR / ".credential-key")
 ).resolve()
 # C20 暂存图片（owner_type=draft）的保留时长与自动清理开关；0 表示不清理。
 IMAGE_DRAFT_TTL_HOURS = int(os.environ.get("ITERA_IMAGE_DRAFT_TTL_HOURS", "24"))

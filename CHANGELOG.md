@@ -1,6 +1,14 @@
 # 更新记录
 
-按版本倒序记录，当前版本 1.16.1。
+按版本倒序记录，当前版本 1.16.2。
+
+## 1.16.2（2026-12-17）
+
+修复：MCP 凭据弹窗的「复制」「复制配置」按钮在 http 等非安全上下文下点击无反应（WI-itera-0122）。全站复制收敛到唯一入口 `copyText`：安全上下文且 Clipboard API 可用时写剪贴板并提示「已复制」；否则降级为选中目标文本并提示「已选中……请按 Ctrl+C 手动复制」，不再依赖 `navigator.clipboard` 直接调用。覆盖凭据弹窗的 token / 云端配置 / 本地配置、迭代更新说明复制、操作手册 Markdown 复制、新建项目反馈地址复制与项目配置反馈入口复制。
+
+新增：Agent 成员操作栏增加「查看凭据」入口（WI-itera-0123）。凭据从「只存哈希」改为可回读存储：签发与轮换时在 `members.secret_encrypted` 另存 Fernet 对称加密密文，密钥优先取 `ITERA_CREDENTIAL_KEY`，未配置时在数据目录生成 `.credential-key`；`GET /api/projects/{project_key}/members/{member_id}/credential` 仅允许所属自然人本人查看，Agent 与项目负责人均不可代查，查看动作写审计 `agent_credential_view`。轮换后再次查看返回新值、旧 token 立即失效；历史只有哈希的凭据返回 `CREDENTIAL_NOT_RECOVERABLE`，轮换一次即可回读。
+
+调整：清理凭据与配置的一次性展示表述，统一为可随时在操作栏查看（前端签发弹窗、后端签发/轮换提示与《Agent 接入教程》）。更正文档镜像标签口径：`docs/deployment-docker.md`、`docs/fnos-deploy.md` 补齐 `1.16.0` 稳定标签说明，`docs/community-post-draft.md` 当前标签改为 `1.16.2` 与 `latest`（WI-itera-0124）。
 
 ## 1.16.1（2026-12-15）
 

@@ -12,7 +12,7 @@
 
 ## 快速开始
 
-最短路径是一条 Docker 命令（稳定版 `1.16.1`，同时提供 `latest`）：
+最短路径是一条 Docker 命令（稳定版 `1.16.2`，同时提供 `latest`）：
 
 ```bash
 docker run -d --name itera --restart unless-stopped \
@@ -20,7 +20,7 @@ docker run -d --name itera --restart unless-stopped \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.16.1
+  ljz89922771/itera:1.16.2
 ```
 
 浏览器打开 `http://<服务器地址>:8080`。源码运行、环境变量与镜像说明见下文；生产部署见 [deployment-docker.md](docs/deployment-docker.md)，飞牛 fnOS 见 [fnos-deploy.md](docs/fnos-deploy.md)。
@@ -112,7 +112,7 @@ docker run -d --name itera \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.16.1
+  ljz89922771/itera:1.16.2
 ```
 
 或用仓库内的 compose 文件：
@@ -172,20 +172,20 @@ ITERA_HOST=0.0.0.0 ITERA_PORT=8000 python run.py
 
 ## 从 Docker Hub 获取镜像
 
-镜像仓库为 `ljz89922771/itera`，当前稳定发布标签为 `1.16.1`，同时提供 `latest`；`latest` 始终跟随最新稳定发布标签，两者指向同一镜像。仓库中还保留 1.16.0 时期的两个标签：`1.16.0` 是 1.16.0 的正式发布产物，`1.16.0-beta` 是当时的联调预览标签，两者内容相同（同一镜像，均为最初的 1.16.0 发布产物）；它们保留在仓库中仅作对照，不再更新。生产环境建议固定版本号，避免自动升级带来意外变更。
+镜像仓库为 `ljz89922771/itera`，当前稳定发布标签为 `1.16.2`，同时提供 `latest`；`latest` 始终跟随最新稳定发布标签，两者指向同一镜像。仓库中还保留 `1.16.0`、`1.16.1` 两个历史稳定标签；其中 `1.16.0-beta` 是 1.16.0 时期的联调预览标签，与 `1.16.0` 内容相同（同一镜像），它们保留在仓库中仅作对照，不再更新。生产环境建议固定版本号，避免自动升级带来意外变更。
 
-**支持架构**：经本地 `docker image inspect` 核实，`1.16.1` 与 `latest` 均为 `linux/amd64`；当前以 `linux/amd64` 为主构建，其它架构（如 `linux/arm64`）支持待确认。ARM 设备（含部分飞牛 fnOS 机型）不能直接运行，处理方式见 [fnos-deploy.md](docs/fnos-deploy.md) 第 7 节。
+**支持架构**：经本地 `docker image inspect` 核实，`1.16.2` 与 `latest` 均为 `linux/amd64`；当前以 `linux/amd64` 为主构建，其它架构（如 `linux/arm64`）支持待确认。ARM 设备（含部分飞牛 fnOS 机型）不能直接运行，处理方式见 [fnos-deploy.md](docs/fnos-deploy.md) 第 7 节。
 
 **最短启动**：
 
 ```bash
-docker pull ljz89922771/itera:1.16.1
+docker pull ljz89922771/itera:1.16.2
 docker run -d --name itera --restart unless-stopped \
   -p 8080:8000 \
   -v itera-data:/data \
   -e ITERA_PUBLIC_URL=http://<服务器地址>:8080 \
   -e ITERA_SEED_DEMO=1 \
-  ljz89922771/itera:1.16.1
+  ljz89922771/itera:1.16.2
 ```
 
 端口、数据卷与环境变量与仓库内 [docker-compose.yml](docker-compose.yml) 和 [Dockerfile](Dockerfile) 保持一致：容器内监听 `8000`，数据目录为 `/data`；生产环境请把 `ITERA_SEED_DEMO` 设为 `0`。
